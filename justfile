@@ -2,7 +2,7 @@ default:
     @just --list
 
 # The full local gate; CI runs the same checks.
-check: fmt-check file-size lint test
+check: fmt-check file-size lint test tests-changed
 
 fmt:
     cargo fmt --all
@@ -23,3 +23,7 @@ test:
 # Fast deterministic gate for local iteration.
 fast-test:
     cargo test --locked
+
+# a change to production code comes with a test (see AGENTS.md)
+tests-changed base="origin/main":
+    python3 scripts/require-tests.py {{base}}

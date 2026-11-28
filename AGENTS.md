@@ -32,6 +32,11 @@ python3 scripts/check-file-size.py
 
 ## Testing
 
+Every feature and fix starts with a failing test: write the test, run it and see it fail, then change the
+code until it passes. CI (`scripts/require-tests.py`) fails a pull request that changes production code
+without changing a test; for a change that cannot have one (a pure move, a comment), write
+`[skip-tests: <reason>]` in the pull request description.
+
 Unit tests sit next to the code in `#[cfg(test)]` modules; decisions are tested with plain values, not the network. Add or update tests with every behaviour change; say in the pull request why
 something cannot be tested.
 
