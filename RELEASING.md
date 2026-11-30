@@ -1,22 +1,26 @@
 # Releasing
 
-A release is a Git tag. Everything else is done by `.github/workflows/release.yml`.
+Releases are automatic except the decision to publish.
 
-1. **Choose the version** from the Conventional Commits since the last tag: a `feat` is a minor
-   release, a `fix` a patch, a `!` after the type or `BREAKING CHANGE` in the body a major one
-   (while the version is `0.x`, a breaking change is a minor release).
-2. **Set it** in `Cargo.toml` and run `cargo update --workspace` so that `Cargo.lock` follows.
-   Open a pull request with auto-merge (`chore(release): vX.Y.Z`); it merges when CI passes.
-3. **Tag the merge commit** and push the tag:
+1. After every merge to `main`, `.github/workflows/release-pr.yml` runs `scripts/release-pr.sh`.
+   It takes the next version from the Conventional Commits since the last tag (`feat` bumps the
+   minor version, `fix` and `perf` the patch version; while the version is `0.x` a breaking change
+   bumps the minor version too), writes it with `scripts/set-version.sh`, adds the new section to
+   `CHANGELOG.md` with `git-cliff`, and opens or updates the pull request `chore(release): vX.Y.Z`
+   whose description is the release notes. With nothing releasable since the last tag there is
+   no such pull request.
+2. **The owner merges that pull request to publish.** `release-tag.yml` tags the merge commit,
+   and the tag starts `.github/workflows/release.yml`, which builds and publishes the release.
 
-   ```bash
-   git tag -a vX.Y.Z -m "vX.Y.Z"
-   git push origin vX.Y.Z
-   ```
+Nobody bumps a version, writes release notes or pushes a tag by hand. The workflows use the
+repository secret `RELEASE_TOKEN` (a fine-grained token with contents and pull-request write
+access): a pull request or tag pushed with the default `GITHUB_TOKEN` starts no workflows.
+
+If `release.yml` fails, fix the cause and re-run it from the Actions tab; release the next patch
+version if something was already published.
+
+## What `release.yml` does
 
 The workflow checks that the tag matches `Cargo.toml`, runs `fmt`, `clippy` and the tests,
 builds `lineworker` for Linux (musl, static) and macOS on `x86_64` and `aarch64`, and creates the
 GitHub release with `lineworker-<os>-<arch>.tar.gz`, `SHA256SUMS` and notes written by `git-cliff`.
-
-If a job fails, fix the cause and move the tag only if nothing was published; otherwise release
-the next patch version.

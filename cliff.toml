@@ -27,3 +27,11 @@ commit_parsers = [
   { message = "^docs", group = "Documentation" },
   { message = "^.*", skip = true },
 ]
+
+# The next version for the release pull request (scripts/release-pr.sh): feat bumps the
+# minor version, fix and perf the patch version; while the version is 0.x a breaking change
+# bumps the minor version too.
+[bump]
+features_always_bump_minor = true
+breaking_always_bump_major = false
+initial_tag = "v0.1.0"

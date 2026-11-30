@@ -1,0 +1,36 @@
+name: Release PR
+
+# After every push to main, keep the pull request "chore(release): vX.Y.Z" up to date: the
+# next version and the notes come from the Conventional Commits (scripts/release-pr.sh).
+# Merging it is the owner's decision to publish. RELEASE_TOKEN (a fine-grained token with
+# contents and pull-request write access) opens the pull request, so its CI runs: a pull
+# request opened with GITHUB_TOKEN starts no workflows.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-pr:
+    # A merged release pull request is tagged by release-tag.yml, not proposed again.
+    if: "!startsWith(github.event.head_commit.message, 'chore(release): ')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
+        with:
+          tool: git-cliff
+      - name: Open or update the release pull request
+        run: scripts/release-pr.sh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
