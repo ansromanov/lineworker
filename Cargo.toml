@@ -17,3 +17,10 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
