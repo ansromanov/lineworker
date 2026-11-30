@@ -44,6 +44,9 @@ something cannot be tested.
 
 - Work in a git worktree on a branch, never on `main`. Fetch and base the branch on the latest `origin/main`.
 - `main` is protected: every change is a pull request with green CI. Never push to `main`.
+- A large pull request (more than 200 changed lines without lockfiles, or more than 10 files) links an issue:
+  `Closes #N`. Open the issue yourself when there is none, and also for a problem you find during other
+  work or a request made in chat. CI checks it (`scripts/require-issue.py`); Dependabot is exempt.
 - Right after opening a pull request, turn on auto-merge: `gh pr merge --auto --squash`. GitHub merges it when the
   required checks pass; do not merge by hand and do not use `--admin`. Dependabot's pull requests get this from a workflow.
 - Commit messages and pull request titles are [Conventional Commits](https://www.conventionalcommits.org)
