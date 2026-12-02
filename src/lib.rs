@@ -9,6 +9,8 @@
 
 pub mod classify;
 pub mod decide;
+pub mod forge;
+pub mod gitea;
 pub mod github;
 pub mod mainline;
 pub mod markers;

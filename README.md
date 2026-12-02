@@ -29,6 +29,7 @@ lineworker can read a GitHub repository and say what it would do, but it does no
 
 ```bash
 GITHUB_TOKEN=... lineworker scan --github owner/repo
+GITEA_URL=https://gitea.example.com GITEA_TOKEN=... lineworker scan --gitea owner/repo
 ```
 
 ```text
@@ -41,7 +42,7 @@ acme/shop · default branch main: green
   skipped: not ready (title)
 ```
 
-Next: Gitea and its merge queue, conflict repair without a model (lock files, generated files),
+Next: the Gitea merge queue, conflict repair without a model (lock files, generated files),
 then repair with Claude Code. The plan is in [`docs/design.md`](docs/design.md). lineworker works
 on its own and can tell the author's session first through
 [chappe](https://github.com/ansromanov/chappe), the coordination chat for AI agents.

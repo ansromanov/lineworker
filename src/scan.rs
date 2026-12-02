@@ -5,10 +5,18 @@ use std::fmt::Write;
 
 use crate::classify::{Class, SkipReason, State, classify};
 use crate::decide::{Action, Config, Decision, HandReason, WaitReason, decide};
-use crate::github::Snapshot;
+use crate::forge::{Forge, Snapshot};
 use crate::mainline::{MainState, RedReason, assess};
 use crate::model::Time;
 use crate::time::{clock, human};
+
+/// Reads `repo` through `forge` and reports; the only place the scan touches the network.
+pub fn run(forge: &dyn Forge, repo: &str, now: Time, config: &Config) -> Result<String, String> {
+    if repo.split('/').count() != 2 || repo.split('/').any(str::is_empty) {
+        return Err(format!("the repository is OWNER/REPO, not {repo:?}"));
+    }
+    forge.snapshot(repo).map(|s| report(&s, now, config))
+}
 
 /// The report of a scan, for people.
 pub fn report(snapshot: &Snapshot, now: Time, config: &Config) -> String {
@@ -183,6 +191,36 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("#3 fix: something\n  skipped: draft"), "{out}");
+    }
+
+    struct Fake(Result<Snapshot, String>);
+
+    impl Forge for Fake {
+        fn snapshot(&self, _repo: &str) -> Result<Snapshot, String> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn a_scan_reads_through_any_forge() {
+        let snapshot = Snapshot {
+            repo: "acme/shop".into(),
+            default_branch: "main".into(),
+            pulls: vec![],
+            main: MainInput::default(),
+        };
+        let out = run(&Fake(Ok(snapshot)), "acme/shop", T, &Config::default()).unwrap();
+        assert!(out.contains("no open pull requests"), "{out}");
+        let down = Fake(Err("HTTP 500".into()));
+        assert_eq!(
+            run(&down, "acme/shop", T, &Config::default()),
+            Err("HTTP 500".into())
+        );
+        assert!(
+            run(&down, "shop", T, &Config::default())
+                .unwrap_err()
+                .contains("OWNER/REPO")
+        );
     }
 
     #[test]

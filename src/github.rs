@@ -15,21 +15,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::forge::{Forge, Snapshot};
 use crate::mainline::{MainCommit, MainInput};
 use crate::markers;
 use crate::model::{Check, CheckState, Failure, Mergeable, PullRequest, Queue, Time};
 use crate::time::parse_rfc3339;
 
 const API: &str = "https://api.github.com";
-
-/// Everything the detector needs about one repository.
-#[derive(Clone, Debug)]
-pub struct Snapshot {
-    pub repo: String,
-    pub default_branch: String,
-    pub pulls: Vec<PullRequest>,
-    pub main: MainInput,
-}
 
 pub struct GitHub {
     api: String,
@@ -77,9 +69,10 @@ impl GitHub {
         }
         serde_json::from_str(&body).map_err(|e| format!("GET {path}: {e}"))
     }
+}
 
-    /// Reads `owner/name` into a snapshot.
-    pub fn snapshot(&self, repo: &str) -> Result<Snapshot, String> {
+impl Forge for GitHub {
+    fn snapshot(&self, repo: &str) -> Result<Snapshot, String> {
         let r = format!("/repos/{repo}");
         let info = self.get(&r)?;
         let default_branch = info["default_branch"]
@@ -267,6 +260,13 @@ pub fn scheduled_run(runs: &Value) -> Option<(Time, Option<Failure>)> {
 /// A commit that came from a pull request (a squash `... (#12)` or a merge `Merge pull request
 /// #12`) counts as via the queue.
 pub fn main_commits(commits: &Value) -> Vec<MainCommit> {
+    main_commits_with(commits, |subject| {
+        subject.starts_with("Merge pull request #") || ends_with_pr_number(subject)
+    })
+}
+
+/// [`main_commits`] with the forge's own idea of a commit that came from a pull request.
+pub fn main_commits_with(commits: &Value, from_pull: fn(&str) -> bool) -> Vec<MainCommit> {
     let list: Vec<&Value> = commits.as_array().into_iter().flatten().collect();
     let by_sha = |sha: &str| list.iter().copied().find(|c| c["sha"] == sha);
     let mut out = Vec::new();
@@ -283,8 +283,7 @@ pub fn main_commits(commits: &Value) -> Vec<MainCommit> {
             out.push(MainCommit {
                 sha: sha.to_string(),
                 at,
-                via_queue: subject.starts_with("Merge pull request #")
-                    || ends_with_pr_number(subject),
+                via_queue: from_pull(subject),
                 touches_code: true,
             });
         }
@@ -294,7 +293,7 @@ pub fn main_commits(commits: &Value) -> Vec<MainCommit> {
     out
 }
 
-fn ends_with_pr_number(subject: &str) -> bool {
+pub(crate) fn ends_with_pr_number(subject: &str) -> bool {
     subject
         .trim_end()
         .strip_suffix(')')
