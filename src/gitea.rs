@@ -105,13 +105,13 @@ impl Forge for Gitea {
             let head = detail["head"]["sha"].as_str().unwrap_or_default();
             let head_commit = self.get(&format!("{r}/git/commits/{head}"))?;
             let status = self.get(&format!("{r}/commits/{head}/status"))?;
-            let reviews = self.get(&format!("{r}/pulls/{number}/reviews"))?;
+            let reviews = self.get_all(&format!("{r}/pulls/{number}/reviews?"))?;
             let comments = self.get_all(&format!("{r}/issues/{number}/comments?"))?;
             pulls.push(pull_request(PullData {
                 detail: &detail,
                 head_commit: &head_commit,
                 checks: checks(&status, &required),
-                reviews: &reviews,
+                reviews: &Value::Array(reviews),
                 comments: &Value::Array(comments),
                 base_moved_at,
             }));
