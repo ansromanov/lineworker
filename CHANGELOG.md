@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.0 (2026-12-02)
+
+### Features
+- Read Gitea as a forge (scan --gitea) (#20)
+- Read the Gitea merge queue (gitea-mq) (#23)
+
 ## v0.1.0 (2026-11-30)
 
 ### Bug fixes
