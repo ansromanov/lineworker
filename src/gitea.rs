@@ -5,8 +5,9 @@
 //! lineworker's own markers) and the time of the head commit. Per repository: the required
 //! checks of the default branch (from its protection) and its recent commits.
 //!
-//! Limits of this version: the merge queue is not read yet, so every pull request counts as
-//! not queued; no check is recognized as an infrastructure failure; reading the protection
+//! The merge queue is `gitea-mq`: a pull request is queued while its `gitea-mq` status is
+//! pending or a merge is scheduled, and removed when the queue says so in a comment. Limits
+//! of this version: no check is recognized as an infrastructure failure; reading the protection
 //! needs admin rights, without them every check counts as required.
 
 use std::time::Duration;
@@ -17,7 +18,9 @@ use crate::forge::{Forge, Snapshot};
 use crate::github::main_commits_with;
 use crate::mainline::MainInput;
 use crate::markers;
-use crate::model::{Check, CheckState, Mergeable, PullRequest, Queue, Time};
+use crate::model::{
+    Check, CheckState, Failure, Mergeable, PullRequest, Queue, RemovalReason, Time,
+};
 use crate::time::parse_rfc3339;
 
 const PAGE: usize = 50;
@@ -106,13 +109,16 @@ impl Forge for Gitea {
             let head_commit = self.get(&format!("{r}/git/commits/{head}"))?;
             let status = self.get(&format!("{r}/commits/{head}/status"))?;
             let reviews = self.get_all(&format!("{r}/pulls/{number}/reviews?"))?;
-            let comments = self.get_all(&format!("{r}/issues/{number}/comments?"))?;
+            let comments = Value::Array(self.get_all(&format!("{r}/issues/{number}/comments?"))?);
+            let timeline = Value::Array(self.get_all(&format!("{r}/issues/{number}/timeline?"))?);
+            let head_at = commit_time(&head_commit);
             pulls.push(pull_request(PullData {
                 detail: &detail,
                 head_commit: &head_commit,
+                queue: queue_state(&status, &comments, &timeline, head, head_at),
                 checks: checks(&status, &required),
                 reviews: &Value::Array(reviews),
-                comments: &Value::Array(comments),
+                comments: &comments,
                 base_moved_at,
             }));
         }
@@ -212,6 +218,93 @@ fn changes_requested(reviews: &Value) -> bool {
     latest.iter().any(|(_, asks)| *asks)
 }
 
+/// Where the pull request is with respect to `gitea-mq`. `statuses` is the combined status of
+/// the head, `comments` the comments and `timeline` the timeline of the pull request.
+pub fn queue_state(
+    statuses: &Value,
+    comments: &Value,
+    timeline: &Value,
+    head: &str,
+    head_pushed_at: Time,
+) -> Queue {
+    let all = || statuses["statuses"].as_array().into_iter().flatten();
+    let state = |s: &Value| {
+        s["status"]
+            .as_str()
+            .or(s["state"].as_str())
+            .map(str::to_string)
+    };
+    let at = |v: &Value, key: &str| v[key].as_str().and_then(parse_rfc3339).unwrap_or(0);
+    if let Some(s) =
+        all().find(|s| s["context"] == "gitea-mq" && state(s).as_deref() == Some("pending"))
+    {
+        return Queue::Queued {
+            since: at(s, "updated_at"),
+        };
+    }
+    let scheduling = |e: &&Value| {
+        matches!(
+            e["type"].as_str(),
+            Some("pull_scheduled_merge" | "pull_cancel_scheduled_merge")
+        )
+    };
+    if let Some(e) = timeline.as_array().into_iter().flatten().rfind(scheduling)
+        && e["type"] == "pull_scheduled_merge"
+    {
+        return Queue::Queued {
+            since: at(e, "created_at"),
+        };
+    }
+    let removal = comments
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| {
+            c["body"]
+                .as_str()
+                .is_some_and(|b| b.to_lowercase().contains("removed from merge queue"))
+        })
+        .max_by_key(|c| at(c, "created_at"))
+        .filter(|c| at(c, "created_at") >= head_pushed_at);
+    let Some(c) = removal else {
+        return Queue::NotQueued;
+    };
+    let text = c["body"].as_str().unwrap_or_default().to_lowercase();
+    let reason = if text.contains("check failed") {
+        RemovalReason::FailedCheck
+    } else if text.contains("conflict") {
+        RemovalReason::Conflict
+    } else if text.contains("new commits") {
+        RemovalReason::NewCommits
+    } else {
+        RemovalReason::Other
+    };
+    // The cause is the failed job behind the queue's check, not the aggregate that sums it up.
+    let failed: Vec<&Value> = all()
+        .filter(|s| {
+            s["context"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("gitea-mq/"))
+                && matches!(state(s).as_deref(), Some("failure" | "error"))
+        })
+        .collect();
+    let aggregate = |s: &&&Value| {
+        s["context"]
+            .as_str()
+            .is_some_and(|c| c.contains("/ check (") || c.contains("/ gate ("))
+    };
+    let cause = failed.iter().find(|s| !aggregate(s)).or(failed.first());
+    Queue::Removed {
+        at: at(c, "created_at"),
+        head: head.to_string(),
+        reason,
+        failure: cause.map(|s| Failure {
+            job: s["context"].as_str().unwrap_or_default().to_string(),
+            first_error: s["description"].as_str().unwrap_or_default().to_string(),
+        }),
+    }
+}
+
 /// A commit that came from a pull request: Gitea's merge commit
 /// `Merge pull request 'title' (#12) from branch into main`, or a squash `title (#12)`.
 pub fn merged_from_pull(subject: &str) -> bool {
@@ -226,6 +319,7 @@ pub struct PullData<'a> {
     pub checks: Vec<Check>,
     pub reviews: &'a Value,
     pub comments: &'a Value,
+    pub queue: Queue,
     pub base_moved_at: Time,
 }
 
@@ -265,7 +359,7 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
             None => Mergeable::Unknown,
         },
         checks: d.checks,
-        queue: Queue::NotQueued,
+        queue: d.queue,
         last_author_comment_at: comments
             .iter()
             .filter(|(user, body, _)| *user == author && !markers::is_marked(body))
@@ -282,7 +376,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::model::{CheckState, Mergeable, Queue};
+    use crate::model::{CheckState, Failure, Mergeable, Queue, RemovalReason};
     use crate::time::parse_rfc3339;
 
     // Trimmed from the answers of Gitea 1.22 (`/pulls`, `/git/commits/{sha}`, `/comments`).
@@ -313,6 +407,7 @@ mod tests {
             reviews: &reviews,
             comments: &comments,
             base_moved_at: 1,
+            queue: Queue::NotQueued,
         });
         assert_eq!(
             (pr.number, pr.author.as_str(), pr.head.as_str()),
@@ -345,6 +440,7 @@ mod tests {
             reviews: &reviews,
             comments: &json!([]),
             base_moved_at: 1,
+            queue: Queue::NotQueued,
         });
         assert_eq!(pr.mergeable, Mergeable::Clean);
         assert!(!pr.changes_requested);
@@ -372,6 +468,97 @@ mod tests {
             ]
         );
         assert!(checks(&combined, &[]).iter().all(|c| c.required));
+    }
+
+    const HEAD_AT: &str = "2026-11-19T05:00:00Z";
+
+    fn queue(
+        statuses: serde_json::Value,
+        comments: serde_json::Value,
+        timeline: serde_json::Value,
+    ) -> Queue {
+        queue_state(
+            &statuses,
+            &comments,
+            &timeline,
+            "abc",
+            parse_rfc3339(HEAD_AT).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_pending_gitea_mq_status_or_a_scheduled_merge_means_queued() {
+        let pending = json!({"statuses": [
+            {"context": "gitea-mq", "status": "pending", "updated_at": "2026-11-19T05:30:00Z"}]});
+        assert_eq!(
+            queue(pending, json!([]), json!([])),
+            Queue::Queued {
+                since: parse_rfc3339("2026-11-19T05:30:00Z").unwrap()
+            }
+        );
+        let scheduled = json!([
+            {"type": "comment", "created_at": "2026-11-19T05:01:00Z"},
+            {"type": "pull_scheduled_merge", "created_at": "2026-11-19T05:02:00Z"}]);
+        assert_eq!(
+            queue(json!({"statuses": []}), json!([]), scheduled),
+            Queue::Queued {
+                since: parse_rfc3339("2026-11-19T05:02:00Z").unwrap()
+            }
+        );
+        let cancelled = json!([
+            {"type": "pull_scheduled_merge", "created_at": "2026-11-19T05:02:00Z"},
+            {"type": "pull_cancel_scheduled_merge", "created_at": "2026-11-19T05:03:00Z"}]);
+        assert_eq!(
+            queue(json!({"statuses": []}), json!([]), cancelled),
+            Queue::NotQueued
+        );
+    }
+
+    #[test]
+    fn the_queue_removing_the_current_head_is_read_with_its_reason_and_failure() {
+        let statuses = json!({"statuses": [
+            {"context": "gitea-mq", "status": "failure", "description": "removed"},
+            {"context": "gitea-mq/CI / check (push)", "status": "failure", "description": "aggregate"},
+            {"context": "gitea-mq/CI / qemu (push)", "status": "failure", "description": "scenario boot failed"}]});
+        let comments = json!([
+            {"body": "Removed from merge queue: new commits were pushed.", "created_at": "2026-11-19T04:00:00Z"},
+            {"body": "❌ Removed from merge queue: Check failed: [x](/a/b)", "created_at": "2026-11-19T05:40:00Z"}]);
+        let q = queue(statuses.clone(), comments, json!([]));
+        assert_eq!(
+            q,
+            Queue::Removed {
+                at: parse_rfc3339("2026-11-19T05:40:00Z").unwrap(),
+                head: "abc".into(),
+                reason: RemovalReason::FailedCheck,
+                failure: Some(Failure {
+                    job: "gitea-mq/CI / qemu (push)".into(),
+                    first_error: "scenario boot failed".into()
+                }),
+            }
+        );
+        // A removal older than the head commit is about an older head.
+        let old = json!([{"body": "Removed from merge queue: Check failed", "created_at": "2026-11-19T04:59:00Z"}]);
+        assert_eq!(queue(statuses, old, json!([])), Queue::NotQueued);
+        let reasons = |text: &str| match queue(
+            json!({"statuses": []}),
+            json!([{"body": text, "created_at": "2026-11-19T05:40:00Z"}]),
+            json!([]),
+        ) {
+            Queue::Removed { reason, .. } => reason,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            reasons("Removed from merge queue: merge conflict with main"),
+            RemovalReason::Conflict
+        );
+        assert_eq!(
+            reasons("Removed from merge queue: new commits were pushed."),
+            RemovalReason::NewCommits
+        );
+        assert_eq!(
+            reasons("Removed from merge queue: whatever"),
+            RemovalReason::Other
+        );
     }
 
     #[test]
