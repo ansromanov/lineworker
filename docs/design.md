@@ -110,13 +110,16 @@ one writer interface; by default it is only printed. The writes are:
 - **Rerun** the infrastructure failures of a head, once: a marked comment `rerun head=SHA` first
   (the record), then the rerun. If the rerun fails it is not tried again.
 - **Hand to a person** what it cannot do (a repair, while no model runs; a failed repair; a
-  spent budget; a queue or rerun the forge does not allow): one label, then one comment marked
-  `handed head=SHA`. Nothing more is written about that head; a new push starts over.
+  spent budget; a queue or rerun the forge does not allow or refused): one comment marked
+  `handed head=SHA` (the record), then one label. Nothing more is written about that head, not
+  even a queue or a rerun; a new push starts over.
 
 `lineworker run --config FILE` goes through every repository of the configuration and prints
 the plan; `--apply` writes it. Markers are trusted only from lineworker's own account (the
-token's), so another commenter cannot stop a hand-off or a rerun by posting one. Release pull
-requests (`chore(release):`) are never touched: publishing is the owner's decision. Gitea has no
+token's; when it cannot be read, every account's), so another commenter cannot stop a hand-off
+or a rerun by posting one. Release pull
+requests (titles `chore(release)…`, `chore: release`, `chore(main): release`, or the label
+`autorelease: pending`) are never touched: publishing is the owner's decision. Gitea has no
 API to rerun a job: there a rerun goes to a person.
 
 The writes of one pull request stop at the first that fails. Telling the author's session is
@@ -188,7 +191,8 @@ merge_method = "squash"                # how a queued pull request is merged
 [[repository]]
 name = "acme/deploy"
 forge = "github"                       # or "gitea" (GITEA_URL)
-skip_title_prefixes = ["deploy:"]      # added to WIP:, Draft:, chore(release):
+skip_title_prefixes = ["deploy:"]      # added to WIP:, Draft: and release titles
+merge_method = "merge"                 # this repository only
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
 infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 is off

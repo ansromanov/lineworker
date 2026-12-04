@@ -1,15 +1,39 @@
 //! Gitea: the writes of act mode. Queueing schedules a merge "when checks succeed" with the head
 //! lineworker decided for (`head_commit_id`), which `gitea-mq` picks up; the plan does this only
-//! where `gitea-mq` is a required check, so Gitea cannot merge at once. Gitea 1.2x has no API to
-//! rerun an Actions job, so reruns are handed to a person.
+//! where `gitea-mq` is a required check, so Gitea cannot merge at once, and the head's statuses
+//! are read again right before, in case the queue passed it meanwhile. Labels are added by id;
+//! a label missing on the repository is an error (Gitea does not create it). Gitea 1.2x has no
+//! API to rerun an Actions job, so reruns are handed to a person.
 
 use serde_json::{Value, json};
 
 use crate::act::{Write, Writer};
-use crate::gitea::Gitea;
+use crate::gitea::{Gitea, checks};
+use crate::model::CheckState;
 
-/// The requests of a write: path (under `/api/v1`) and body, all `POST`.
-pub fn requests(repo: &str, write: &Write) -> Result<Vec<(String, Value)>, String> {
+/// The id of the label `name` among a repository's labels.
+pub fn label_id(labels: &[Value], name: &str) -> Option<u64> {
+    labels
+        .iter()
+        .find(|l| l["name"].as_str() == Some(name))
+        .and_then(|l| l["id"].as_u64())
+}
+
+/// Whether the queue already passed a head (its combined status): scheduling a merge would
+/// merge it at once.
+pub fn queue_passed(combined: &Value) -> bool {
+    checks(combined, &[])
+        .iter()
+        .any(|c| c.name.starts_with("gitea-mq") && c.state == CheckState::Success)
+}
+
+/// The requests of a write: path (under `/api/v1`) and body, all `POST`. A label is given by
+/// its id, `label` the id of the write's label.
+pub fn requests(
+    repo: &str,
+    write: &Write,
+    label: Option<u64>,
+) -> Result<Vec<(String, Value)>, String> {
     let r = format!("/repos/{repo}");
     Ok(match write {
         Write::Queue {
@@ -21,11 +45,16 @@ pub fn requests(repo: &str, write: &Write) -> Result<Vec<(String, Value)>, Strin
             json!({"Do": method, "merge_when_checks_succeed": true, "head_commit_id": head}),
         )],
         Write::Rerun { .. } => return Err("Gitea cannot rerun a job through its API".into()),
-        // Gitea takes label names as well as ids.
-        Write::Label { number, label } => vec![(
-            format!("{r}/issues/{number}/labels"),
-            json!({ "labels": [label] }),
-        )],
+        Write::Label {
+            number,
+            label: name,
+        } => {
+            let id = label.ok_or(format!("the repository has no label {name:?}"))?;
+            vec![(
+                format!("{r}/issues/{number}/labels"),
+                json!({ "labels": [id] }),
+            )]
+        }
         Write::Comment { number, body } => vec![(
             format!("{r}/issues/{number}/comments"),
             json!({ "body": body }),
@@ -35,7 +64,23 @@ pub fn requests(repo: &str, write: &Write) -> Result<Vec<(String, Value)>, Strin
 
 impl Writer for Gitea {
     fn write(&self, repo: &str, write: &Write) -> Result<(), String> {
-        for (path, body) in requests(repo, write)? {
+        let label = match write {
+            Write::Label { label, .. } => {
+                let labels = self.get_all(&format!("/repos/{repo}/labels?"))?;
+                label_id(&labels, label)
+            }
+            Write::Queue { head, .. } => {
+                let combined = self.get(&format!("/repos/{repo}/commits/{head}/status"))?;
+                if queue_passed(&combined) {
+                    return Err(
+                        "gitea-mq already passed this head: scheduling would merge it".into(),
+                    );
+                }
+                None
+            }
+            _ => None,
+        };
+        for (path, body) in requests(repo, write, label)? {
             self.post(&path, &body)?;
         }
         Ok(())
@@ -58,7 +103,7 @@ mod tests {
             method: "squash".into(),
         };
         assert_eq!(
-            requests("acme/shop", &queue).unwrap(),
+            requests("acme/shop", &queue, None).unwrap(),
             vec![(
                 "/repos/acme/shop/pulls/12/merge".to_string(),
                 json!({"Do": "squash", "merge_when_checks_succeed": true, "head_commit_id": "abc"})
@@ -72,19 +117,28 @@ mod tests {
             number: 12,
             label: "lineworker: needs a person".into(),
         };
+        // Trimmed from `GET /repos/{repo}/labels`.
+        let labels = [
+            json!({"id": 3, "name": "bug"}),
+            json!({"id": 9, "name": "lineworker: needs a person"}),
+        ];
+        let id = label_id(&labels, "lineworker: needs a person");
+        assert_eq!(id, Some(9));
         assert_eq!(
-            requests("acme/shop", &label).unwrap()[0],
+            requests("acme/shop", &label, id).unwrap()[0],
             (
                 "/repos/acme/shop/issues/12/labels".to_string(),
-                json!({"labels": ["lineworker: needs a person"]})
+                json!({"labels": [9]})
             )
         );
+        let missing = requests("acme/shop", &label, label_id(&labels, "other")).unwrap_err();
+        assert!(missing.contains("no label"), "{missing}");
         let comment = Write::Comment {
             number: 12,
             body: "hi".into(),
         };
         assert_eq!(
-            requests("acme/shop", &comment).unwrap()[0].0,
+            requests("acme/shop", &comment, None).unwrap()[0].0,
             "/repos/acme/shop/issues/12/comments"
         );
         let rerun = Write::Rerun {
@@ -92,6 +146,15 @@ mod tests {
             head: "abc".into(),
             checks: vec![],
         };
-        assert!(requests("acme/shop", &rerun).is_err());
+        assert!(requests("acme/shop", &rerun, None).is_err());
+    }
+
+    #[test]
+    fn a_head_the_queue_passed_is_not_scheduled() {
+        let passed = json!({"statuses": [{"context": "gitea-mq", "status": "success"}]});
+        let waiting = json!({"statuses": [{"context": "gitea-mq", "status": "pending"},
+            {"context": "CI / check (pull_request)", "status": "success"}]});
+        assert!(queue_passed(&passed));
+        assert!(!queue_passed(&waiting));
     }
 }

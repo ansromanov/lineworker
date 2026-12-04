@@ -136,7 +136,16 @@ fn run(path: &str, apply: bool) -> ExitCode {
             )
         });
         match result {
-            Ok(report) => print!("{report}"),
+            Ok(outcome) => {
+                print!("{}", outcome.report);
+                if outcome.failures > 0 {
+                    eprintln!(
+                        "lineworker: {}: the forge refused {} write(s)",
+                        repo.name, outcome.failures
+                    );
+                    code = ExitCode::FAILURE;
+                }
+            }
             Err(e) => {
                 eprintln!("lineworker: {}: {e}", repo.name);
                 code = ExitCode::FAILURE;

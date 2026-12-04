@@ -12,7 +12,7 @@
 
 use crate::classify::{Class, State, classify};
 use crate::decide::{Action, Config, Decision, HandReason, decide};
-use crate::forge::{Forge, Snapshot};
+use crate::forge::Forge;
 use crate::mainline::assess;
 use crate::markers::marker;
 use crate::model::{CheckState, PullRequest, Time};
@@ -79,6 +79,8 @@ enum Handoff {
     /// The forge would merge it now; lineworker does not merge.
     MergeReady,
     CannotRerun(Vec<String>),
+    /// Queueing or a rerun was refused by the forge.
+    WriteFailed(String),
 }
 
 /// The writes for one pull request, from its decision.
@@ -89,6 +91,10 @@ pub fn plan(
     config: &Config,
     now: Time,
 ) -> Vec<Write> {
+    // After a hand-off nothing more is written about this head, not even a queue or a rerun.
+    if pr.history.handed.contains(&pr.head) {
+        return vec![];
+    }
     let number = pr.number;
     let hand = |class: Class, why: Handoff| handoff(pr, class, why, config, now);
     match decision {
@@ -188,14 +194,12 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
             "{stuck}: {} failed because of the infrastructure, and lineworker cannot rerun it here",
             quoted(&checks)
         ),
+        Handoff::WriteFailed(error) => format!("{stuck}, and the forge refused: {error}"),
     };
     let short = &pr.head[..pr.head.len().min(7)];
     vec![
-        Write::Label {
-            number: pr.number,
-            label: config.label.clone(),
-        },
-        // The record last: if the label fails, both are tried again on the next run.
+        // The record first: a label the forge refuses must not keep the person from being told,
+        // nor repeat the comment on every run.
         Write::Comment {
             number: pr.number,
             body: format!(
@@ -204,7 +208,34 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
                 marker("handed", &[("head", &pr.head)]),
             ),
         },
+        Write::Label {
+            number: pr.number,
+            label: config.label.clone(),
+        },
     ]
+}
+
+/// The hand-off after the forge refused a queue or a rerun, so that a refusal is said once
+/// instead of being retried on every run; `None` for other writes.
+pub fn after_refusal(
+    pr: &PullRequest,
+    refused: &Write,
+    error: &str,
+    config: &Config,
+    now: Time,
+) -> Option<Vec<Write>> {
+    let class = match refused {
+        Write::Queue { .. } => Class::NotQueued,
+        Write::Rerun { .. } => Class::Red,
+        Write::Label { .. } | Write::Comment { .. } => return None,
+    };
+    Some(handoff(
+        pr,
+        class,
+        Handoff::WriteFailed(error.to_string()),
+        config,
+        now,
+    ))
 }
 
 fn quoted(names: &[String]) -> String {
@@ -215,9 +246,16 @@ fn quoted(names: &[String]) -> String {
         .join(", ")
 }
 
-/// Performs the writes of one pull request in order and stops at the first that fails.
-pub fn execute(writer: &dyn Writer, repo: &str, writes: &[Write]) -> Result<(), String> {
-    writes.iter().try_for_each(|w| writer.write(repo, w))
+/// Performs the writes of one pull request in order and stops at the first that fails: the
+/// write that failed and the error.
+pub fn execute<'a>(
+    writer: &dyn Writer,
+    repo: &str,
+    writes: &'a [Write],
+) -> Result<(), (&'a Write, String)> {
+    writes
+        .iter()
+        .try_for_each(|w| writer.write(repo, w).map_err(|e| (w, e)))
 }
 
 /// A line about a write, for the report.
@@ -240,8 +278,16 @@ pub fn describe(write: &Write) -> String {
     }
 }
 
-/// Reads `repo`, decides and plans; with `apply`, performs the plan through `writer`. Returns
-/// the scan report followed by what was (or would be) written.
+/// What a run of act mode did for one repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// The scan report followed by what was (or would be) written.
+    pub report: String,
+    /// Writes the forge refused.
+    pub failures: usize,
+}
+
+/// Reads `repo`, decides and plans; with `apply`, performs the plan through `writer`.
 pub fn run(
     forge: &dyn Forge,
     writer: &dyn Writer,
@@ -249,52 +295,53 @@ pub fn run(
     repo: &str,
     now: Time,
     config: &Config,
-) -> Result<String, String> {
+) -> Result<Outcome, String> {
     let snapshot = scan::prepare(forge, repo, config)?;
     let can = Abilities {
         queue: snapshot.can_queue,
         rerun: writer.can_rerun(),
     };
-    let mut out = scan::report(&snapshot, now, config);
-    out.push_str(&actions(
-        &snapshot,
-        apply.then_some(writer),
-        can,
-        now,
-        config,
-    ));
-    Ok(out)
-}
-
-fn actions(
-    snapshot: &Snapshot,
-    writer: Option<&dyn Writer>,
-    can: Abilities,
-    now: Time,
-    config: &Config,
-) -> String {
+    let mut report = scan::report(&snapshot, now, config);
     let main = assess(&snapshot.main, &config.direct_pushes);
-    let mut out = String::new();
+    let mut failures = 0;
+    let mut lines = String::new();
     for pr in &snapshot.pulls {
         let writes = plan(pr, &decide(pr, &main, now, config), can, config, now);
         if writes.is_empty() {
             continue;
         }
-        let what: Vec<String> = writes.iter().map(describe).collect();
-        let line = match writer {
-            None => format!("would {}", what.join("; ")),
-            Some(w) => match execute(w, &snapshot.repo, &writes) {
-                Ok(()) => format!("did {}", what.join("; ")),
-                Err(e) => format!("tried to {} and failed: {e}", what.join("; ")),
-            },
+        let what = |writes: &[Write]| writes.iter().map(describe).collect::<Vec<_>>().join("; ");
+        let line = if !apply {
+            format!("would {}", what(&writes))
+        } else {
+            match execute(writer, &snapshot.repo, &writes) {
+                Ok(()) => format!("did {}", what(&writes)),
+                Err((refused, e)) => {
+                    failures += 1;
+                    let mut line = format!("tried to {} and failed: {e}", what(&writes));
+                    if let Some(fallback) = after_refusal(pr, refused, &e, config, now)
+                        && !fallback.is_empty()
+                    {
+                        match execute(writer, &snapshot.repo, &fallback) {
+                            Ok(()) => line.push_str(&format!("; then did {}", what(&fallback))),
+                            Err((_, e2)) => {
+                                failures += 1;
+                                line.push_str(&format!("; then failed to hand it over: {e2}"));
+                            }
+                        }
+                    }
+                    line
+                }
+            }
         };
-        out.push_str(&format!("#{}: {line}\n", pr.number));
+        lines.push_str(&format!("#{}: {line}\n", pr.number));
     }
-    if out.is_empty() {
-        "nothing to write\n".into()
+    report.push_str(if lines.is_empty() {
+        "nothing to write\n"
     } else {
-        out
-    }
+        &lines
+    });
+    Ok(Outcome { report, failures })
 }
 
 #[cfg(test)]

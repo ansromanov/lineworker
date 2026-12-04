@@ -1,6 +1,8 @@
 //! GitHub: the writes of act mode. Queueing enables auto-merge through GraphQL with the head
 //! lineworker decided for (`expectedHeadOid`), so a newer push is never queued by mistake;
-//! reruns go to the Actions job; labels and comments to the issue of the pull request.
+//! a rerun reruns the failed jobs of each workflow run the checks belong to (GitHub refuses a
+//! second job rerun while a run is re-running); labels and comments go to the issue of the pull
+//! request.
 
 use serde_json::{Value, json};
 
@@ -10,21 +12,12 @@ use crate::github::GitHub;
 /// A REST request: method, path, body.
 pub type Request = (&'static str, String, Value);
 
-/// The REST requests of a write other than [`Write::Queue`], which goes through GraphQL.
+/// The REST requests of a label or a comment; a queue goes through GraphQL and a rerun through
+/// the workflow runs ([`rerun_requests`]).
 pub fn rest_requests(repo: &str, write: &Write) -> Vec<Request> {
     let r = format!("/repos/{repo}");
     match write {
-        Write::Queue { .. } => vec![],
-        Write::Rerun { checks, .. } => checks
-            .iter()
-            .map(|c| {
-                (
-                    "POST",
-                    format!("{r}/actions/jobs/{}/rerun", c.log_ref),
-                    json!({}),
-                )
-            })
-            .collect(),
+        Write::Queue { .. } | Write::Rerun { .. } => vec![],
         Write::Label { number, label } => vec![(
             "POST",
             format!("{r}/issues/{number}/labels"),
@@ -36,6 +29,30 @@ pub fn rest_requests(repo: &str, write: &Write) -> Vec<Request> {
             json!({ "body": body }),
         )],
     }
+}
+
+/// The workflow runs of jobs (`GET /actions/jobs/{id}` answers), each once, in order.
+pub fn run_ids(jobs: &[Value]) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for id in jobs.iter().filter_map(|j| j["run_id"].as_u64()) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// The requests that rerun the failed jobs of workflow runs.
+pub fn rerun_requests(repo: &str, runs: &[u64]) -> Vec<Request> {
+    runs.iter()
+        .map(|id| {
+            (
+                "POST",
+                format!("/repos/{repo}/actions/runs/{id}/rerun-failed-jobs"),
+                json!({}),
+            )
+        })
+        .collect()
 }
 
 /// The GraphQL request that enables auto-merge of the pull request `node_id` at `head`.
@@ -91,7 +108,21 @@ impl Writer for GitHub {
                 None => Ok(()),
             };
         }
-        for (method, path, body) in rest_requests(repo, write) {
+        let requests = match write {
+            Write::Rerun { checks, .. } => {
+                let jobs = checks
+                    .iter()
+                    .map(|c| self.get(&format!("/repos/{repo}/actions/jobs/{}", c.log_ref)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let runs = run_ids(&jobs);
+                if runs.is_empty() {
+                    return Err("the jobs to rerun belong to no workflow run".into());
+                }
+                rerun_requests(repo, &runs)
+            }
+            _ => rest_requests(repo, write),
+        };
+        for (method, path, body) in requests {
             self.send(method, &format!("{}{path}", self.api), &body)?;
         }
         Ok(())
@@ -105,33 +136,24 @@ impl Writer for GitHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::act::Rerun;
 
     #[test]
     fn writes_become_the_requests_of_the_rest_api() {
-        let rerun = Write::Rerun {
-            number: 7,
-            head: "abc".into(),
-            checks: vec![
-                Rerun {
-                    name: "test".into(),
-                    log_ref: "41".into(),
-                },
-                Rerun {
-                    name: "build".into(),
-                    log_ref: "42".into(),
-                },
-            ],
-        };
-        let paths: Vec<_> = rest_requests("acme/shop", &rerun)
+        // Trimmed from `GET /repos/{repo}/actions/jobs/{id}`: two jobs of one run, one of another.
+        let jobs = [
+            json!({"id": 41, "run_id": 900}),
+            json!({"id": 42, "run_id": 900}),
+            json!({"id": 43, "run_id": 901}),
+        ];
+        let paths: Vec<_> = rerun_requests("acme/shop", &run_ids(&jobs))
             .into_iter()
             .map(|(m, p, _)| format!("{m} {p}"))
             .collect();
         assert_eq!(
             paths,
             vec![
-                "POST /repos/acme/shop/actions/jobs/41/rerun",
-                "POST /repos/acme/shop/actions/jobs/42/rerun"
+                "POST /repos/acme/shop/actions/runs/900/rerun-failed-jobs",
+                "POST /repos/acme/shop/actions/runs/901/rerun-failed-jobs"
             ]
         );
         let label = Write::Label {

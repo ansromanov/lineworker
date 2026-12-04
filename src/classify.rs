@@ -51,9 +51,21 @@ pub struct Rules {
 impl Default for Rules {
     fn default() -> Rules {
         Rules {
-            // A release pull request is the owner's to merge: lineworker never queues it.
-            not_ready_prefixes: vec!["wip:".into(), "draft:".into(), "chore(release):".into()],
-            skip_labels: vec!["lineworker: off".into(), "lineworker: owner".into()],
+            // A release pull request is the owner's to merge: lineworker never queues it. These
+            // are the titles of the usual release tools (git-cliff flows, release-please).
+            not_ready_prefixes: vec![
+                "wip:".into(),
+                "draft:".into(),
+                "chore(release)".into(),
+                "chore: release".into(),
+                "chore(main): release".into(),
+                "chore(master): release".into(),
+            ],
+            skip_labels: vec![
+                "lineworker: off".into(),
+                "lineworker: owner".into(),
+                "autorelease: pending".into(),
+            ],
         }
     }
 }
@@ -165,8 +177,19 @@ mod tests {
         assert_eq!(class_of(&pr), State::Skip(SkipReason::WorkInProgress));
         pr.title = "Draft: later".into();
         assert_eq!(class_of(&pr), State::Skip(SkipReason::WorkInProgress));
-        pr.title = "chore(release): v0.3.0".into();
-        assert_eq!(class_of(&pr), State::Skip(SkipReason::WorkInProgress));
+        for release in [
+            "chore(release): v0.3.0",
+            "chore(release)!: v1.0.0",
+            "chore(main): release 0.3.0",
+            "chore: release main",
+        ] {
+            pr.title = release.into();
+            assert_eq!(
+                class_of(&pr),
+                State::Skip(SkipReason::WorkInProgress),
+                "{release}"
+            );
+        }
         // Only a prefix counts.
         pr.title = "fix: the draft: parser".into();
         assert_ne!(class_of(&pr), State::Skip(SkipReason::WorkInProgress));

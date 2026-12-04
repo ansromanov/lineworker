@@ -21,8 +21,9 @@
 //! infrastructure_jobs = ["*setup*"]
 //! infrastructure_log_patterns = ["registry unavailable"]
 //! # Title prefixes of pull requests lineworker leaves alone, added to "WIP:", "Draft:" and
-//! # "chore(release):".
+//! # those of release pull requests.
 //! skip_title_prefixes = ["deploy:"]
+//! merge_method = "merge"   # this repository only
 //! ```
 
 use serde::Deserialize;
@@ -67,6 +68,8 @@ pub struct Repository {
     pub infrastructure_log_patterns: Vec<String>,
     #[serde(default)]
     pub skip_title_prefixes: Vec<String>,
+    /// Overrides the file's `merge_method` for this repository.
+    pub merge_method: Option<String>,
 }
 
 impl File {
@@ -75,12 +78,15 @@ impl File {
         if file.label.as_deref().is_some_and(|l| l.trim().is_empty()) {
             return Err("the configuration has an empty label".into());
         }
-        if let Some(m) = &file.merge_method
-            && !["squash", "merge", "rebase"].contains(&m.as_str())
-        {
-            return Err(format!(
-                "the configuration's merge_method is squash, merge or rebase, not {m:?}"
-            ));
+        let methods = std::iter::once(&file.merge_method)
+            .chain(file.repositories.iter().map(|r| &r.merge_method))
+            .flatten();
+        for m in methods {
+            if !["squash", "merge", "rebase"].contains(&m.as_str()) {
+                return Err(format!(
+                    "a merge_method is squash, merge or rebase, not {m:?}"
+                ));
+            }
         }
         for (i, r) in file.repositories.iter().enumerate() {
             if file.repositories[..i]
@@ -140,6 +146,9 @@ impl File {
                 authors: r.direct_push_authors.clone(),
                 subjects: r.direct_push_subjects.clone(),
             };
+            if let Some(method) = &r.merge_method {
+                config.merge_method = method.clone();
+            }
             config
                 .rules
                 .not_ready_prefixes
@@ -199,6 +208,7 @@ mod tests {
             [[repository]]
             name = "acme/shop"
             forge = "gitea"
+            merge_method = "merge"
             [[repository]]
             name = "acme/web"
             skip_title_prefixes = ["deploy:"]
@@ -222,10 +232,12 @@ mod tests {
                 .not_ready_prefixes
                 .contains(&"wip:".to_string())
         );
+        assert_eq!(file.for_repository("acme/shop").merge_method, "merge");
         let forges: Vec<_> = file.repositories.iter().map(|r| r.forge).collect();
         assert_eq!(forges, vec![ForgeKind::Gitea, ForgeKind::GitHub]);
         assert_eq!(Config::default().label, "lineworker: needs a person");
         assert!(File::parse("merge_method = \"fast\"\n").is_err());
+        assert!(File::parse("[[repository]]\nname = \"a/b\"\nmerge_method = \"x\"\n").is_err());
         assert!(File::parse("label = \" \"\n").is_err());
         assert!(File::parse("[[repository]]\nname = \"a/b\"\nforge = \"gitlab\"\n").is_err());
     }

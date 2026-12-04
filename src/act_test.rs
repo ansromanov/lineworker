@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 
 use super::*;
+use crate::forge::Snapshot;
 use crate::mainline::MainInput;
 use crate::model::tests::{check, pull};
 use crate::model::{Mergeable, Queue};
@@ -65,7 +66,7 @@ fn where_queueing_is_not_safe_or_not_needed_a_person_is_told_instead() {
     };
     let writes = plan_now(&not_queued(), cannot);
     assert_eq!(
-        writes[0],
+        writes[1],
         Write::Label {
             number: 7,
             label: "lineworker: needs a person".into()
@@ -188,12 +189,17 @@ fn moving_skipped_and_waiting_pull_requests_get_nothing() {
 struct Fake {
     done: RefCell<Vec<Write>>,
     fail_labels: bool,
+    fail_queue: bool,
 }
 
 impl Writer for Fake {
     fn write(&self, _repo: &str, write: &Write) -> Result<(), String> {
-        if self.fail_labels && matches!(write, Write::Label { .. }) {
-            return Err("HTTP 403".into());
+        match write {
+            Write::Label { .. } if self.fail_labels => return Err("HTTP 403".into()),
+            Write::Queue { .. } if self.fail_queue => {
+                return Err("Merge method squash is not allowed".into());
+            }
+            _ => {}
         }
         self.done.borrow_mut().push(write.clone());
         Ok(())
@@ -222,78 +228,93 @@ fn repo(pulls: Vec<PullRequest>) -> Repo {
     })
 }
 
-#[test]
-fn without_apply_nothing_is_written() {
-    let writer = Fake::default();
-    let out = run(
-        &repo(vec![not_queued()]),
-        &writer,
-        false,
+fn run_with(writer: &Fake, apply: bool, pulls: Vec<PullRequest>) -> Outcome {
+    run(
+        &repo(pulls),
+        writer,
+        apply,
         "acme/shop",
         LATER,
         &Config::default(),
     )
-    .unwrap();
-    assert!(
-        out.contains("#7: would put it into the merge queue\n"),
-        "{out}"
-    );
-    assert!(writer.done.borrow().is_empty());
+    .unwrap()
 }
 
 #[test]
-fn with_apply_the_plan_is_written_and_a_failure_stops_the_rest() {
+fn without_apply_nothing_is_written() {
+    let writer = Fake::default();
+    let out = run_with(&writer, false, vec![not_queued()]);
+    assert!(
+        out.report
+            .contains("#7: would put it into the merge queue\n"),
+        "{}",
+        out.report
+    );
+    assert!(writer.done.borrow().is_empty());
+    assert_eq!(out.failures, 0);
+}
+
+#[test]
+fn with_apply_the_plan_is_written() {
     let writer = Fake::default();
     let mut conflict = pull(T);
     conflict.number = 8;
     conflict.mergeable = Mergeable::Conflict;
-    let out = run(
-        &repo(vec![not_queued(), conflict.clone()]),
-        &writer,
-        true,
-        "acme/shop",
-        LATER,
-        &Config::default(),
-    )
-    .unwrap();
+    let out = run_with(&writer, true, vec![not_queued(), conflict]);
     assert!(
-        out.contains("#7: did put it into the merge queue\n"),
-        "{out}"
+        out.report
+            .contains("#7: did put it into the merge queue\n#8: did comment "),
+        "{}",
+        out.report
     );
     assert!(
-        out.contains("#8: did add the label \"lineworker: needs a person\"; comment "),
-        "{out}"
+        out.report
+            .contains("; add the label \"lineworker: needs a person\"\n"),
+        "{}",
+        out.report
     );
-    assert_eq!(writer.done.borrow().len(), 3);
+    assert_eq!((writer.done.borrow().len(), out.failures), (3, 0));
+}
 
-    // The label fails: the comment, which records the hand-off, is not written either.
+#[test]
+fn a_refused_label_does_not_keep_the_person_from_being_told() {
+    let mut conflict = pull(T);
+    conflict.mergeable = Mergeable::Conflict;
     let failing = Fake {
         fail_labels: true,
         ..Fake::default()
     };
-    let out = run(
-        &repo(vec![conflict]),
-        &failing,
-        true,
-        "acme/shop",
-        LATER,
-        &Config::default(),
-    )
-    .unwrap();
-    assert!(out.contains("failed: HTTP 403"), "{out}");
-    assert!(failing.done.borrow().is_empty());
+    let out = run_with(&failing, true, vec![conflict]);
+    assert!(out.report.contains("failed: HTTP 403"), "{}", out.report);
+    assert_eq!(out.failures, 1);
+    assert!(matches!(
+        failing.done.borrow().as_slice(),
+        [Write::Comment { .. }]
+    ));
+}
+
+#[test]
+fn a_refused_queue_is_handed_to_a_person_once() {
+    let failing = Fake {
+        fail_queue: true,
+        ..Fake::default()
+    };
+    let out = run_with(&failing, true, vec![not_queued()]);
+    assert_eq!(out.failures, 1);
+    let done = failing.done.borrow();
+    let body = comment_of(&done);
+    assert!(
+        body.contains("the forge refused: Merge method squash is not allowed"),
+        "{body}"
+    );
+    // Read back on the next run, the hand-off stops the retries of the queue.
+    let mut handed = not_queued();
+    handed.history = crate::markers::history([(body, LATER)]);
+    assert_eq!(plan_now(&handed, ALL), vec![]);
 }
 
 #[test]
 fn a_quiet_repository_says_so() {
-    let out = run(
-        &repo(vec![pull(T)]),
-        &Fake::default(),
-        false,
-        "acme/shop",
-        LATER,
-        &Config::default(),
-    )
-    .unwrap();
-    assert!(out.ends_with("nothing to write\n"), "{out}");
+    let out = run_with(&Fake::default(), false, vec![pull(T)]);
+    assert!(out.report.ends_with("nothing to write\n"), "{}", out.report);
 }

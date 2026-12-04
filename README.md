@@ -59,7 +59,7 @@ It queues a green pull request nobody queued (GitHub auto-merge where the reposi
 `gitea-mq` where its check is required), reruns an infrastructure failure once per head (GitHub
 Actions), and hands the rest to a person with one label and one comment, once per head. It never
 merges, approves, resolves a review thread or force-pushes, and leaves release pull requests
-(`chore(release):`) alone. The token needs to comment, label, enable auto-merge and rerun jobs.
+(`chore(release)…` and the like) alone. The token needs to comment, label, enable auto-merge and rerun jobs.
 
 Next: telling the author's session first, conflict repair without a model (lock files, generated files),
 then repair with Claude Code. The plan is in [`docs/design.md`](docs/design.md). lineworker works

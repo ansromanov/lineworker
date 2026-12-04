@@ -22,6 +22,7 @@ use crate::model::{Check, CheckState, Failure, Mergeable, PullRequest, Queue, Ti
 use crate::time::parse_rfc3339;
 
 const API: &str = "https://api.github.com";
+const PAGE: usize = 100;
 
 pub struct GitHub {
     pub(crate) api: String,
@@ -48,6 +49,22 @@ impl GitHub {
     pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
         let body = self.get_text(path)?;
         serde_json::from_str(&body).map_err(|e| format!("GET {path}: {e}"))
+    }
+
+    /// Every page of a list; `path` ends with `?` or a query string.
+    fn get_all(&self, path: &str) -> Result<Vec<Value>, String> {
+        let sep = if path.ends_with('?') { "" } else { "&" };
+        let mut out = Vec::new();
+        for page in 1.. {
+            let items = self.get(&format!("{path}{sep}per_page={PAGE}&page={page}"))?;
+            let items = items.as_array().cloned().unwrap_or_default();
+            let last = items.len() < PAGE;
+            out.extend(items);
+            if last {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Sends `body` with `method` to `url` (a full URL); the answer as JSON (`null` when empty).
@@ -161,8 +178,9 @@ impl Forge for GitHub {
             let head_commit = self.get(&format!("{r}/commits/{head}"))?;
             let runs = self.get(&format!("{r}/commits/{head}/check-runs?per_page=100"))?;
             let statuses = self.get(&format!("{r}/commits/{head}/status"))?;
-            let reviews = self.get(&format!("{r}/pulls/{number}/reviews?per_page=100"))?;
-            let comments = self.get(&format!("{r}/issues/{number}/comments?per_page=100"))?;
+            // Every page: lineworker's markers may be anywhere in a long discussion.
+            let reviews = Value::Array(self.get_all(&format!("{r}/pulls/{number}/reviews?"))?);
+            let comments = Value::Array(self.get_all(&format!("{r}/issues/{number}/comments?"))?);
             pulls.push(pull_request(PullData {
                 me: me.as_deref(),
                 merge_queue,

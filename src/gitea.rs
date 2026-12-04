@@ -47,7 +47,7 @@ impl Gitea {
         }
     }
 
-    fn get(&self, path: &str) -> Result<Value, String> {
+    pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
         let mut req = self
             .agent
             .get(format!("{}{path}", self.api))
@@ -98,7 +98,7 @@ impl Gitea {
     }
 
     /// Every page of a list; `path` already has a query string.
-    fn get_all(&self, path: &str) -> Result<Vec<Value>, String> {
+    pub(crate) fn get_all(&self, path: &str) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();
         for page in 1.. {
             let items = self.get(&format!("{path}&limit={PAGE}&page={page}"))?;
