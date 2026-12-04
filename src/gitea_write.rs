@@ -110,6 +110,7 @@ mod tests {
                 why: "y".into(),
                 link: None,
             },
+            required: true,
         };
         let error = requests("acme/shop", &notice, None).unwrap_err();
         assert!(error.contains("notifier"), "{error}");

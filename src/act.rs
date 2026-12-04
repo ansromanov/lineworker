@@ -48,10 +48,12 @@ pub enum Write {
         number: u64,
         body: String,
     },
-    /// Tell someone through the notifier (not the forge).
+    /// Tell someone through the notifier (not the forge). When a `required` notice fails, the
+    /// writes after it are not made; any other notice failing is reported and the rest go on.
     Notice {
         number: u64,
         notice: Notice,
+        required: bool,
     },
 }
 
@@ -237,6 +239,7 @@ fn notify_author(
                 ),
                 link: (!pr.url.is_empty()).then(|| pr.url.clone()),
             },
+            required: true,
         },
         // The record after the notice: chappe takes a notice once per head and reason, so a
         // record that failed is written on the next run, and a notice that failed leaves no
@@ -286,7 +289,34 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
         Handoff::WriteFailed(error) => format!("{stuck}, and the forge refused: {error}"),
     };
     let short = &pr.head[..pr.head.len().min(7)];
-    vec![
+    // One message: to whoever works on the branch now, or the owner when nobody does. A fork's
+    // branch is nobody's here, so the forge comment alone tells about it.
+    let message = config
+        .notify
+        .as_ref()
+        .filter(|to| !pr.from_fork(&to.repo))
+        .map(|to| Write::Notice {
+            number: pr.number,
+            notice: Notice {
+                project: to.project.clone(),
+                to: To::Branch(pr.head_branch.clone()),
+                pull: format!("{}#{}", to.repo, pr.number),
+                head: pr.head.clone(),
+                reason: Reason::NotMerging,
+                what: format!(
+                    "pull request #{} {:?} needs a person: {why}",
+                    pr.number, pr.title
+                ),
+                why: format!(
+                    "lineworker gives up on it: it commented and added the label {:?}, and will \
+                     not write again about head {short}",
+                    config.label
+                ),
+                link: (!pr.url.is_empty()).then(|| pr.url.clone()),
+            },
+            required: false,
+        });
+    let mut writes = vec![
         // The record first: a label the forge refuses must not keep the person from being told,
         // nor repeat the comment on every run.
         Write::Comment {
@@ -301,7 +331,13 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
             number: pr.number,
             label: config.label.clone(),
         },
-    ]
+    ];
+    // After the record and before the label, so that a refused label does not keep the
+    // message back.
+    if let Some(m) = message {
+        writes.insert(1, m);
+    }
+    writes
 }
 
 /// The hand-off after the forge refused a queue or a rerun, so that a refusal is said once
@@ -346,24 +382,37 @@ fn quoted(names: &[String]) -> String {
 /// Performs the writes of one pull request in order and stops at the first that fails: the
 /// write that failed and the error. A notice that did not reach the session it was for stops the writes
 /// after it too (its record must not start a wait for nobody), without failing. On success,
-/// a line about each write performed.
+/// a line about each write performed and the number of notices that failed without stopping
+/// the writes.
 pub fn execute<'a>(
     writer: &dyn Writer,
     notifier: Option<&dyn Notifier>,
     repo: &str,
     writes: &'a [Write],
-) -> Result<Vec<String>, (&'a Write, String)> {
+) -> Result<(Vec<String>, usize), (&'a Write, String)> {
     let mut done = Vec::new();
+    let mut failed = 0;
     for w in writes {
-        let Write::Notice { notice, .. } = w else {
+        let Write::Notice {
+            notice, required, ..
+        } = w
+        else {
             writer.write(repo, w).map_err(|e| (w, e))?;
             done.push(describe(w));
             continue;
         };
-        let sent = notifier
+        let sent = match notifier
             .ok_or_else(|| "no notifier is configured".to_string())
             .and_then(|n| n.notice(notice))
-            .map_err(|e| (w, e))?;
+        {
+            Ok(sent) => sent,
+            Err(e) if !required => {
+                failed += 1;
+                done.push(format!("failed to tell: {e}"));
+                continue;
+            }
+            Err(e) => return Err((w, e)),
+        };
         done.push(format!("{} ({})", describe(w), sent.describe()));
         // A session that did not get it must not be waited for.
         let missed =
@@ -372,7 +421,7 @@ pub fn execute<'a>(
             break;
         }
     }
-    Ok(done)
+    Ok((done, failed))
 }
 
 /// A line about a write, for the report.
@@ -429,6 +478,23 @@ pub fn run(
     let main = assess(&snapshot.main, &config.direct_pushes);
     let mut failures = 0;
     let mut lines = String::new();
+    // A red default branch: one message about the merge it followed, through the notifier.
+    if let (Some(n), Some(to), Some(_)) = (notifier, &config.notify, &main.red) {
+        let branch = &snapshot.default_branch;
+        let what = format!("tell whoever works on {branch} (or the owner) that it is red");
+        let line = match crate::notify::main_red(&snapshot.main, &main, branch, to) {
+            Err(e) => format!("not told: {e}"),
+            Ok(_) if !apply => format!("would {what}"),
+            Ok(notice) => match n.notice(&notice) {
+                Ok(sent) => format!("did {what} ({})", sent.describe()),
+                Err(e) => {
+                    failures += 1;
+                    format!("tried to {what} and failed: {e}")
+                }
+            },
+        };
+        lines.push_str(&format!("{branch}: {line}\n"));
+    }
     for pr in &snapshot.pulls {
         let mut decision = decide(pr, &main, now, config);
         let mut told = None;
@@ -468,7 +534,10 @@ pub fn run(
             format!("would {}", what(&writes))
         } else {
             match execute(writer, notifier, &snapshot.repo, &writes) {
-                Ok(done) => format!("did {}", done.join("; ")),
+                Ok((done, failed)) => {
+                    failures += failed;
+                    format!("did {}", done.join("; "))
+                }
                 Err((refused, e)) => {
                     failures += 1;
                     let mut line = format!("tried to {} and failed: {e}", what(&writes));
@@ -476,7 +545,10 @@ pub fn run(
                         && !fallback.is_empty()
                     {
                         match execute(writer, notifier, &snapshot.repo, &fallback) {
-                            Ok(done) => line.push_str(&format!("; then did {}", done.join("; "))),
+                            Ok((done, failed)) => {
+                                failures += failed;
+                                line.push_str(&format!("; then did {}", done.join("; ")));
+                            }
                             Err((_, e2)) => {
                                 failures += 1;
                                 line.push_str(&format!("; then failed to hand it over: {e2}"));

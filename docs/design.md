@@ -101,7 +101,8 @@ scheduled run says nothing about the default branch.
    default branch's side and running the generator.
 3. **Repair with a model**, in a fresh workspace, for what remains.
 4. **Hand to a person** if the repair fails or the budget is spent: one label, one comment with
-   the diagnosis, one message. This is the only thing that reaches the owner.
+   the diagnosis, one message (through chappe, when configured). This is the only thing that
+   reaches the owner.
 
 ### Act mode (no model)
 
@@ -163,6 +164,41 @@ branch lives in the repository, and only when it would write something itself, i
 
 The chappe project of a repository is its name in lowercase unless `chappe_project` says
 otherwise. A fork's branch is not asked about: its name says nothing about who works on it.
+
+### Handing over and a red default branch (chappe)
+
+With chappe configured, the hand-over to a person is one label, one comment and **one
+message**: after the marked comment (the record) and before the label, lineworker sends a
+notice to `branch:<project>/<branch>` with the reason `not-merging`: what is wrong, what it
+tried and the link. chappe gives it to the session on the branch if one works there now, or
+else to the owner. A refused message is reported (the run fails) but keeps neither the label
+nor the record back, so it is not sent again for that head. Without chappe the forge comment
+alone tells. A fork's pull request gets the forge comment alone, since a fork's branch name
+says nothing about who works on it here.
+
+A red default branch is one message, not one per pull request: a notice with the reason
+`main-red` about the merge it went red after (the commit the default branch was at when it
+turned red, and the pull request its subject names, `(#N)`), to
+`branch:<project>/<default branch>`, so to the owner unless somebody works on the default
+branch. chappe takes a notice once per pull request, commit and reason, so it is once per red
+period however often lineworker runs; a repeat is reported as "told before". When no commit
+from before the red is known or it names no pull request, nothing is sent and the report says
+why. Without chappe the report alone says the default branch is red.
+
+chappe does not let a steward address a role or a whole project (`@dev`, `project:`), so "a
+notice to the project's developers" reaches only whoever works on the default branch.
+
+### Claiming a branch during a repair
+
+Before a repair changes a branch, lineworker posts the standard claim comment on the pull
+request (`<!-- agent-lock: claimed -->`, then `- agent: lineworker@<host>`, `- branch:` and
+`- time:` in UTC, the form chappe reads from the forge) and, with chappe configured, registers a
+steward session on that branch (`POST /v1/sessions` with the branch, the pull request as the
+issue), so chappe's board shows who holds it and other agents' briefings say it is taken. When
+the repair finishes or gives up, it posts `<!-- agent-lock: released -->` with the outcome and
+leaves (`DELETE /v1/sessions/{handle}`). If chappe refuses the claim, the claim is released at
+once and the branch is not changed. This is built and tested (`src/claim.rs`); the repair that
+calls it comes later.
 
 ### Repair
 

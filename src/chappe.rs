@@ -7,6 +7,10 @@
 //! - `POST /v1/messages` with `kind: notice`, `pull`, `head` and `reason`: one notice, which
 //!   chappe accepts once per pull request, head commit and reason (`429` for a repeat).
 //!
+//! - `POST /v1/sessions` with the role `steward` and a branch, and `DELETE /v1/sessions/{handle}`:
+//!   holding a branch while lineworker changes it ([`Notifier::hold`]); the holding session
+//!   replaces the plain steward session and sends the notices until it leaves.
+//!
 //! The token comes from a file ([`read_token`]), never from an argument, and is never printed.
 //! HTTP stays behind [`Http`], so the tests run against a fake chappe.
 
@@ -140,7 +144,11 @@ impl<H: Http> Chappe<H> {
         {
             return Ok(s.handle.clone());
         }
-        let body = json!({"roles": ["steward"], "project": project});
+        self.register(project, json!({"roles": ["steward"], "project": project}))
+    }
+
+    /// Registers a steward session (which ends lineworker's earlier one) and keeps its handle.
+    fn register(&self, project: &str, body: Value) -> Result<String, String> {
         let (status, answer) = self.call("POST", "/v1/sessions", Some(&body))?;
         if status != 201 {
             return Err(refused("POST /v1/sessions", status, &answer));
@@ -207,6 +215,29 @@ impl<H: Http> Notifier for Chappe<H> {
             }
             _ => Err(refused("POST /v1/messages", status, &answer)),
         }
+    }
+
+    fn hold(&self, project: &str, branch: &str, issue: &str, name: &str) -> Result<String, String> {
+        self.register(
+            project,
+            json!({
+                "roles": ["steward"], "project": project, "branch": branch,
+                "issue": issue, "name": name
+            }),
+        )
+    }
+
+    fn leave(&self, handle: &str) -> Result<(), String> {
+        let path = format!("/v1/sessions/{}", encode(handle));
+        let (status, answer) = self.call("DELETE", &path, None)?;
+        if !(200..300).contains(&status) {
+            return Err(refused(&format!("DELETE {path}"), status, &answer));
+        }
+        let mut steward = self.steward.borrow_mut();
+        if steward.as_ref().is_some_and(|s| s.handle == handle) {
+            *steward = None;
+        }
+        Ok(())
     }
 }
 

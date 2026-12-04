@@ -66,7 +66,9 @@ lineworker works on its own. With a `[chappe]` section in the configuration it f
 [chappe](https://github.com/ansromanov/chappe), the coordination chat for AI agents, who works on
 a pull request's branch: a working session gets one notice (what is wrong, what lineworker will
 do and when) and the pull request is left alone for a while; an idle author or nobody, and
-lineworker acts itself. The token is read from a file. See
+lineworker acts itself. A hand-over to a person also sends one chappe message (to the session
+on the branch, or the owner), and a red default branch is one message about the merge it
+followed, once per red period. The token is read from a file. See
 [Telling the author](docs/design.md#telling-the-author-chappe).
 
 Next: conflict repair without a model (lock files, generated files), then repair with Claude

@@ -371,7 +371,12 @@ fn a_working_author_is_told_what_lineworker_will_do_and_when() {
     let pr = conflict_of_a_working_author();
     let decision = decide(&pr, &Default::default(), LATER, &config);
     let writes = plan(&pr, &decision, ALL, &config, LATER);
-    let Write::Notice { number: 7, notice } = &writes[0] else {
+    let Write::Notice {
+        number: 7,
+        notice,
+        required: true,
+    } = &writes[0]
+    else {
         panic!("{writes:?}")
     };
     assert_eq!(notice.project, "shop");
@@ -432,6 +437,7 @@ fn a_green_pull_request_is_announced_as_queued_and_threads_as_handed() {
 struct Bus {
     working: Result<Option<String>, String>,
     answer: Sent,
+    refuse: Option<String>,
     asked: RefCell<Vec<(String, String)>>,
     sent: RefCell<Vec<Notice>>,
 }
@@ -443,6 +449,7 @@ impl Bus {
                 .map(|w| w.map(str::to_string))
                 .map_err(str::to_string),
             answer,
+            refuse: None,
             asked: RefCell::default(),
             sent: RefCell::default(),
         }
@@ -459,7 +466,10 @@ impl Notifier for Bus {
 
     fn notice(&self, notice: &Notice) -> Result<Sent, String> {
         self.sent.borrow_mut().push(notice.clone());
-        Ok(self.answer)
+        match &self.refuse {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.answer),
+        }
     }
 }
 
@@ -522,7 +532,12 @@ fn an_idle_author_is_not_told_and_lineworker_acts_alone() {
     let bus = Bus::with(Ok(None), Sent::Session);
     let writer = Fake::default();
     let out = run_told(&writer, &bus, true, vec![conflict()]);
-    assert!(bus.sent.borrow().is_empty());
+    // No session is told; the hand-over's one message goes to the branch (or the owner).
+    let sent = bus.sent.borrow();
+    assert!(
+        sent.iter().all(|n| matches!(n.to, To::Branch(_))) && sent.len() == 1,
+        "{sent:?}"
+    );
     assert!(
         comment_of(&writer.done.borrow()).contains("needs a person"),
         "{}",
@@ -607,4 +622,137 @@ fn a_notice_to_a_session_that_reached_the_owner_writes_no_record() {
     let out = run_told(&writer, &bus, true, vec![conflict()]);
     assert!(writer.done.borrow().is_empty(), "{}", out.report);
     assert_eq!(out.failures, 0);
+}
+
+// ------------------------------------------------------------------ #32: hand-over, red main
+
+const C2: &str = "2222222222222222222222222222222222222222";
+
+fn commit(sha: &str, at: Time, subject: &str) -> crate::mainline::MainCommit {
+    crate::mainline::MainCommit {
+        sha: sha.into(),
+        at,
+        subject: subject.into(),
+        authors: vec![],
+        via_queue: true,
+        touches_code: Some(true),
+    }
+}
+
+fn red_main() -> MainInput {
+    MainInput {
+        scheduled: Some((T, Some(crate::model::tests::failure("build", "boom")))),
+        commits: vec![
+            commit(&"1".repeat(40), T - 200, "feat: a (#40)"),
+            commit(C2, T - 100, "fix: b (#41)"),
+            commit(&"3".repeat(40), T + 50, "docs: c (#42)"),
+        ],
+        ..MainInput::default()
+    }
+}
+
+#[test]
+fn a_hand_over_also_tells_whoever_works_on_the_branch_or_the_owner() {
+    let config = notifying();
+    let mut pr = conflict();
+    pr.url = "https://github.com/acme/shop/pull/7".into();
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    let writes = plan(&pr, &decision, ALL, &config, LATER);
+    assert_eq!(writes.len(), 3, "{writes:?}");
+    // The record first, then the message, then the label.
+    assert!(comment_of(&writes[..1]).contains("needs a person"));
+    let Write::Notice {
+        notice,
+        required: false,
+        ..
+    } = &writes[1]
+    else {
+        panic!("{writes:?}")
+    };
+    assert_eq!(notice.to, To::Branch("fix/something".into()));
+    assert_eq!(notice.reason, Reason::NotMerging);
+    assert_eq!(notice.pull, "acme/shop#7");
+    assert_eq!(notice.head, "h1");
+    assert!(notice.what.contains("conflict for 2 h"), "{}", notice.what);
+    assert!(notice.what.contains("needs a model"), "{}", notice.what);
+    assert!(
+        notice.why.contains("lineworker: needs a person"),
+        "{}",
+        notice.why
+    );
+    assert_eq!(
+        notice.link.as_deref(),
+        Some("https://github.com/acme/shop/pull/7")
+    );
+    assert!(matches!(writes[2], Write::Label { .. }));
+    // A fork's branch is nobody's here: the forge comment alone.
+    let mut fork = pr.clone();
+    fork.head_repo = Some("someone/shop".into());
+    let decision = decide(&fork, &Default::default(), LATER, &config);
+    let writes = plan(&fork, &decision, ALL, &config, LATER);
+    assert!(!writes.iter().any(|w| matches!(w, Write::Notice { .. })));
+    // Without a notifier: the comment and the label of v0.2.
+    assert_eq!(plan_now(&pr, ALL).len(), 2);
+}
+
+#[test]
+fn a_hand_over_message_chappe_refuses_keeps_neither_the_label_nor_the_record_back() {
+    let mut bus = Bus::with(Ok(None), Sent::Owner);
+    bus.refuse = Some("chappe: HTTP 503".into());
+    let writer = Fake::default();
+    let out = run_told(&writer, &bus, true, vec![conflict()]);
+    assert_eq!(writer.done.borrow().len(), 2, "{}", out.report);
+    assert_eq!(out.failures, 1);
+    assert!(out.report.contains("failed to tell"), "{}", out.report);
+    assert!(out.report.contains("chappe: HTTP 503"), "{}", out.report);
+}
+
+fn run_red(bus: Option<&Bus>, apply: bool) -> Outcome {
+    let mut repo = repo(vec![]);
+    repo.0.main = red_main();
+    let notifier = bus.map(|b| b as &dyn Notifier);
+    run(
+        &repo,
+        &Fake::default(),
+        notifier,
+        apply,
+        "acme/shop",
+        LATER,
+        &notifying(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_red_default_branch_is_told_through_chappe_about_the_merge_it_followed() {
+    let bus = Bus::with(Ok(None), Sent::Owner);
+    let out = run_red(Some(&bus), false);
+    assert!(
+        out.report
+            .contains("main: would tell whoever works on main (or the owner) that it is red"),
+        "{}",
+        out.report
+    );
+    assert!(bus.sent.borrow().is_empty());
+
+    let out = run_red(Some(&bus), true);
+    assert_eq!(out.failures, 0, "{}", out.report);
+    assert!(out.report.contains("the owner got it"), "{}", out.report);
+    let sent = bus.sent.borrow();
+    let notice = &sent[0];
+    assert_eq!(notice.to, To::Branch("main".into()));
+    assert_eq!(notice.reason, Reason::MainRed);
+    assert_eq!(
+        (notice.pull.as_str(), notice.head.as_str()),
+        ("acme/shop#41", C2)
+    );
+    // Every run sends the same key; chappe says it was told before, once per red period.
+    drop(sent);
+    bus.sent.borrow_mut().clear();
+    let told = Bus::with(Ok(None), Sent::AlreadyTold);
+    let out = run_red(Some(&told), true);
+    assert!(out.report.contains("it was told before"), "{}", out.report);
+    // Without a notifier, the report alone says it.
+    let out = run_red(None, true);
+    assert!(!out.report.contains("would tell") && !out.report.contains("main: did"));
 }

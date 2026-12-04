@@ -7,6 +7,9 @@
 //! [`Notifier`] sends it, so tests use a fake.
 
 use crate::classify::Class;
+use crate::decide::NotifyTo;
+use crate::mainline::{MainInput, MainState, RedReason};
+use crate::time::clock;
 
 /// Why lineworker writes about a pull request: the closed list of chappe's steward reasons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +106,84 @@ pub trait Notifier {
 
     /// Sends a notice.
     fn notice(&self, notice: &Notice) -> Result<Sent, String>;
+
+    /// Registers lineworker on `branch` of `project` while it changes the branch, so that the
+    /// notifier's board shows who holds it; the handle to [`Notifier::leave`] with.
+    fn hold(
+        &self,
+        _project: &str,
+        _branch: &str,
+        _issue: &str,
+        _name: &str,
+    ) -> Result<String, String> {
+        Err("this notifier cannot hold a branch".into())
+    }
+
+    /// Ends a session [`Notifier::hold`] registered.
+    fn leave(&self, _handle: &str) -> Result<(), String> {
+        Err("this notifier cannot hold a branch".into())
+    }
+}
+
+/// The notice about a red default branch: about the merge it went red after (the commit the
+/// branch was at when it turned red, and the pull request its subject names, `(#N)`), to
+/// whoever works on the default branch, which is normally nobody, so the owner. chappe takes
+/// it once per pull request, commit and reason, which makes it once per red period however
+/// often lineworker runs. An error says why there is no notice to send.
+pub fn main_red(
+    input: &MainInput,
+    main: &MainState,
+    default_branch: &str,
+    to: &NotifyTo,
+) -> Result<Notice, String> {
+    let red = main.red.as_ref().ok_or("the default branch is not red")?;
+    let commit = input
+        .commits
+        .iter()
+        .filter(|c| c.at <= red.since)
+        .max_by_key(|c| c.at)
+        .ok_or("no commit of the default branch is known from before it turned red")?;
+    let short = &commit.sha[..commit.sha.len().min(7)];
+    let number = pull_number(&commit.subject).ok_or(format!(
+        "commit {short}, after which it turned red, names no pull request"
+    ))?;
+    let why = match red.reason {
+        RedReason::SameFailureAcrossBatches => "different batches of the queue failed the same way",
+        RedReason::ScheduledRunFailed => "the scheduled run failed",
+    };
+    let failure = red
+        .failure
+        .as_ref()
+        .map_or(String::new(), |f| format!(": {}, {}", f.job, f.first_error));
+    Ok(Notice {
+        project: to.project.clone(),
+        to: To::Branch(default_branch.to_string()),
+        pull: format!("{}#{number}", to.repo, number = number),
+        head: commit.sha.clone(),
+        reason: Reason::MainRed,
+        what: format!(
+            "the default branch `{default_branch}` of {} is red since {} ({why}{failure})",
+            to.repo,
+            clock(red.since)
+        ),
+        why: format!(
+            "it turned red after commit {short} of #{number}; lineworker leaves the pull requests \
+             alone until it is green again"
+        ),
+        link: None,
+    })
+}
+
+/// The pull request a merge commit's subject names: the last `(#N)`.
+pub fn pull_number(subject: &str) -> Option<u64> {
+    subject
+        .match_indices("(#")
+        .filter_map(|(i, _)| {
+            let rest = &subject[i + 2..];
+            let digits = &rest[..rest.find(')')?];
+            digits.parse().ok()
+        })
+        .last()
 }
 
 #[cfg(test)]
@@ -121,5 +202,75 @@ mod tests {
             assert_eq!(Reason::of(class).as_str(), "not-merging");
         }
         assert_eq!(Reason::MainRed.as_str(), "main-red");
+    }
+
+    use crate::mainline::{DirectPushRules, MainCommit, MainInput, assess};
+    use crate::model::tests::failure;
+
+    const T: i64 = 1_800_000_000;
+    const SHA: &str = "2222222222222222222222222222222222222222";
+
+    fn commit(sha: &str, at: i64, subject: &str) -> MainCommit {
+        MainCommit {
+            sha: sha.into(),
+            at,
+            subject: subject.into(),
+            authors: vec![],
+            via_queue: true,
+            touches_code: Some(true),
+        }
+    }
+
+    fn notice_for(commits: Vec<MainCommit>) -> Result<Notice, String> {
+        let input = MainInput {
+            scheduled: Some((T, Some(failure("build", "boom")))),
+            commits,
+            ..MainInput::default()
+        };
+        let main = assess(&input, &DirectPushRules::default());
+        let to = crate::decide::NotifyTo {
+            project: "shop".into(),
+            repo: "acme/shop".into(),
+        };
+        main_red(&input, &main, "main", &to)
+    }
+
+    #[test]
+    fn a_red_default_branch_names_the_merge_it_followed() {
+        let notice = notice_for(vec![
+            commit(&"1".repeat(40), T - 200, "feat: a (#40)"),
+            commit(
+                SHA,
+                T - 100,
+                "Merge pull request 'b' (#41) from fix/b into main",
+            ),
+            commit(&"3".repeat(40), T + 50, "docs: c (#42)"),
+        ])
+        .unwrap();
+        assert_eq!(notice.pull, "acme/shop#41");
+        assert_eq!(notice.head, SHA);
+        assert_eq!(notice.to, To::Branch("main".into()));
+        assert_eq!(notice.reason, Reason::MainRed);
+        assert!(
+            notice.what.contains("`main`") && notice.what.contains("boom"),
+            "{}",
+            notice.what
+        );
+        assert!(
+            notice.why.contains("2222222") && notice.why.contains("#41"),
+            "{}",
+            notice.why
+        );
+        assert_eq!(notice.link, None);
+    }
+
+    #[test]
+    fn without_a_merge_to_name_there_is_no_notice() {
+        let error = notice_for(vec![commit(&"3".repeat(40), T + 50, "docs (#42)")]).unwrap_err();
+        assert!(error.contains("no commit"), "{error}");
+        let error = notice_for(vec![commit(SHA, T - 100, "fix: pushed straight")]).unwrap_err();
+        assert!(error.contains("2222222"), "{error}");
+        assert_eq!(pull_number("chore: x (#12) and (#13)"), Some(13));
+        assert_eq!(pull_number("chore: (#) (#x1)"), None);
     }
 }

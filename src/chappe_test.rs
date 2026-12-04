@@ -267,3 +267,64 @@ fn the_token_is_read_from_a_file_and_never_shown() {
     assert!(!shown.contains("s3cr3t"), "{shown}");
     assert!(shown.contains("https://chappe.example"), "{shown}");
 }
+
+#[test]
+fn a_branch_is_held_by_a_steward_session_on_it_and_left() {
+    let fake = Fake::answering(&[
+        (201, session("steward-9", &["steward"], "active")),
+        (201, json!({"receivers": [{"handle": "dev-2"}]})),
+        (200, json!({"state": "gone"})),
+        registered("steward-10"),
+        (201, json!({"receivers": []})),
+    ]);
+    let chappe = Chappe::new(&fake);
+    let handle = chappe
+        .hold("shop", "feat/login", "#7", "lineworker repairs acme/shop#7")
+        .unwrap();
+    assert_eq!(handle, "steward-9");
+    // A notice while the branch is held comes from the holding session: no second registration.
+    chappe.notice(&notice(To::Session("dev-2".into()))).unwrap();
+    chappe.leave(&handle).unwrap();
+    // After leaving, a notice registers a plain steward again.
+    chappe.notice(&notice(To::Session("dev-2".into()))).unwrap();
+    let requests = fake.requests.borrow();
+    assert_eq!(
+        requests[0].2,
+        Some(json!({
+            "roles": ["steward"], "project": "shop", "branch": "feat/login",
+            "issue": "#7", "name": "lineworker repairs acme/shop#7"
+        }))
+    );
+    assert_eq!(
+        requests[1].2.as_ref().unwrap()["handle"],
+        json!("steward-9")
+    );
+    assert_eq!(
+        (requests[2].0.as_str(), requests[2].1.as_str()),
+        ("DELETE", "/v1/sessions/steward-9")
+    );
+    assert_eq!(
+        requests[3].2,
+        Some(json!({"roles": ["steward"], "project": "shop"}))
+    );
+    assert_eq!(
+        requests[4].2.as_ref().unwrap()["handle"],
+        json!("steward-10")
+    );
+}
+
+#[test]
+fn a_hold_or_a_leave_chappe_refuses_is_an_error() {
+    let fake = Fake::answering(&[
+        (422, json!({"error": "branch: longer than 100 characters"})),
+        (404, json!({"error": "no such session"})),
+    ]);
+    let chappe = Chappe::new(&fake);
+    let error = chappe.hold("shop", "x", "#7", "n").unwrap_err();
+    assert!(
+        error.contains("422") && error.contains("100 characters"),
+        "{error}"
+    );
+    let error = chappe.leave("steward-9").unwrap_err();
+    assert!(error.contains("404"), "{error}");
+}

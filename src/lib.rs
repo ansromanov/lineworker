@@ -9,6 +9,7 @@
 
 pub mod act;
 pub mod chappe;
+pub mod claim;
 pub mod classify;
 pub mod config;
 pub mod decide;
