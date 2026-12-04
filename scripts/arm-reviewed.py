@@ -11,8 +11,12 @@ A pull request is listed only when all of these hold:
 - it is not a draft, its branch is in this repository (not a fork) and its title does not
   start with `chore(release)` (the owner merges release pull requests himself);
 - auto-merge is not on yet, and it is not Dependabot's (that path has its own step);
-- a comment written by the repository owner (`author_association == OWNER`) holds the marker
-  and the SHA of the current head. A new commit makes an older marker void.
+- a comment written by the repository owner (`author_association == OWNER`) opens with the
+  marker and holds the SHA of the current head. A new commit (also a merge of main into the
+  branch) makes an older marker void; post a fresh one.
+
+Turning auto-merge off does not hold a marked pull request: GitHub turns it off by itself
+too, and this job turns it on again. To hold one, convert it to a draft.
 
 The script only reads. It prints `NUMBER HEAD_SHA` per line on stdout and the reason for
 every pull request on stderr; the workflow arms each with `--match-head-commit`.
@@ -40,8 +44,8 @@ Item = Dict[str, Any]
 
 
 def names_head(body: str, sha: str) -> bool:
-    """The comment holds the marker and the full SHA as a word of its own."""
-    if MARKER not in body or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+    """The comment opens with the marker and holds the full SHA as a word of its own."""
+    if not body.lstrip().startswith(MARKER) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
         return False
     return re.search(r"(?<![0-9a-f])" + sha.lower() + r"(?![0-9a-f])", body.lower()) is not None
 
@@ -70,6 +74,27 @@ def decide(repo: str, pr: Item, comments: List[Item]) -> Tuple[bool, str]:
     if not any(names_head(c.get("body") or "", sha) for c in by_owner):
         return False, f"no owner's review marker names the current head {sha[:12]}"
     return True, f"the owner's review marker names the current head {sha[:12]}"
+
+
+def select(
+    repo: str, prs: List[Item], comments_of: Callable[[int], List[Item]], log: Callable[[str], None]
+) -> List[Tuple[int, str]]:
+    """(number, head SHA) of every pull request to arm; a failed comment read skips only that one."""
+    chosen: List[Tuple[int, str]] = []
+    for pr in prs:
+        number = pr.get("number")
+        comments: List[Item] = []
+        if not pr.get("draft") and not pr.get("auto_merge"):
+            try:
+                comments = comments_of(number)
+            except OSError as error:
+                log(f"#{number}: skip: could not read its comments: {error}")
+                continue
+        armed, reason = decide(repo, pr, comments)
+        log(f"#{number}: {'arm' if armed else 'skip'}: {reason}")
+        if armed:
+            chosen.append((number, pr["head"]["sha"]))
+    return chosen
 
 
 def collect(fetch_page: Callable[[int], List[Item]]) -> List[Item]:
@@ -103,15 +128,16 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     api = f"https://api.github.com/repos/{repo}"
-    for pr in fetch_all(f"{api}/pulls?state=open", token):
-        number = pr.get("number")
-        comments: List[Item] = []
-        if not pr.get("draft") and not pr.get("auto_merge"):
-            comments = fetch_all(f"{api}/issues/{number}/comments", token)
-        armed, reason = decide(repo, pr, comments)
-        print(f"[arm-reviewed] #{number}: {'arm' if armed else 'skip'}: {reason}", file=sys.stderr)
-        if armed:
-            print(f"{number} {pr['head']['sha']}")
+    prs = fetch_all(f"{api}/pulls?state=open", token)  # failing here fails the job
+
+    def comments_of(number: int) -> List[Item]:
+        return fetch_all(f"{api}/issues/{number}/comments", token)
+
+    def log(line: str) -> None:
+        print(f"[arm-reviewed] {line}", file=sys.stderr)
+
+    for number, sha in select(repo, prs, comments_of, log):
+        print(f"{number} {sha}")
     return 0
 
 

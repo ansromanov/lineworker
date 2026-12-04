@@ -63,6 +63,14 @@ class ArmReviewedTests(unittest.TestCase):
         self.assertFalse(decide(REPO, pr(), [marker(sha=HEAD + "0")])[0])
         self.assertFalse(decide(REPO, pr(), [marker(sha="a" + HEAD)])[0])
 
+    def test_the_marker_must_open_the_comment(self):
+        quoted = dict(marker(), body=f"Not yet; once fixed post <!-- code-review: done --> head {HEAD}")
+        self.assertFalse(decide(REPO, pr(), [quoted])[0])
+
+    def test_leading_blank_space_before_the_marker_is_fine(self):
+        spaced = dict(marker(), body="\n  " + marker()["body"])
+        self.assertTrue(decide(REPO, pr(), [spaced])[0])
+
     def test_a_head_sha_without_the_marker_does_not_count(self):
         comment = dict(marker(), body=f"head {HEAD}: looks fine")
         self.assertFalse(decide(REPO, pr(), [comment])[0])
@@ -114,6 +122,27 @@ class ArmReviewedTests(unittest.TestCase):
                 armed, reason = decide(REPO, pr(user={"login": login}), [marker()])
                 self.assertFalse(armed)
                 self.assertIn("Dependabot", reason)
+
+
+class SelectTests(unittest.TestCase):
+    def test_a_failed_comment_fetch_skips_only_that_pull_request(self):
+        prs = [pr(number=1), pr(number=2), pr(number=3)]
+
+        def comments(number):
+            if number == 2:
+                raise OSError("HTTP 502")
+            return [marker()]
+
+        lines = []
+        self.assertEqual(arm.select(REPO, prs, comments, lines.append), [(1, HEAD), (3, HEAD)])
+        self.assertTrue(any("#2" in line and "502" in line for line in lines))
+
+    def test_comments_are_not_read_for_a_draft_or_an_armed_pull_request(self):
+        def comments(number):
+            raise AssertionError("should not be read")
+
+        prs = [pr(number=1, draft=True), pr(number=2, auto_merge={"merge_method": "squash"})]
+        self.assertEqual(arm.select(REPO, prs, comments, lambda line: None), [])
 
 
 class CollectTests(unittest.TestCase):

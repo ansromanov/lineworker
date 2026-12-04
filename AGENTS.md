@@ -53,7 +53,8 @@ something cannot be tested.
   `gh pr comment <url> --body "<!-- code-review: done --> head $(gh pr view <url> --json headRefOid -q .headRefOid): findings fixed"`.
   Only then turn auto-merge on: `gh pr merge --auto --squash`. If a session ends before that, the scheduled
   `rearm` job (`dependabot-automerge.yml`, `scripts/arm-reviewed.py`) arms a pull request whose owner's marker
-  names its current head; a new commit voids the marker. Then handle the review-bot threads (`gh-pr-threads wait|list|resolve`) and follow
+  names its current head; a new commit voids the marker. To hold a marked pull request, convert it to a
+  draft (turning auto-merge off is not enough). Then handle the review-bot threads (`gh-pr-threads wait|list|resolve`) and follow
   `gh pr checks --watch`. Never merge by hand or with `--admin`. Small tasks of one subsystem go into one pull
   request (`Closes #A`, `Closes #B`). Dependabot's pull requests get auto-merge from a workflow.
 - The required check `review bot finished` waits up to 45 minutes for the Kilo review; Dependabot and release
