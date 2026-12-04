@@ -48,8 +48,12 @@ something cannot be tested.
   `Closes #N`. Open the issue yourself when there is none, and also for a problem you find during other
   work or a request made in chat. CI checks it (`scripts/require-issue.py`); Dependabot is exempt.
 - Open the pull request first, without auto-merge: `gh pr create --title "fix: what changed" --body-file body.md`.
-  Run `/code-review` on it and fix the confirmed findings and push. Only then turn auto-merge on:
-  `gh pr merge --auto --squash`. Then handle the review-bot threads (`gh-pr-threads wait|list|resolve`) and follow
+  Run `/code-review` on it and fix the confirmed findings and push. Then mark the review done with a
+  comment that names the current head:
+  `gh pr comment <url> --body "<!-- code-review: done --> head $(gh pr view <url> --json headRefOid -q .headRefOid): findings fixed"`.
+  Only then turn auto-merge on: `gh pr merge --auto --squash`. If a session ends before that, the scheduled
+  `rearm` job (`dependabot-automerge.yml`, `scripts/arm-reviewed.py`) arms a pull request whose owner's marker
+  names its current head; a new commit voids the marker. Then handle the review-bot threads (`gh-pr-threads wait|list|resolve`) and follow
   `gh pr checks --watch`. Never merge by hand or with `--admin`. Small tasks of one subsystem go into one pull
   request (`Closes #A`, `Closes #B`). Dependabot's pull requests get auto-merge from a workflow.
 - The required check `review bot finished` waits up to 45 minutes for the Kilo review; Dependabot and release
