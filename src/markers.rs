@@ -4,7 +4,8 @@
 //! - `<!-- lineworker: notified -->`: the author's session was told;
 //! - `<!-- lineworker: rerun head=SHA -->`: an infrastructure failure of SHA was rerun;
 //! - `<!-- lineworker: repair from=SHA pushed=SHA -->` (`pushed=none` when nothing was
-//!   pushed): a repair ran.
+//!   pushed): a repair ran;
+//! - `<!-- lineworker: handed head=SHA -->`: the pull request was handed to a person at SHA.
 
 use crate::model::{History, Repair, Time};
 
@@ -36,6 +37,11 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
             "rerun" => {
                 if let Some(head) = field("head") {
                     h.reruns.push(head);
+                }
+            }
+            "handed" => {
+                if let Some(head) = field("head") {
+                    h.handed.push(head);
                 }
             }
             "repair" => {
@@ -80,6 +86,7 @@ mod tests {
             marker("repair", &[("from", "abc"), ("pushed", "none")])
         );
         let fixed = marker("repair", &[("from", "def"), ("pushed", "fed")]);
+        let handed = marker("handed", &[("head", "def")]);
         assert_eq!(notified, "<!-- lineworker: notified -->");
         let h = history([
             (notified.as_str(), 10),
@@ -88,7 +95,9 @@ mod tests {
             (failed.as_str(), 30),
             (fixed.as_str(), 40),
             ("<!-- lineworker: notified -->", 50),
+            (handed.as_str(), 60),
         ]);
+        assert_eq!(h.handed, vec!["def".to_string()]);
         assert_eq!(h.notified_author_at, Some(50));
         assert_eq!(h.reruns, vec!["abc".to_string()]);
         assert_eq!(h.repairs.len(), 2);

@@ -7,6 +7,7 @@
 //! the default branch is red, and [`decide`] what to do. [`github`] reads a repository into
 //! the model, and [`scan`] reports the decisions without acting. See `docs/design.md`.
 
+pub mod act;
 pub mod classify;
 pub mod config;
 pub mod decide;

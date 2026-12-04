@@ -96,6 +96,8 @@ pub struct History {
     /// Heads whose infrastructure failure lineworker already reran.
     pub reruns: Vec<String>,
     pub repairs: Vec<Repair>,
+    /// Heads at which lineworker handed the pull request to a person.
+    pub handed: Vec<String>,
 }
 
 /// One open pull request.
@@ -118,6 +120,9 @@ pub struct PullRequest {
     /// When the default branch last moved: a conflict is at least as old as that or the push.
     pub base_moved_at: Time,
     pub mergeable: Mergeable,
+    /// The forge would merge it now if asked (GitHub's `clean` or `unstable` state): there is
+    /// nothing to queue, and lineworker does not merge.
+    pub merge_ready: bool,
     pub checks: Vec<Check>,
     pub queue: Queue,
     pub last_author_comment_at: Option<Time>,
@@ -156,6 +161,7 @@ pub(crate) mod tests {
             head_pushed_at: at,
             base_moved_at: at - 100,
             mergeable: Mergeable::Clean,
+            merge_ready: false,
             checks: vec![check("ci", CheckState::Success, Some(at + 60))],
             queue: Queue::Queued { since: at + 70 },
             last_author_comment_at: None,

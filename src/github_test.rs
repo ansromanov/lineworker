@@ -135,6 +135,20 @@ fn a_pull_request_is_read_with_its_history() {
     });
     assert!(matches!(pr.queue, Queue::Queued { .. }));
     assert_eq!(pr.mergeable, Mergeable::Unknown);
+    assert!(!pr.merge_ready);
+    // A pull request GitHub would merge right now has nothing to queue.
+    for (state, ready) in [("clean", true), ("unstable", true), ("blocked", false)] {
+        queued["mergeable_state"] = json!(state);
+        let pr = pull_request(PullData {
+            detail: &queued,
+            head_commit: &head_commit,
+            checks: vec![],
+            reviews: &json!([]),
+            comments: &json!([]),
+            base_moved_at: 1,
+        });
+        assert_eq!(pr.merge_ready, ready, "{state}");
+    }
     assert_eq!(pr.head_repo, None);
     assert!(pr.from_fork("acme/shop"));
 }

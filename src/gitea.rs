@@ -126,6 +126,7 @@ impl Forge for Gitea {
         Ok(Snapshot {
             repo: repo.to_string(),
             default_branch,
+            can_queue: queue_guarded(&required),
             pulls,
             main: MainInput {
                 runs: vec![],
@@ -165,7 +166,10 @@ pub fn required_checks(rule: &Value) -> Vec<String> {
 /// The checks of a head from its combined status, and a pending check for every required one
 /// that has not reported yet. With no required checks known, every check counts as required.
 pub fn checks(combined: &Value, required: &[String]) -> Vec<Check> {
-    let is_required = |name: &str| required.is_empty() || required.iter().any(|r| r == name);
+    // The queue's own statuses report on the queue, not on the pull request.
+    let is_required = |name: &str| {
+        !is_queue_status(name) && (required.is_empty() || required.iter().any(|r| r == name))
+    };
     let mut out: Vec<Check> = combined["statuses"]
         .as_array()
         .into_iter()
@@ -196,7 +200,7 @@ pub fn checks(combined: &Value, required: &[String]) -> Vec<Check> {
             }
         })
         .collect();
-    for name in required {
+    for name in required.iter().filter(|n| !is_queue_status(n)) {
         if !out.iter().any(|c| &c.name == name) {
             out.push(Check {
                 name: name.clone(),
@@ -206,6 +210,16 @@ pub fn checks(combined: &Value, required: &[String]) -> Vec<Check> {
         }
     }
     out
+}
+
+fn is_queue_status(name: &str) -> bool {
+    name == "gitea-mq" || name.starts_with("gitea-mq/")
+}
+
+/// Whether scheduling a merge waits for `gitea-mq`: its check is required by the protection of
+/// the default branch. Otherwise Gitea would merge a green pull request at once.
+pub fn queue_guarded(required: &[String]) -> bool {
+    required.iter().any(|r| r == "gitea-mq")
 }
 
 /// A duration as Gitea writes it (`1h2m3s`, `1.5s`), in whole seconds.
@@ -393,6 +407,8 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
             Some(false) => Mergeable::Conflict,
             None => Mergeable::Unknown,
         },
+        // A scheduled merge waits for `gitea-mq` (see `queue_guarded`).
+        merge_ready: false,
         checks: d.checks,
         queue: d.queue,
         last_author_comment_at: comments

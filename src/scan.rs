@@ -13,6 +13,12 @@ use crate::time::{clock, human};
 
 /// Reads `repo` through `forge` and reports; the only place the scan touches the network.
 pub fn run(forge: &dyn Forge, repo: &str, now: Time, config: &Config) -> Result<String, String> {
+    prepare(forge, repo, config).map(|s| report(&s, now, config))
+}
+
+/// Reads `repo` through `forge` with what the decisions need beyond the snapshot: the files of
+/// possible bypass merges and which failed checks are the infrastructure's.
+pub fn prepare(forge: &dyn Forge, repo: &str, config: &Config) -> Result<Snapshot, String> {
     if repo.split('/').count() != 2 || repo.split('/').any(str::is_empty) {
         return Err(format!("the repository is OWNER/REPO, not {repo:?}"));
     }
@@ -26,7 +32,7 @@ pub fn run(forge: &dyn Forge, repo: &str, now: Time, config: &Config) -> Result<
         &config.rules,
         |check| forge.check_log(repo, check),
     );
-    Ok(report(&snapshot, now, config))
+    Ok(snapshot)
 }
 
 /// The report of a scan, for people.
@@ -88,7 +94,7 @@ fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
 }
 
-fn class_name(class: Class) -> &'static str {
+pub fn class_name(class: Class) -> &'static str {
     match class {
         Class::Conflict => "conflict",
         Class::RemovedFromQueue => "removed from the queue",
@@ -197,6 +203,7 @@ mod tests {
             default_branch: "main".into(),
             pulls: vec![queued, waiting, draft],
             main: MainInput::default(),
+            can_queue: true,
         };
         let out = report(&snapshot, T + 7200, &Config::default());
         assert!(
@@ -251,6 +258,7 @@ mod tests {
             default_branch: "main".into(),
             pulls: vec![pr, other],
             main: MainInput::default(),
+            can_queue: true,
         };
         let out = run(
             &Fake(Ok(snapshot)),
@@ -289,6 +297,7 @@ mod tests {
                 ],
                 ..Default::default()
             },
+            can_queue: true,
         };
         let mut config = Config::default();
         config.direct_pushes.authors = vec!["fluxcdbot".into()];
@@ -306,6 +315,7 @@ mod tests {
             default_branch: "main".into(),
             pulls: vec![],
             main: MainInput::default(),
+            can_queue: true,
         };
         let out = run(&Fake(Ok(snapshot)), "acme/shop", T, &Config::default()).unwrap();
         assert!(out.contains("no open pull requests"), "{out}");

@@ -13,6 +13,9 @@ pub struct Snapshot {
     pub default_branch: String,
     pub pulls: Vec<PullRequest>,
     pub main: MainInput,
+    /// Putting a pull request into the merge queue cannot merge it at once (see
+    /// [`crate::act::Abilities::queue`]).
+    pub can_queue: bool,
 }
 
 pub trait Forge {

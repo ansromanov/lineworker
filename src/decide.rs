@@ -26,6 +26,11 @@ pub struct Config {
     pub author_wait_secs: Time,
     /// Repairs of one pull request within a day.
     pub max_repairs_per_day: usize,
+    /// The label of a pull request handed to a person.
+    pub label: String,
+    /// How the merge queue merges a pull request lineworker queues: `squash`, `merge` or
+    /// `rebase`.
+    pub merge_method: String,
 }
 
 impl Default for Config {
@@ -37,6 +42,8 @@ impl Default for Config {
             act_after_secs: 10 * 60,
             author_wait_secs: 10 * 60,
             max_repairs_per_day: 3,
+            label: "lineworker: needs a person".into(),
+            merge_method: "squash".into(),
         }
     }
 }

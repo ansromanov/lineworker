@@ -138,6 +138,9 @@ impl Forge for GitHub {
         Ok(Snapshot {
             repo: repo.to_string(),
             default_branch,
+            // GitHub refuses auto-merge on a pull request that is ready to merge, so enabling it
+            // never merges at once.
+            can_queue: true,
             pulls,
             main: MainInput {
                 runs: vec![],
@@ -465,6 +468,10 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
         head_pushed_at,
         base_moved_at: d.base_moved_at,
         mergeable,
+        merge_ready: matches!(
+            pr["mergeable_state"].as_str(),
+            Some("clean" | "unstable" | "has_hooks")
+        ),
         checks: d.checks,
         queue,
         last_author_comment_at,
