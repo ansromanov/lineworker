@@ -100,6 +100,11 @@ pub struct PullRequest {
     /// A person asked for changes and has not withdrawn the request.
     pub changes_requested: bool,
     pub head: String,
+    /// The branch of the head, in [`PullRequest::head_repo`].
+    pub head_branch: String,
+    /// `owner/name` of the repository the head branch lives in; `None` when the forge no longer
+    /// knows it (a deleted fork).
+    pub head_repo: Option<String>,
     pub head_pushed_at: Time,
     /// When the default branch last moved: a conflict is at least as old as that or the push.
     pub base_moved_at: Time,
@@ -110,6 +115,16 @@ pub struct PullRequest {
     /// The notifier knows a working session of the author (for example through chappe).
     pub author_session_active: bool,
     pub history: History,
+}
+
+impl PullRequest {
+    /// Whether the head branch lives outside `repo` (or nobody knows where), so lineworker
+    /// cannot push to it with the repository's token.
+    pub fn from_fork(&self, repo: &str) -> bool {
+        self.head_repo
+            .as_deref()
+            .is_none_or(|r| !r.eq_ignore_ascii_case(repo))
+    }
 }
 
 #[cfg(test)]
@@ -127,6 +142,8 @@ pub(crate) mod tests {
             labels: vec![],
             changes_requested: false,
             head: "h1".into(),
+            head_branch: "fix/something".into(),
+            head_repo: Some("acme/shop".into()),
             head_pushed_at: at,
             base_moved_at: at - 100,
             mergeable: Mergeable::Clean,

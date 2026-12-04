@@ -356,6 +356,8 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
             .collect(),
         changes_requested: changes_requested(d.reviews),
         head: pr["head"]["sha"].as_str().unwrap_or_default().to_string(),
+        head_branch: pr["head"]["ref"].as_str().unwrap_or_default().to_string(),
+        head_repo: pr["head"]["repo"]["full_name"].as_str().map(str::to_string),
         head_pushed_at: commit_time(d.head_commit),
         base_moved_at: d.base_moved_at,
         mergeable: match pr["mergeable"].as_bool() {
@@ -389,7 +391,8 @@ mod tests {
         json!({
             "number": 12, "title": "fix: x", "draft": false, "mergeable": false,
             "user": {"login": "agent"}, "labels": [{"name": "bug"}],
-            "head": {"sha": "abc", "ref": "fix/x"}, "base": {"ref": "main"}
+            "head": {"sha": "abc", "ref": "fix/x", "repo": {"full_name": "someone/fork"}},
+            "base": {"ref": "main", "repo": {"full_name": "acme/shop"}}
         })
     }
 
@@ -422,6 +425,11 @@ mod tests {
         assert_eq!(pr.queue, Queue::NotQueued);
         assert_eq!(pr.labels, vec!["bug".to_string()]);
         assert!(pr.changes_requested);
+        assert_eq!(
+            (pr.head_branch.as_str(), pr.head_repo.as_deref()),
+            ("fix/x", Some("someone/fork"))
+        );
+        assert!(pr.from_fork("acme/shop") && !pr.from_fork("Someone/Fork"));
         assert_eq!(
             pr.head_pushed_at,
             parse_rfc3339("2026-11-19T05:00:00Z").unwrap()

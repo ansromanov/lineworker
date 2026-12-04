@@ -393,6 +393,8 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
             .collect(),
         changes_requested: changes_requested(d.reviews),
         head: pr["head"]["sha"].as_str().unwrap_or_default().to_string(),
+        head_branch: pr["head"]["ref"].as_str().unwrap_or_default().to_string(),
+        head_repo: pr["head"]["repo"]["full_name"].as_str().map(str::to_string),
         head_pushed_at,
         base_moved_at: d.base_moved_at,
         mergeable,
@@ -485,7 +487,8 @@ mod tests {
         let detail = json!({
             "number": 12, "title": "fix: x", "draft": false,
             "user": {"login": "agent"}, "labels": [{"name": "bug"}],
-            "head": {"sha": "abc"}, "mergeable": false, "mergeable_state": "dirty",
+            "head": {"sha": "abc", "ref": "fix/x", "repo": {"full_name": "acme/shop"}},
+            "mergeable": false, "mergeable_state": "dirty",
             "auto_merge": null
         });
         let head_commit = json!({"commit": {"committer": {"date": "2026-11-19T05:00:00Z"}}});
@@ -509,6 +512,11 @@ mod tests {
         assert_eq!(pr.mergeable, Mergeable::Conflict);
         assert_eq!(pr.queue, Queue::NotQueued);
         assert_eq!(pr.labels, vec!["bug".to_string()]);
+        assert_eq!(
+            (pr.head_branch.as_str(), pr.head_repo.as_deref()),
+            ("fix/x", Some("acme/shop"))
+        );
+        assert!(!pr.from_fork("acme/shop"));
         // The marked comment is lineworker's, not a sign of life of the author.
         assert_eq!(
             pr.last_author_comment_at,
@@ -524,6 +532,8 @@ mod tests {
         queued["auto_merge"] = json!({"merge_method": "squash"});
         queued["mergeable"] = Value::Null;
         queued["mergeable_state"] = json!("unknown");
+        // A fork that was deleted has no head repository: it counts as a fork.
+        queued["head"]["repo"] = Value::Null;
         let pr = pull_request(PullData {
             detail: &queued,
             head_commit: &head_commit,
@@ -534,6 +544,8 @@ mod tests {
         });
         assert!(matches!(pr.queue, Queue::Queued { .. }));
         assert_eq!(pr.mergeable, Mergeable::Unknown);
+        assert_eq!(pr.head_repo, None);
+        assert!(pr.from_fork("acme/shop"));
     }
 
     #[test]
