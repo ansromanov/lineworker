@@ -47,8 +47,13 @@ something cannot be tested.
 - A large pull request (more than 200 changed lines without lockfiles, or more than 10 files) links an issue:
   `Closes #N`. Open the issue yourself when there is none, and also for a problem you find during other
   work or a request made in chat. CI checks it (`scripts/require-issue.py`); Dependabot is exempt.
-- Right after opening a pull request, turn on auto-merge: `gh pr merge --auto --squash`. GitHub merges it when the
-  required checks pass; do not merge by hand and do not use `--admin`. Dependabot's pull requests get this from a workflow.
+- Open the pull request first, without auto-merge: `gh pr create --title "fix: what changed" --body-file body.md`.
+  Run `/code-review` on it and fix the confirmed findings and push. Only then turn auto-merge on:
+  `gh pr merge --auto --squash`. Then handle the review-bot threads (`gh-pr-threads wait|list|resolve`) and follow
+  `gh pr checks --watch`. Never merge by hand or with `--admin`. Small tasks of one subsystem go into one pull
+  request (`Closes #A`, `Closes #B`). Dependabot's pull requests get auto-merge from a workflow.
+- The required check `review bot finished` waits up to 45 minutes for the Kilo review; Dependabot and release
+  pull requests pass at once.
 - Commit messages and pull request titles are [Conventional Commits](https://www.conventionalcommits.org)
   (`feat:`, `fix:`, `docs:`, `refactor:`, `ci:`, `chore:`); the changelog and versions come from them.
 - Files stay at or below 800 production lines (`scripts/check-file-size.py`). Split the module; never raise
