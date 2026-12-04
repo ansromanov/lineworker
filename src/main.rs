@@ -1,13 +1,15 @@
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lineworker::config::File;
+use lineworker::act::Writer;
+use lineworker::config::{File, ForgeKind};
 use lineworker::decide::Config;
 use lineworker::forge::Forge;
 use lineworker::gitea::Gitea;
 use lineworker::github::GitHub;
 
 const USAGE: &str = "usage: lineworker scan (--github | --gitea) OWNER/REPO [--config FILE]
+       lineworker run --config FILE [--apply]
        lineworker [--version | --help]
 
 scan    What lineworker would do about each open pull request of a repository: which are
@@ -16,7 +18,16 @@ scan    What lineworker would do about each open pull request of a repository: w
         repositories can be read (60 requests an hour). GITHUB_API_URL sets another API.
         With --gitea the server is GITEA_URL (for example https://gitea.example.com) and the
         token GITEA_TOKEN. --config reads a TOML file with settings per repository
-        (see docs/design.md).";
+        (see docs/design.md).
+
+run     For every repository of the configuration: the report of scan, then what lineworker
+        would write (queue a green pull request, rerun an infrastructure failure once, hand
+        the rest to a person with one label and one comment). With --apply it writes it.
+        It never merges, approves, resolves a review thread or force-pushes.";
+
+/// A forge lineworker reads from and writes to.
+trait Adapter: Forge + Writer {}
+impl<T: Forge + Writer> Adapter for T {}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,6 +40,9 @@ fn main() -> ExitCode {
         [] | ["--help" | "-h"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS
+        }
+        ["run", "--config", path, rest @ ..] if matches!(rest, [] | ["--apply"]) => {
+            run(path, !rest.is_empty())
         }
         ["scan", forge, repo, rest @ ..] if matches!(*forge, "--github" | "--gitea") => {
             let setup = (|| {
@@ -47,11 +61,11 @@ fn main() -> ExitCode {
                     }
                     _ => return Err(format!("unknown arguments {rest:?}\n\n{USAGE}")),
                 };
-                let forge = if *forge == "--github" {
-                    github()
+                let forge = adapter(if *forge == "--github" {
+                    ForgeKind::GitHub
                 } else {
-                    gitea()?
-                };
+                    ForgeKind::Gitea
+                })?;
                 Ok((forge, config.for_repository(repo)))
             })();
             match setup {
@@ -69,28 +83,71 @@ fn main() -> ExitCode {
     }
 }
 
-fn github() -> Box<dyn Forge> {
-    let token = std::env::var("GITHUB_TOKEN")
-        .ok()
-        .or_else(|| std::env::var("GH_TOKEN").ok());
-    let api = std::env::var("GITHUB_API_URL").ok();
-    Box::new(GitHub::new(api.as_deref(), token))
+fn adapter(kind: ForgeKind) -> Result<Box<dyn Adapter>, String> {
+    Ok(match kind {
+        ForgeKind::GitHub => {
+            let token = std::env::var("GITHUB_TOKEN")
+                .ok()
+                .or_else(|| std::env::var("GH_TOKEN").ok());
+            let api = std::env::var("GITHUB_API_URL").ok();
+            Box::new(GitHub::new(api.as_deref(), token))
+        }
+        ForgeKind::Gitea => {
+            let url =
+                std::env::var("GITEA_URL").map_err(|_| "Gitea needs GITEA_URL".to_string())?;
+            Box::new(Gitea::new(&url, std::env::var("GITEA_TOKEN").ok()))
+        }
+    })
 }
 
-fn gitea() -> Result<Box<dyn Forge>, String> {
-    let url = std::env::var("GITEA_URL").map_err(|_| "--gitea needs GITEA_URL".to_string())?;
-    Ok(Box::new(Gitea::new(
-        &url,
-        std::env::var("GITEA_TOKEN").ok(),
-    )))
-}
-
-fn scan(repo: &str, forge: Box<dyn Forge>, config: &Config) -> ExitCode {
-    let now = SystemTime::now()
+fn now() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    match lineworker::scan::run(forge.as_ref(), repo, now, config) {
+        .unwrap_or(0)
+}
+
+fn run(path: &str, apply: bool) -> ExitCode {
+    let file = match std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {path}: {e}"))
+        .and_then(|text| File::parse(&text))
+    {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("lineworker: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if file.repositories.is_empty() {
+        eprintln!("lineworker: {path} names no repository");
+        return ExitCode::from(2);
+    }
+    let mut code = ExitCode::SUCCESS;
+    for repo in &file.repositories {
+        let config = file.for_repository(&repo.name);
+        let result = adapter(repo.forge).and_then(|a| {
+            lineworker::act::run(
+                a.as_ref(),
+                a.as_ref(),
+                apply,
+                repo.name.trim(),
+                now(),
+                &config,
+            )
+        });
+        match result {
+            Ok(report) => print!("{report}"),
+            Err(e) => {
+                eprintln!("lineworker: {}: {e}", repo.name);
+                code = ExitCode::FAILURE;
+            }
+        }
+    }
+    code
+}
+
+fn scan(repo: &str, forge: Box<dyn Adapter>, config: &Config) -> ExitCode {
+    match lineworker::scan::run(forge.as_ref(), repo, now(), config) {
         Ok(report) => {
             print!("{report}");
             ExitCode::SUCCESS

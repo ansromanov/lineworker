@@ -25,7 +25,7 @@ that is what keeps pull requests waiting for hours after their authors are gone.
 ## Status
 
 Early. The decisions are built and tested (`src/classify.rs`, `src/mainline.rs`, `src/decide.rs`);
-lineworker can read a GitHub repository and say what it would do, but it does nothing yet:
+lineworker reads a GitHub or Gitea repository and says what it would do:
 
 ```bash
 GITHUB_TOKEN=... lineworker scan --github owner/repo
@@ -47,7 +47,21 @@ acme/shop · default branch main: green
   skipped: not ready (title)
 ```
 
-Next: the Gitea merge queue, conflict repair without a model (lock files, generated files),
+Act mode does what needs no model, for every repository of the configuration. Without
+`--apply` it only prints what it would write:
+
+```bash
+GITHUB_TOKEN=... lineworker run --config lineworker.toml           # dry run
+GITHUB_TOKEN=... lineworker run --config lineworker.toml --apply   # writes
+```
+
+It queues a green pull request nobody queued (GitHub auto-merge where the repository allows it,
+`gitea-mq` where its check is required), reruns an infrastructure failure once per head (GitHub
+Actions), and hands the rest to a person with one label and one comment, once per head. It never
+merges, approves, resolves a review thread or force-pushes, and leaves release pull requests
+(`chore(release):`) alone. The token needs to comment, label, enable auto-merge and rerun jobs.
+
+Next: telling the author's session first, conflict repair without a model (lock files, generated files),
 then repair with Claude Code. The plan is in [`docs/design.md`](docs/design.md). lineworker works
 on its own and can tell the author's session first through
 [chappe](https://github.com/ansromanov/chappe), the coordination chat for AI agents.

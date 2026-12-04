@@ -89,6 +89,7 @@ fn a_pull_request_is_read_with_its_history() {
         {"user": {"login": "other"}, "body": "<!-- lineworker: repair from=abc pushed=none -->", "created_at": "2026-11-19T05:30:00Z"}
     ]);
     let pr = pull_request(PullData {
+        me: None,
         merge_queue: false,
         detail: &detail,
         head_commit: &head_commit,
@@ -127,6 +128,7 @@ fn a_pull_request_is_read_with_its_history() {
     // A fork that was deleted has no head repository: it counts as a fork.
     queued["head"]["repo"] = Value::Null;
     let pr = pull_request(PullData {
+        me: None,
         merge_queue: false,
         detail: &queued,
         head_commit: &head_commit,
@@ -142,6 +144,7 @@ fn a_pull_request_is_read_with_its_history() {
     for (state, ready) in [("clean", true), ("unstable", true), ("blocked", false)] {
         queued["mergeable_state"] = json!(state);
         let pr = pull_request(PullData {
+            me: None,
             merge_queue: false,
             detail: &queued,
             head_commit: &head_commit,
@@ -155,6 +158,7 @@ fn a_pull_request_is_read_with_its_history() {
     // With a merge queue, auto-merge puts even a clean pull request into it.
     queued["mergeable_state"] = json!("clean");
     let pr = pull_request(PullData {
+        me: None,
         merge_queue: true,
         detail: &queued,
         head_commit: &head_commit,
@@ -316,4 +320,26 @@ fn only_the_end_of_a_long_log_is_kept() {
     assert_eq!(tail, "b".repeat(1000).into_bytes());
     let short = read_tail(std::io::Cursor::new(b"short".to_vec()), 1000).unwrap();
     assert_eq!(short, b"short");
+}
+
+#[test]
+fn markers_of_other_accounts_are_not_trusted() {
+    let detail = json!({"number": 12, "title": "fix: x", "user": {"login": "agent"},
+        "head": {"sha": "abc", "ref": "fix/x", "repo": {"full_name": "acme/shop"}}, "mergeable": false});
+    let comments = json!([
+        {"user": {"login": "agent"}, "body": "<!-- lineworker: handed head=abc -->", "created_at": "2026-11-19T05:20:00Z"},
+        {"user": {"login": "linebot"}, "body": "<!-- lineworker: rerun head=abc -->", "created_at": "2026-11-19T05:30:00Z"}
+    ]);
+    let pr = pull_request(PullData {
+        me: Some("linebot"),
+        merge_queue: false,
+        detail: &detail,
+        head_commit: &json!({"commit": {"committer": {"date": "2026-11-19T05:00:00Z"}}}),
+        checks: vec![],
+        reviews: &json!([]),
+        comments: &comments,
+        base_moved_at: 1,
+    });
+    assert!(pr.history.handed.is_empty());
+    assert_eq!(pr.history.reruns, vec!["abc".to_string()]);
 }

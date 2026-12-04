@@ -2,8 +2,14 @@
 //! gets the defaults.
 //!
 //! ```toml
+//! # Act mode (`lineworker run`): the label of a pull request handed to a person and how a
+//! # queued pull request is merged (squash, merge or rebase).
+//! label = "lineworker: needs a person"
+//! merge_method = "squash"
+//!
 //! [[repository]]
 //! name = "acme/deploy"
+//! forge = "github"   # or "gitea" (GITEA_URL); `lineworker run` goes through every repository
 //! # Direct pushes to the default branch that are not bypass merges: accounts, commit author
 //! # names or e-mail addresses, and patterns of the whole subject (`*` is any text).
 //! direct_push_authors = ["fluxcdbot"]
@@ -14,6 +20,9 @@
 //! infrastructure_fast_failure_secs = 1
 //! infrastructure_jobs = ["*setup*"]
 //! infrastructure_log_patterns = ["registry unavailable"]
+//! # Title prefixes of pull requests lineworker leaves alone, added to "WIP:", "Draft:" and
+//! # "chore(release):".
+//! skip_title_prefixes = ["deploy:"]
 //! ```
 
 use serde::Deserialize;
@@ -24,8 +33,19 @@ use crate::mainline::DirectPushRules;
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct File {
+    pub label: Option<String>,
+    pub merge_method: Option<String>,
     #[serde(default, rename = "repository")]
     pub repositories: Vec<Repository>,
+}
+
+/// Where a repository lives.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ForgeKind {
+    #[default]
+    GitHub,
+    Gitea,
 }
 
 /// What one repository changes from the defaults.
@@ -35,6 +55,8 @@ pub struct Repository {
     /// `owner/name`, compared without case.
     pub name: String,
     #[serde(default)]
+    pub forge: ForgeKind,
+    #[serde(default)]
     pub direct_push_authors: Vec<String>,
     #[serde(default)]
     pub direct_push_subjects: Vec<String>,
@@ -43,11 +65,23 @@ pub struct Repository {
     pub infrastructure_jobs: Vec<String>,
     #[serde(default)]
     pub infrastructure_log_patterns: Vec<String>,
+    #[serde(default)]
+    pub skip_title_prefixes: Vec<String>,
 }
 
 impl File {
     pub fn parse(text: &str) -> Result<File, String> {
         let file: File = toml::from_str(text).map_err(|e| format!("the configuration: {e}"))?;
+        if file.label.as_deref().is_some_and(|l| l.trim().is_empty()) {
+            return Err("the configuration has an empty label".into());
+        }
+        if let Some(m) = &file.merge_method
+            && !["squash", "merge", "rebase"].contains(&m.as_str())
+        {
+            return Err(format!(
+                "the configuration's merge_method is squash, merge or rebase, not {m:?}"
+            ));
+        }
         for (i, r) in file.repositories.iter().enumerate() {
             if file.repositories[..i]
                 .iter()
@@ -61,6 +95,7 @@ impl File {
                 &r.direct_push_subjects,
                 &r.infrastructure_jobs,
                 &r.infrastructure_log_patterns,
+                &r.skip_title_prefixes,
             ]
             .into_iter()
             .any(blank)
@@ -94,11 +129,21 @@ impl File {
     /// The configuration of one repository: the defaults with what the file says about it.
     pub fn for_repository(&self, repo: &str) -> Config {
         let mut config = Config::default();
+        if let Some(label) = &self.label {
+            config.label = label.clone();
+        }
+        if let Some(method) = &self.merge_method {
+            config.merge_method = method.clone();
+        }
         if let Some(r) = self.repository(repo) {
             config.direct_pushes = DirectPushRules {
                 authors: r.direct_push_authors.clone(),
                 subjects: r.direct_push_subjects.clone(),
             };
+            config
+                .rules
+                .not_ready_prefixes
+                .extend(r.skip_title_prefixes.iter().cloned());
             let infra = &mut config.infrastructure;
             if let Some(secs) = r.infrastructure_fast_failure_secs {
                 infra.fast_failure_secs = secs;
@@ -143,6 +188,46 @@ mod tests {
         assert_eq!(file.for_repository("other/repo"), Config::default());
         assert!(file.names("acme/deploy") && !file.names("other/repo"));
         assert_eq!(File::parse("").unwrap(), File::default());
+    }
+
+    #[test]
+    fn act_mode_settings_apply_to_every_repository() {
+        let file = File::parse(
+            r#"
+            label = "needs a human"
+            merge_method = "rebase"
+            [[repository]]
+            name = "acme/shop"
+            forge = "gitea"
+            [[repository]]
+            name = "acme/web"
+            skip_title_prefixes = ["deploy:"]
+            "#,
+        )
+        .unwrap();
+        let config = file.for_repository("acme/web");
+        assert_eq!(
+            (config.label.as_str(), config.merge_method.as_str()),
+            ("needs a human", "rebase")
+        );
+        assert!(
+            config
+                .rules
+                .not_ready_prefixes
+                .contains(&"deploy:".to_string())
+        );
+        assert!(
+            config
+                .rules
+                .not_ready_prefixes
+                .contains(&"wip:".to_string())
+        );
+        let forges: Vec<_> = file.repositories.iter().map(|r| r.forge).collect();
+        assert_eq!(forges, vec![ForgeKind::Gitea, ForgeKind::GitHub]);
+        assert_eq!(Config::default().label, "lineworker: needs a person");
+        assert!(File::parse("merge_method = \"fast\"\n").is_err());
+        assert!(File::parse("label = \" \"\n").is_err());
+        assert!(File::parse("[[repository]]\nname = \"a/b\"\nforge = \"gitlab\"\n").is_err());
     }
 
     #[test]

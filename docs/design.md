@@ -113,6 +113,12 @@ one writer interface; by default it is only printed. The writes are:
   spent budget; a queue or rerun the forge does not allow): one label, then one comment marked
   `handed head=SHA`. Nothing more is written about that head; a new push starts over.
 
+`lineworker run --config FILE` goes through every repository of the configuration and prints
+the plan; `--apply` writes it. Markers are trusted only from lineworker's own account (the
+token's), so another commenter cannot stop a hand-off or a rerun by posting one. Release pull
+requests (`chore(release):`) are never touched: publishing is the owner's decision. Gitea has no
+API to rerun a job: there a rerun goes to a person.
+
 The writes of one pull request stop at the first that fails. Telling the author's session is
 the notifier's job, `none` in this version.
 
@@ -176,8 +182,13 @@ One TOML file, given with `--config FILE`, holds what differs per repository; wi
 repository gets the defaults. A misspelt key is an error, not a silent default.
 
 ```toml
+label = "lineworker: needs a person"   # act mode: the label of a hand-off
+merge_method = "squash"                # how a queued pull request is merged
+
 [[repository]]
 name = "acme/deploy"
+forge = "github"                       # or "gitea" (GITEA_URL)
+skip_title_prefixes = ["deploy:"]      # added to WIP:, Draft:, chore(release):
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
 infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 is off

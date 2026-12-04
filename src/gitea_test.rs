@@ -29,6 +29,7 @@ fn a_pull_request_is_read_with_its_history() {
         {"user": {"login": "cat"}, "state": "COMMENT", "dismissed": false}
     ]);
     let pr = pull_request(PullData {
+        me: None,
         detail: &detail(),
         head_commit: &head_commit,
         checks: vec![],
@@ -67,6 +68,7 @@ fn a_pull_request_is_read_with_its_history() {
     let reviews =
         json!([{"user": {"login": "bob"}, "state": "REQUEST_CHANGES", "dismissed": true}]);
     let pr = pull_request(PullData {
+        me: None,
         detail: &clean,
         head_commit: &head_commit,
         checks: vec![],
@@ -306,6 +308,7 @@ fn a_head_the_queue_already_passed_is_ready_to_merge() {
         let combined = json!({"statuses": [
             {"context": "gitea-mq", "status": state, "updated_at": "2026-11-19T06:00:00Z"}]});
         pull_request(PullData {
+            me: None,
             detail: &detail(),
             head_commit: &head_commit,
             checks: checks(&combined, &["gitea-mq".to_string()]),

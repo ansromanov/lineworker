@@ -71,6 +71,32 @@ impl Gitea {
         serde_json::from_str(&body).map_err(|e| format!("GET {path}: {e}"))
     }
 
+    /// Posts `body` to `path` (under `/api/v1`); the answer as JSON (`null` when empty).
+    pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let mut req = self
+            .agent
+            .post(format!("{}{path}", self.api))
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", "lineworker");
+        if let Some(t) = &self.token {
+            req = req.header("Authorization", format!("token {t}"));
+        }
+        let mut res = req
+            .send(body.to_string())
+            .map_err(|e| format!("POST {path}: {e}"))?;
+        let status = res.status().as_u16();
+        let text = res.body_mut().read_to_string().unwrap_or_default();
+        let answer = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if !(200..300).contains(&status) {
+            let message = answer["message"].as_str().unwrap_or_default();
+            return Err(format!("POST {path}: HTTP {status} {message}")
+                .trim()
+                .to_string());
+        }
+        Ok(answer)
+    }
+
     /// Every page of a list; `path` already has a query string.
     fn get_all(&self, path: &str) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();
@@ -101,6 +127,12 @@ impl Forge for Gitea {
         let commits = self.get(&format!("{r}/commits?sha={default_branch}&limit=30"))?;
         let base_moved_at = commit_time(&commits[0]);
 
+        // lineworker's own account: only its markers are trusted.
+        let me = self
+            .token
+            .as_ref()
+            .and_then(|_| self.get("/user").ok())
+            .and_then(|u| u["login"].as_str().map(str::to_string));
         let mut pulls = Vec::new();
         for detail in self.get_all(&format!("{r}/pulls?state=open"))? {
             let Some(number) = detail["number"].as_u64() else {
@@ -114,6 +146,7 @@ impl Forge for Gitea {
             let timeline = Value::Array(self.get_all(&format!("{r}/issues/{number}/timeline?"))?);
             let head_at = commit_time(&head_commit);
             pulls.push(pull_request(PullData {
+                me: me.as_deref(),
                 detail: &detail,
                 head_commit: &head_commit,
                 queue: queue_state(&status, &comments, &timeline, head, head_at),
@@ -361,6 +394,8 @@ pub fn merged_from_pull(subject: &str) -> bool {
 
 /// What one pull request is made of.
 pub struct PullData<'a> {
+    /// The account of the token, whose markers are trusted (see [`markers::trusted`]).
+    pub me: Option<&'a str>,
     pub detail: &'a Value,
     pub head_commit: &'a Value,
     pub checks: Vec<Check>,
@@ -421,7 +456,7 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
             .map(|(_, _, at)| *at)
             .max(),
         author_session_active: false,
-        history: markers::history(comments.iter().map(|(_, body, at)| (*body, *at))),
+        history: markers::history(markers::trusted(&comments, d.me)),
         author,
     }
 }

@@ -51,7 +51,8 @@ pub struct Rules {
 impl Default for Rules {
     fn default() -> Rules {
         Rules {
-            not_ready_prefixes: vec!["wip:".into(), "draft:".into()],
+            // A release pull request is the owner's to merge: lineworker never queues it.
+            not_ready_prefixes: vec!["wip:".into(), "draft:".into(), "chore(release):".into()],
             skip_labels: vec!["lineworker: off".into(), "lineworker: owner".into()],
         }
     }
@@ -163,6 +164,8 @@ mod tests {
         pr.title = "  WIP: half done".into();
         assert_eq!(class_of(&pr), State::Skip(SkipReason::WorkInProgress));
         pr.title = "Draft: later".into();
+        assert_eq!(class_of(&pr), State::Skip(SkipReason::WorkInProgress));
+        pr.title = "chore(release): v0.3.0".into();
         assert_eq!(class_of(&pr), State::Skip(SkipReason::WorkInProgress));
         // Only a prefix counts.
         pr.title = "fix: the draft: parser".into();

@@ -59,6 +59,19 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
     h
 }
 
+/// The comments whose markers can be trusted: `(author, body, created_at)` written by `me`,
+/// lineworker's own account, so that nobody else can stop a hand-off or a rerun by posting a
+/// marker. When the account is not known (no token), every comment counts.
+pub fn trusted<'a>(
+    comments: &'a [(&'a str, &'a str, Time)],
+    me: Option<&'a str>,
+) -> impl Iterator<Item = (&'a str, Time)> + 'a {
+    comments
+        .iter()
+        .filter(move |(author, _, _)| me.is_none_or(|m| m.eq_ignore_ascii_case(author)))
+        .map(|(_, body, at)| (*body, *at))
+}
+
 /// Whether a comment was written by lineworker.
 pub fn is_marked(body: &str) -> bool {
     parse(body).is_some()
@@ -104,5 +117,17 @@ mod tests {
         assert_eq!(h.repairs[0].pushed_head, None);
         assert_eq!(h.repairs[1].pushed_head.as_deref(), Some("fed"));
         assert!(is_marked(&fixed) && !is_marked("plain comment"));
+    }
+
+    #[test]
+    fn only_markers_of_lineworker_s_own_account_count() {
+        let comments = [
+            ("someone", "<!-- lineworker: handed head=abc -->", 10),
+            ("LineBot", "<!-- lineworker: rerun head=abc -->", 20),
+        ];
+        let h = history(trusted(&comments, Some("linebot")));
+        assert_eq!((h.handed.len(), h.reruns.len()), (0, 1));
+        let h = history(trusted(&comments, None));
+        assert_eq!((h.handed.len(), h.reruns.len()), (1, 1));
     }
 }
