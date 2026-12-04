@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use crate::classify::{Class, SkipReason, State, classify, unresolved_bot_threads};
+use crate::classify::{Class, SkipReason, State, bot_threads, classify};
 use crate::decide::{Action, Config, Decision, HandReason, WaitReason, decide};
 use crate::forge::{Forge, Snapshot};
 use crate::infra;
@@ -101,11 +101,16 @@ fn detail(pr: &PullRequest, config: &Config) -> Option<String> {
         State::Stuck {
             class: Class::UnresolvedThreads,
             ..
-        } => Some(format!(
-            "{} unresolved review threads of {}",
-            unresolved_bot_threads(pr, &config.rules),
-            config.rules.review_bots.join(", ")
-        )),
+        } => {
+            let threads = bot_threads(pr, &config.rules);
+            let mut authors: Vec<&str> = threads.iter().map(|t| t.author.as_str()).collect();
+            authors.dedup();
+            Some(format!(
+                "{} unresolved review threads of {}",
+                threads.len(),
+                authors.join(", ")
+            ))
+        }
         _ => None,
     }
 }
@@ -435,7 +440,9 @@ mod tests {
             can_queue: true,
             warnings: vec!["#9: threads".into()],
         };
-        let out = report(&snapshot, T + 7200, &Config::default());
+        let mut config = Config::default();
+        config.rules.review_bots.push("other-bot".into());
+        let out = report(&snapshot, T + 7200, &config);
         assert!(
             out.contains("  newest commit abcdef1 is red for 2 h: test\n"),
             "{out}"

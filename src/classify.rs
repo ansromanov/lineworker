@@ -196,7 +196,8 @@ pub fn unresolved_bot_threads(pr: &PullRequest, rules: &Rules) -> usize {
     bot_threads(pr, rules).len()
 }
 
-fn bot_threads<'a>(pr: &'a PullRequest, rules: &Rules) -> Vec<&'a ReviewThread> {
+/// The unresolved review threads of the configured review bots, themselves.
+pub fn bot_threads<'a>(pr: &'a PullRequest, rules: &Rules) -> Vec<&'a ReviewThread> {
     // GraphQL names a bot without the `[bot]` that REST and the web show.
     let bare = |login: &str| login.trim_end_matches("[bot]").to_ascii_lowercase();
     pr.review_threads

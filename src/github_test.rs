@@ -372,6 +372,10 @@ fn review_threads_and_the_author_s_comments_are_read() {
         ]
     );
     assert!(review_threads(&json!({"errors": [{"message": "x"}]})).is_empty());
+    // A thread without comments reads as an unknown author, without a panic.
+    let empty = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+        {"isResolved": false, "comments": {"nodes": []}}]}}}}});
+    assert_eq!(review_threads(&empty)[0].author, "");
     assert_eq!(next_threads_page(&answer), None);
     let more = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
         "pageInfo": {"hasNextPage": true, "endCursor": "Y3Vy"}, "nodes": []}}}}});

@@ -102,14 +102,14 @@ impl File {
             {
                 return Err(format!("the configuration names {:?} twice", r.name));
             }
-            let blank = |v: &Vec<String>| v.iter().any(|p| p.trim().is_empty());
+            let blank = |v: &[String]| v.iter().any(|p| p.trim().is_empty());
             if [
-                &r.direct_push_authors,
+                r.direct_push_authors.as_slice(),
                 &r.direct_push_subjects,
                 &r.infrastructure_jobs,
                 &r.infrastructure_log_patterns,
                 &r.skip_title_prefixes,
-                r.review_bots.as_ref().unwrap_or(&vec![]),
+                r.review_bots.as_deref().unwrap_or(&[]),
             ]
             .into_iter()
             .any(blank)

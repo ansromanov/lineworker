@@ -191,14 +191,20 @@ impl Forge for GitHub {
             .and_then(|_| self.get("/user").ok())
             .and_then(|u| u["login"].as_str().map(str::to_string));
         // The checks of the newest commit of the default branch, to report a red one.
-        let head_checks = commits[0]["sha"]
-            .as_str()
-            .and_then(|sha| {
+        let head_checks = match commits[0]["sha"].as_str() {
+            Some(sha) => {
                 let runs = self.get(&format!("{r}/commits/{sha}/check-runs?per_page=100"));
                 let statuses = self.get(&format!("{r}/commits/{sha}/status"));
-                Some(checks(&runs.ok()?, &statuses.ok()?, &required))
-            })
-            .unwrap_or_default();
+                match (runs, statuses) {
+                    (Ok(runs), Ok(statuses)) => checks(&runs, &statuses, &required),
+                    (Err(e), _) | (_, Err(e)) => {
+                        warnings.push(format!("checks of the newest commit not read: {e}"));
+                        vec![]
+                    }
+                }
+            }
+            None => vec![],
+        };
         let mut pulls = Vec::new();
         for item in self
             .get(&format!("{r}/pulls?state=open&per_page=100"))?
