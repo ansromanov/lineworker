@@ -21,6 +21,7 @@ def pr(**changes):
         "auto_merge": None,
         "user": {"login": "owner"},
         "head": {"sha": HEAD, "repo": {"full_name": REPO}},
+        "base": {"ref": "main"},
     }
     base.update(changes)
     return base
@@ -81,6 +82,13 @@ class ArmReviewedTests(unittest.TestCase):
                 armed, reason = decide(REPO, pr(), [marker(association=association)])
                 self.assertFalse(armed)
                 self.assertIn("owner", reason)
+
+    def test_only_a_pull_request_into_main_is_armed(self):
+        for base in ({"ref": "develop"}, {"ref": "release/v1"}, None):
+            with self.subTest(base=base):
+                armed, reason = decide(REPO, pr(base=base), [marker()])
+                self.assertFalse(armed)
+                self.assertIn("main", reason)
 
     def test_a_draft_is_not_armed(self):
         armed, reason = decide(REPO, pr(draft=True), [marker()])

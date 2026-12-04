@@ -8,7 +8,7 @@ head commit. A session that ends before it turns auto-merge on would leave a gre
 request hanging, so the scheduled `rearm` job of dependabot-automerge.yml arms it instead.
 
 A pull request is listed only when all of these hold:
-- it is not a draft, its branch is in this repository (not a fork) and its title does not
+- it is into `main`, it is not a draft, its branch is in this repository (not a fork) and its title does not
   start with `chore(release)` (the owner merges release pull requests himself);
 - auto-merge is not on yet, and it is not Dependabot's (that path has its own step);
 - a comment written by the repository owner (`author_association == OWNER`) opens with the
@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict, List, Tuple
 MARKER = "<!-- code-review: done -->"
 EXEMPT_AUTHORS = {"dependabot[bot]", "app/dependabot"}
 RELEASE_PR = re.compile(r"^chore\(release\)")
+BASE = "main"  # the protected branch; a pull request into another branch is not armed
 PAGE = 100
 
 # typing aliases, not `X | Y`: CI runners may still run Python 3.9.
@@ -49,13 +50,15 @@ def names_head(body: str, sha: str) -> bool:
     """The comment opens with the marker and holds the full SHA as a word of its own."""
     if not body.lstrip().startswith(MARKER) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
         return False
-    return re.search(r"(?<![0-9a-f])" + sha.lower() + r"(?![0-9a-f])", body.lower()) is not None
+    return re.search(r"(?<![0-9a-f])" + re.escape(sha.lower()) + r"(?![0-9a-f])", body.lower()) is not None
 
 
 def decide(repo: str, pr: Item, comments: List[Item]) -> Tuple[bool, str]:
     """(arm or not, reason) for one open pull request and its issue comments."""
     if (pr.get("user") or {}).get("login") in EXEMPT_AUTHORS:
         return False, "Dependabot pull requests are armed by the Dependabot step"
+    if (pr.get("base") or {}).get("ref") != BASE:
+        return False, f"the pull request is not into {BASE}"
     if pr.get("draft"):
         return False, "a draft"
     head = pr.get("head") or {}

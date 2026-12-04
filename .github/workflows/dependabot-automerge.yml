@@ -60,7 +60,7 @@ jobs:
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         run: |
           if [ -z "$RELEASE_TOKEN" ]; then
-            echo "RELEASE_TOKEN is not set; reviewed pull requests are not armed"
+            echo "::warning::RELEASE_TOKEN is not set; reviewed pull requests are not armed"
             exit 0
           fi
           # arm NUMBER SHA: auto-merge as the owner. GitHub refuses that for a pull request
