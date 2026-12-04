@@ -71,8 +71,10 @@ jobs:
                 --match-head-commit "$2" "$1" && return 0
             state=$(gh pr view --repo "$GITHUB_REPOSITORY" "$1" --json mergeStateStatus,headRefOid \
                 --jq '.mergeStateStatus + " " + .headRefOid') || return 1
+            # UNSTABLE: required checks pass, another one does not; auto-merge merges that too.
             case "$state" in
               "CLEAN $2" | "UNSTABLE $2" | "HAS_HOOKS $2") ;;
+              "UNKNOWN $2") echo "#$1: GitHub is still computing its state; the next run retries"; return 0 ;;
               *) echo "#$1 cannot merge now ($state)"; return 1 ;;
             esac
             echo "#$1 can merge now ($state); merging it"

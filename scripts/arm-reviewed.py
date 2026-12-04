@@ -19,7 +19,9 @@ Turning auto-merge off does not hold a marked pull request: GitHub turns it off 
 too, and this job turns it on again. To hold one, convert it to a draft.
 
 The script only reads. It prints `NUMBER HEAD_SHA` per line on stdout and the reason for
-every pull request on stderr; the workflow arms each with `--match-head-commit`.
+every pull request on stderr. The workflow arms each with `--match-head-commit`; one that can
+merge now (GitHub refuses auto-merge then) it merges directly at that SHA, but only when
+github.token, which cannot bypass the branch rules, sees it mergeable.
 
 Usage: arm-reviewed.py
 Environment: GH_TOKEN (read access is enough), REPO (owner/name).
