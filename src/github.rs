@@ -7,7 +7,9 @@
 //! latest scheduled run of the default branch and its recent commits.
 //!
 //! Limits of this first version: GitHub's merge queue is not read yet (a pull request with
-//! auto-merge enabled counts as queued); no check is recognized as an infrastructure failure.
+//! auto-merge enabled counts as queued). For telling an infrastructure failure, a check run
+//! gives its duration, whether it was cancelled and its title; the log of an Actions job is read
+//! on request (`check_log`).
 
 use std::time::Duration;
 
@@ -44,6 +46,11 @@ impl GitHub {
     }
 
     fn get(&self, path: &str) -> Result<Value, String> {
+        let body = self.get_text(path)?;
+        serde_json::from_str(&body).map_err(|e| format!("GET {path}: {e}"))
+    }
+
+    fn get_text(&self, path: &str) -> Result<String, String> {
         let mut req = self
             .agent
             .get(format!("{}{path}", self.api))
@@ -65,7 +72,7 @@ impl GitHub {
                 .trim()
                 .to_string());
         }
-        serde_json::from_str(&body).map_err(|e| format!("GET {path}: {e}"))
+        Ok(body)
     }
 }
 
@@ -137,6 +144,14 @@ impl Forge for GitHub {
     fn commit_files(&self, repo: &str, sha: &str) -> Option<Vec<String>> {
         commit_files(&self.get(&format!("/repos/{repo}/commits/{sha}")).ok()?)
     }
+
+    fn check_log(&self, repo: &str, check: &Check) -> Option<String> {
+        let id = check.log_ref.as_deref()?;
+        let log = self
+            .get_text(&format!("/repos/{repo}/actions/jobs/{id}/logs"))
+            .ok()?;
+        Some(log_tail(&log).to_string())
+    }
 }
 
 /// The required checks of a branch, from `GET /repos/{repo}/rules/branches/{branch}`.
@@ -173,11 +188,24 @@ pub fn checks(runs: &Value, statuses: &Value, required: &[String]) -> Vec<Check>
                 (Some("completed"), Some(_)) => CheckState::Failure,
                 _ => CheckState::Pending,
             };
+            let at = |key: &str| run[key].as_str().and_then(parse_rfc3339);
             Check {
                 required: is_required(&name),
                 name,
                 state,
-                completed_at: run["completed_at"].as_str().and_then(parse_rfc3339),
+                completed_at: at("completed_at"),
+                duration: at("started_at")
+                    .zip(at("completed_at"))
+                    .map(|(start, end)| end - start),
+                cancelled: run["conclusion"] == "cancelled",
+                summary: run["output"]["title"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                // The check run of an Actions job has the job's id, which reads its log.
+                log_ref: (run["app"]["slug"] == "github-actions")
+                    .then(|| run["id"].as_u64().map(|id| id.to_string()))
+                    .flatten(),
                 infrastructure: false,
             }
         })
@@ -197,7 +225,11 @@ pub fn checks(runs: &Value, statuses: &Value, required: &[String]) -> Vec<Check>
             completed_at: done
                 .then(|| status["updated_at"].as_str().and_then(parse_rfc3339))
                 .flatten(),
-            infrastructure: false,
+            summary: status["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            ..Check::default()
         });
     }
     // A required check that has not reported yet is still to come, not missing.
@@ -206,9 +238,7 @@ pub fn checks(runs: &Value, statuses: &Value, required: &[String]) -> Vec<Check>
             out.push(Check {
                 name: name.clone(),
                 required: true,
-                state: CheckState::Pending,
-                completed_at: None,
-                infrastructure: false,
+                ..Check::default()
             });
         }
     }
@@ -240,6 +270,10 @@ pub fn changes_requested(reviews: &Value) -> bool {
 pub fn scheduled_run(runs: &Value) -> Option<(Time, Option<Failure>)> {
     let run = runs["workflow_runs"].as_array()?.first()?;
     if run["status"] != "completed" {
+        return None;
+    }
+    // A cancelled run says nothing about the default branch.
+    if run["conclusion"] == "cancelled" {
         return None;
     }
     let at = run["updated_at"].as_str().and_then(parse_rfc3339)?;
@@ -306,6 +340,18 @@ pub fn main_commits_with(commits: &Value, from_pull: fn(&str) -> bool) -> Vec<Ma
     }
     out.reverse();
     out
+}
+
+/// How much of the end of a log is searched for an infrastructure failure.
+const LOG_TAIL: usize = 64 * 1024;
+
+/// The end of a log, cut at a character boundary.
+pub fn log_tail(log: &str) -> &str {
+    let mut start = log.len().saturating_sub(LOG_TAIL);
+    while !log.is_char_boundary(start) {
+        start += 1;
+    }
+    &log[start..]
 }
 
 /// GitHub lists at most this many files of a commit; a longer list is cut.

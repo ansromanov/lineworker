@@ -7,8 +7,9 @@
 //!
 //! The merge queue is `gitea-mq`: a pull request is queued while its `gitea-mq` status is
 //! pending or a merge is scheduled, and removed when the queue says so in a comment. Limits
-//! of this version: no check is recognized as an infrastructure failure; reading the protection
-//! needs admin rights, without them every check counts as required.
+//! of this version: an infrastructure failure is told from the status description only
+//! ("Failing after 1s", "Has been cancelled"), logs are not read; reading the protection needs
+//! admin rights, without them every check counts as required.
 
 use std::time::Duration;
 
@@ -176,6 +177,7 @@ pub fn checks(combined: &Value, required: &[String]) -> Vec<Check> {
                 Some("failure" | "error") => CheckState::Failure,
                 _ => CheckState::Pending,
             };
+            let summary = s["description"].as_str().unwrap_or_default().to_string();
             Check {
                 required: is_required(&name),
                 name,
@@ -183,7 +185,14 @@ pub fn checks(combined: &Value, required: &[String]) -> Vec<Check> {
                 completed_at: (state != CheckState::Pending)
                     .then(|| s["updated_at"].as_str().and_then(parse_rfc3339))
                     .flatten(),
-                infrastructure: false,
+                // Gitea Actions writes "Failing after 1s", "Successful in 1m2s", "Has been cancelled".
+                duration: ["Failing after ", "Successful in "]
+                    .iter()
+                    .find_map(|p| summary.strip_prefix(p))
+                    .and_then(go_duration),
+                cancelled: summary == "Has been cancelled",
+                summary,
+                ..Check::default()
             }
         })
         .collect();
@@ -192,13 +201,32 @@ pub fn checks(combined: &Value, required: &[String]) -> Vec<Check> {
             out.push(Check {
                 name: name.clone(),
                 required: true,
-                state: CheckState::Pending,
-                completed_at: None,
-                infrastructure: false,
+                ..Check::default()
             });
         }
     }
     out
+}
+
+/// A duration as Gitea writes it (`1h2m3s`, `1.5s`), in whole seconds.
+pub fn go_duration(text: &str) -> Option<Time> {
+    let mut total = 0.0;
+    let mut number = String::new();
+    for ch in text.trim().chars() {
+        if ch.is_ascii_digit() || ch == '.' {
+            number.push(ch);
+            continue;
+        }
+        let unit = match ch {
+            'h' => 3600.0,
+            'm' => 60.0,
+            's' => 1.0,
+            _ => return None,
+        };
+        total += number.parse::<f64>().ok()? * unit;
+        number.clear();
+    }
+    (number.is_empty() && !text.trim().is_empty()).then_some(total as Time)
 }
 
 /// Whether a reviewer's latest review that is not dismissed asks for changes.

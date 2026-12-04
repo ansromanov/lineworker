@@ -6,6 +6,7 @@ use std::fmt::Write;
 use crate::classify::{Class, SkipReason, State, classify};
 use crate::decide::{Action, Config, Decision, HandReason, WaitReason, decide};
 use crate::forge::{Forge, Snapshot};
+use crate::infra;
 use crate::mainline::{MainState, RedReason, assess, read_files};
 use crate::model::Time;
 use crate::time::{clock, human};
@@ -18,6 +19,9 @@ pub fn run(forge: &dyn Forge, repo: &str, now: Time, config: &Config) -> Result<
     let mut snapshot = forge.snapshot(repo)?;
     read_files(&mut snapshot.main.commits, &config.direct_pushes, |sha| {
         forge.commit_files(repo, sha)
+    });
+    infra::mark(&mut snapshot.pulls, &config.infrastructure, |check| {
+        forge.check_log(repo, check)
     });
     Ok(report(&snapshot, now, config))
 }
@@ -207,6 +211,46 @@ mod tests {
         fn commit_files(&self, _repo: &str, sha: &str) -> Option<Vec<String>> {
             (sha == "docs1").then(|| vec!["README.md".to_string()])
         }
+
+        fn check_log(&self, _repo: &str, check: &crate::model::Check) -> Option<String> {
+            (check.log_ref.as_deref() == Some("41"))
+                .then(|| "Error: The runner has received a shutdown signal.".to_string())
+        }
+    }
+
+    #[test]
+    fn an_infrastructure_failure_found_in_the_log_would_be_rerun() {
+        use crate::model::CheckState;
+        use crate::model::tests::check;
+        let mut pr = pull(T);
+        pr.queue = Queue::NotQueued;
+        let mut lost = check("test", CheckState::Failure, Some(T + 100));
+        lost.duration = Some(600);
+        lost.log_ref = Some("41".into());
+        let mut real = lost.clone();
+        real.log_ref = Some("42".into());
+        pr.checks = vec![lost];
+        let mut other = pr.clone();
+        other.number = 8;
+        other.checks = vec![real];
+        let snapshot = Snapshot {
+            repo: "acme/shop".into(),
+            default_branch: "main".into(),
+            pulls: vec![pr, other],
+            main: MainInput::default(),
+        };
+        let out = run(
+            &Fake(Ok(snapshot)),
+            "acme/shop",
+            T + 7200,
+            &Config::default(),
+        )
+        .unwrap();
+        assert!(
+            out.contains("#7 fix: something\n  → would rerun \"test\" once"),
+            "{out}"
+        );
+        assert!(out.contains("#8 fix: something\n  red for"), "{out}");
     }
 
     #[test]

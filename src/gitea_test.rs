@@ -242,3 +242,30 @@ fn the_commit_list_says_which_direct_pushes_change_only_documentation() {
         ]
     );
 }
+
+#[test]
+fn a_gitea_actions_status_says_how_long_it_ran_and_whether_it_was_cancelled() {
+    // Descriptions as Gitea Actions writes them into commit statuses.
+    let combined = json!({"statuses": [
+        {"context": "CI / test (push)", "status": "failure", "description": "Failing after 1s", "updated_at": "2026-11-19T06:00:00Z"},
+        {"context": "CI / build (push)", "status": "failure", "description": "Has been cancelled", "updated_at": "2026-11-19T06:00:00Z"},
+        {"context": "CI / lint (push)", "status": "success", "description": "Successful in 1m2s", "updated_at": "2026-11-19T06:00:00Z"}
+    ]});
+    let seen: Vec<_> = checks(&combined, &[])
+        .iter()
+        .map(|c| (c.duration, c.cancelled, c.summary.clone()))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (Some(1), false, "Failing after 1s".to_string()),
+            (None, true, "Has been cancelled".to_string()),
+            (Some(62), false, "Successful in 1m2s".to_string()),
+        ]
+    );
+    assert_eq!(go_duration("1h2m3s"), Some(3723));
+    assert_eq!(go_duration("0s"), Some(0));
+    assert_eq!(go_duration("1.5s"), Some(1));
+    assert_eq!(go_duration(""), None);
+    assert_eq!(go_duration("soon"), None);
+}

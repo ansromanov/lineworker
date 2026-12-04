@@ -4,7 +4,7 @@
 //! use a fake.
 
 use crate::mainline::MainInput;
-use crate::model::PullRequest;
+use crate::model::{Check, PullRequest};
 
 /// Everything the detector needs about one repository.
 #[derive(Clone, Debug)]
@@ -22,6 +22,12 @@ pub trait Forge {
     /// The paths a commit of `repo` changed, when the snapshot did not say and the answer is
     /// complete; `None` otherwise.
     fn commit_files(&self, _repo: &str, _sha: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    /// The end of the log of a check of `repo` (see [`Check::log_ref`]), when the forge can
+    /// give it; `None` otherwise.
+    fn check_log(&self, _repo: &str, _check: &Check) -> Option<String> {
         None
     }
 }

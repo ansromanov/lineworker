@@ -15,8 +15,9 @@ pub enum Mergeable {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CheckState {
+    #[default]
     Pending,
     Success,
     Failure,
@@ -24,15 +25,23 @@ pub enum CheckState {
 }
 
 /// One check of the head commit of a pull request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Check {
     pub name: String,
     /// Required by the rules of the default branch.
     pub required: bool,
     pub state: CheckState,
     pub completed_at: Option<Time>,
+    /// How long it ran, when the forge says.
+    pub duration: Option<Time>,
+    /// The forge or a person cancelled it (it counts as failed).
+    pub cancelled: bool,
+    /// The forge's one line about it (a status description, a check run title).
+    pub summary: String,
+    /// What the adapter needs to read its log, when it can.
+    pub log_ref: Option<String>,
     /// The check failed before the repository's own commands ran (the runner, a cache, a
-    /// download): rerunning it once may be enough.
+    /// download): rerunning it once may be enough. Set by [`crate::infra::mark`].
     pub infrastructure: bool,
 }
 
@@ -161,7 +170,7 @@ pub(crate) mod tests {
             required: true,
             state,
             completed_at,
-            infrastructure: false,
+            ..Check::default()
         }
     }
 

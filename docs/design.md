@@ -69,6 +69,18 @@ fixes.
 A head that the queue removed for a failed check is not queued again until something changed: a
 new commit in the pull request, or a new default branch after the "main is red" issue was closed.
 
+### Infrastructure failures (no model)
+
+A failed required check is the infrastructure's, not the change's, when it was cancelled, when
+it failed within a few seconds (10 by default: it never got to the repository's commands, like
+Gitea's "Failing after 1s" after the action cache was cleaned), when its name matches a
+configured job that only prepares a runner, or when its summary or the end of its log contains
+a known text ("remote not found", "the runner has received a shutdown signal", "failed to pull
+image", ... plus configured ones). The log is read only when the other signals do not settle
+it. A timeout is not such a sign: a test can hang. Such a check is rerun once per head, and only
+when every failed required check is one; a second failure is the change's. A cancelled
+scheduled run says nothing about the default branch.
+
 ### Order of action
 
 1. **Tell the author**, if its session is known to be active (through
@@ -146,6 +158,9 @@ repository gets the defaults. A misspelt key is an error, not a silent default.
 name = "acme/deploy"
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
+infrastructure_fast_failure_secs = 5                  # default 10
+infrastructure_jobs = ["setup *"]                     # check names that only prepare a runner
+infrastructure_log_patterns = ["registry unavailable"] # added to the built-in texts
 ```
 
 ## Budget and limits

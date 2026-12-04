@@ -8,6 +8,12 @@
 //! # names or e-mail addresses, and patterns of the whole subject (`*` is any text).
 //! direct_push_authors = ["fluxcdbot"]
 //! direct_push_subjects = ["chore(*): update image to *"]
+//! # What tells an infrastructure failure, rerun once per head: a failure within this many
+//! # seconds (default 10), check names that only prepare a runner, and texts of the summary
+//! # or log added to the built-in ones.
+//! infrastructure_fast_failure_secs = 5
+//! infrastructure_jobs = ["setup *"]
+//! infrastructure_log_patterns = ["registry unavailable"]
 //! ```
 
 use serde::Deserialize;
@@ -32,6 +38,11 @@ pub struct Repository {
     pub direct_push_authors: Vec<String>,
     #[serde(default)]
     pub direct_push_subjects: Vec<String>,
+    pub infrastructure_fast_failure_secs: Option<i64>,
+    #[serde(default)]
+    pub infrastructure_jobs: Vec<String>,
+    #[serde(default)]
+    pub infrastructure_log_patterns: Vec<String>,
 }
 
 impl File {
@@ -45,9 +56,23 @@ impl File {
                 return Err(format!("the configuration names {:?} twice", r.name));
             }
             let blank = |v: &Vec<String>| v.iter().any(|p| p.trim().is_empty());
-            if blank(&r.direct_push_authors) || blank(&r.direct_push_subjects) {
+            if [
+                &r.direct_push_authors,
+                &r.direct_push_subjects,
+                &r.infrastructure_jobs,
+                &r.infrastructure_log_patterns,
+            ]
+            .into_iter()
+            .any(blank)
+            {
                 return Err(format!(
-                    "the configuration of {:?} has an empty author or subject",
+                    "the configuration of {:?} has an empty entry in a list",
+                    r.name
+                ));
+            }
+            if r.infrastructure_fast_failure_secs.is_some_and(|s| s < 0) {
+                return Err(format!(
+                    "the configuration of {:?} has a negative infrastructure_fast_failure_secs",
                     r.name
                 ));
             }
@@ -74,6 +99,14 @@ impl File {
                 authors: r.direct_push_authors.clone(),
                 subjects: r.direct_push_subjects.clone(),
             };
+            let infra = &mut config.infrastructure;
+            if let Some(secs) = r.infrastructure_fast_failure_secs {
+                infra.fast_failure_secs = secs;
+            }
+            infra.jobs = r.infrastructure_jobs.clone();
+            infra
+                .log_patterns
+                .extend(r.infrastructure_log_patterns.iter().cloned());
         }
         config
     }
@@ -122,5 +155,25 @@ mod tests {
         assert!(File::parse(twice).unwrap_err().contains("twice"));
         let blank = "[[repository]]\nname = \"a/b\"\ndirect_push_authors = [\"\"]\n";
         assert!(File::parse(blank).unwrap_err().contains("empty"));
+        let negative = "[[repository]]\nname = \"a/b\"\ninfrastructure_fast_failure_secs = -1\n";
+        assert!(File::parse(negative).unwrap_err().contains("negative"));
+    }
+
+    #[test]
+    fn a_repository_adds_to_what_tells_an_infrastructure_failure() {
+        let file = File::parse(
+            r#"
+            [[repository]]
+            name = "acme/shop"
+            infrastructure_fast_failure_secs = 5
+            infrastructure_jobs = ["setup *"]
+            infrastructure_log_patterns = ["registry unavailable"]
+            "#,
+        )
+        .unwrap();
+        let infra = file.for_repository("acme/shop").infrastructure;
+        assert_eq!(infra.fast_failure_secs, 5);
+        assert_eq!(infra.jobs, vec!["setup *".to_string()]);
+        assert!(infra.names("Registry Unavailable") && infra.names("remote not found"));
     }
 }

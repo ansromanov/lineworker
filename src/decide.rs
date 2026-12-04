@@ -6,6 +6,7 @@
 //! repair cannot fix or the budget does not allow.
 
 use crate::classify::{Class, Rules, SkipReason, State, classify};
+use crate::infra::InfraRules;
 use crate::mainline::{DirectPushRules, MainState};
 use crate::model::{CheckState, PullRequest, Queue, RemovalReason, Time};
 
@@ -16,6 +17,8 @@ pub struct Config {
     pub rules: Rules,
     /// Direct pushes to the default branch that are not bypass merges.
     pub direct_pushes: DirectPushRules,
+    /// What tells an infrastructure failure from a failure of the change.
+    pub infrastructure: InfraRules,
     /// How long a pull request stays in one class, with no push or comment of its author,
     /// before lineworker acts.
     pub act_after_secs: Time,
@@ -30,6 +33,7 @@ impl Default for Config {
         Config {
             rules: Rules::default(),
             direct_pushes: DirectPushRules::default(),
+            infrastructure: InfraRules::default(),
             act_after_secs: 10 * 60,
             author_wait_secs: 10 * 60,
             max_repairs_per_day: 3,
@@ -162,12 +166,16 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
 }
 
 fn repair_failure(pr: &PullRequest, class: Class, now: Time, config: &Config) -> Decision {
-    // An infrastructure failure gets one rerun per head, without a model.
+    // An infrastructure failure gets one rerun per head, without a model; only when every
+    // failed required check is one, since a rerun cannot fix a failure of the change.
+    let failed: Vec<_> = pr
+        .checks
+        .iter()
+        .filter(|c| c.required && c.state == CheckState::Failure)
+        .collect();
     if !pr.history.reruns.contains(&pr.head)
-        && let Some(check) = pr
-            .checks
-            .iter()
-            .find(|c| c.required && c.state == CheckState::Failure && c.infrastructure)
+        && failed.iter().all(|c| c.infrastructure)
+        && let Some(check) = failed.first()
     {
         return Decision::Act(Action::RerunInfrastructure {
             check: check.name.clone(),
@@ -382,6 +390,16 @@ mod tests {
             })
         );
         pr.history.reruns.push("h1".into());
+        assert_eq!(
+            decide_now(&pr, &MainState::default(), LATER),
+            Decision::Act(Action::RepairFailure { class: Class::Red })
+        );
+        // Next to a failure of the change, a rerun would not help.
+        let mut pr = pull(T);
+        pr.queue = Queue::NotQueued;
+        let mut flaky = check("test", CheckState::Failure, Some(T + 100));
+        flaky.infrastructure = true;
+        pr.checks = vec![flaky, check("lint", CheckState::Failure, Some(T + 100))];
         assert_eq!(
             decide_now(&pr, &MainState::default(), LATER),
             Decision::Act(Action::RepairFailure { class: Class::Red })
