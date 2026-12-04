@@ -20,9 +20,12 @@ pub fn run(forge: &dyn Forge, repo: &str, now: Time, config: &Config) -> Result<
     read_files(&mut snapshot.main.commits, &config.direct_pushes, |sha| {
         forge.commit_files(repo, sha)
     });
-    infra::mark(&mut snapshot.pulls, &config.infrastructure, |check| {
-        forge.check_log(repo, check)
-    });
+    infra::mark(
+        &mut snapshot.pulls,
+        &config.infrastructure,
+        &config.rules,
+        |check| forge.check_log(repo, check),
+    );
     Ok(report(&snapshot, now, config))
 }
 
@@ -137,7 +140,17 @@ pub fn describe(decision: &Decision, since: Option<Time>, now: Time) -> String {
                     (Some(*class), "tell its author's session".to_string())
                 }
                 Action::Queue => (None, "put it into the merge queue".to_string()),
-                Action::RerunInfrastructure { check } => (None, format!("rerun {check:?} once")),
+                Action::RerunInfrastructure { checks } => (
+                    None,
+                    format!(
+                        "rerun {} once",
+                        checks
+                            .iter()
+                            .map(|c| format!("{c:?}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ),
                 Action::RepairConflict => {
                     (Some(Class::Conflict), "repair the conflict".to_string())
                 }

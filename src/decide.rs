@@ -47,8 +47,9 @@ pub enum Action {
     NotifyAuthor { class: Class },
     /// Put a green pull request into the merge queue.
     Queue,
-    /// Rerun a check that failed before the repository's own commands ran.
-    RerunInfrastructure { check: String },
+    /// Rerun the checks that failed before the repository's own commands ran (every failed
+    /// required check of the head).
+    RerunInfrastructure { checks: Vec<String> },
     /// Merge the default branch into the pull request and resolve the conflict.
     RepairConflict,
     /// Fix what the failing check names.
@@ -174,11 +175,11 @@ fn repair_failure(pr: &PullRequest, class: Class, now: Time, config: &Config) ->
         .filter(|c| c.required && c.state == CheckState::Failure)
         .collect();
     if !pr.history.reruns.contains(&pr.head)
+        && !failed.is_empty()
         && failed.iter().all(|c| c.infrastructure)
-        && let Some(check) = failed.first()
     {
         return Decision::Act(Action::RerunInfrastructure {
-            check: check.name.clone(),
+            checks: failed.iter().map(|c| c.name.clone()).collect(),
         });
     }
     match budget(pr, now, config) {
@@ -386,13 +387,27 @@ mod tests {
         assert_eq!(
             decide_now(&pr, &MainState::default(), LATER),
             Decision::Act(Action::RerunInfrastructure {
-                check: "test".into()
+                checks: vec!["test".into()]
             })
         );
         pr.history.reruns.push("h1".into());
         assert_eq!(
             decide_now(&pr, &MainState::default(), LATER),
             Decision::Act(Action::RepairFailure { class: Class::Red })
+        );
+        // Every failed check is rerun, not only the first.
+        let mut pr = pull(T);
+        pr.queue = Queue::NotQueued;
+        let mut lost = check("test", CheckState::Failure, Some(T + 100));
+        lost.infrastructure = true;
+        let mut also = lost.clone();
+        also.name = "build".into();
+        pr.checks = vec![lost, also];
+        assert_eq!(
+            decide_now(&pr, &MainState::default(), LATER),
+            Decision::Act(Action::RerunInfrastructure {
+                checks: vec!["test".into(), "build".into()]
+            })
         );
         // Next to a failure of the change, a rerun would not help.
         let mut pr = pull(T);

@@ -8,11 +8,11 @@
 //! # names or e-mail addresses, and patterns of the whole subject (`*` is any text).
 //! direct_push_authors = ["fluxcdbot"]
 //! direct_push_subjects = ["chore(*): update image to *"]
-//! # What tells an infrastructure failure, rerun once per head: a failure within this many
-//! # seconds (default 10), check names that only prepare a runner, and texts of the summary
+//! # What tells an infrastructure failure, rerun once per head: a failure in less than this
+//! # many seconds (default 2, 0 turns it off), check names that only prepare a runner, and texts of the summary
 //! # or log added to the built-in ones.
-//! infrastructure_fast_failure_secs = 5
-//! infrastructure_jobs = ["setup *"]
+//! infrastructure_fast_failure_secs = 1
+//! infrastructure_jobs = ["*setup*"]
 //! infrastructure_log_patterns = ["registry unavailable"]
 //! ```
 
@@ -165,15 +165,15 @@ mod tests {
             r#"
             [[repository]]
             name = "acme/shop"
-            infrastructure_fast_failure_secs = 5
-            infrastructure_jobs = ["setup *"]
+            infrastructure_fast_failure_secs = 1
+            infrastructure_jobs = ["*setup*"]
             infrastructure_log_patterns = ["registry unavailable"]
             "#,
         )
         .unwrap();
         let infra = file.for_repository("acme/shop").infrastructure;
-        assert_eq!(infra.fast_failure_secs, 5);
-        assert_eq!(infra.jobs, vec!["setup *".to_string()]);
+        assert_eq!(infra.fast_failure_secs, 1);
+        assert_eq!(infra.jobs, vec!["*setup*".to_string()]);
         assert!(infra.names("Registry Unavailable") && infra.names("remote not found"));
     }
 }

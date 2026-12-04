@@ -50,17 +50,24 @@ impl GitHub {
         serde_json::from_str(&body).map_err(|e| format!("GET {path}: {e}"))
     }
 
-    fn get_text(&self, path: &str) -> Result<String, String> {
-        let mut req = self
+    fn request(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        let req = self
             .agent
             .get(format!("{}{path}", self.api))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "lineworker");
-        if let Some(t) = &self.token {
-            req = req.header("Authorization", format!("Bearer {t}"));
+        match &self.token {
+            Some(t) => req.header("Authorization", format!("Bearer {t}")),
+            None => req,
         }
-        let mut res = req.call().map_err(|e| format!("GET {path}: {e}"))?;
+    }
+
+    fn get_text(&self, path: &str) -> Result<String, String> {
+        let mut res = self
+            .request(path)
+            .call()
+            .map_err(|e| format!("GET {path}: {e}"))?;
         let status = res.status().as_u16();
         let body = res.body_mut().read_to_string().unwrap_or_default();
         if !(200..300).contains(&status) {
@@ -96,7 +103,7 @@ impl Forge for GitHub {
             .unwrap_or(0);
         let scheduled = self
             .get(&format!(
-                "{r}/actions/runs?branch={default_branch}&event=schedule&per_page=1"
+                "{r}/actions/runs?branch={default_branch}&event=schedule&per_page=5"
             ))
             .ok()
             .and_then(|v| scheduled_run(&v));
@@ -147,10 +154,13 @@ impl Forge for GitHub {
 
     fn check_log(&self, repo: &str, check: &Check) -> Option<String> {
         let id = check.log_ref.as_deref()?;
-        let log = self
-            .get_text(&format!("/repos/{repo}/actions/jobs/{id}/logs"))
-            .ok()?;
-        Some(log_tail(&log).to_string())
+        let path = format!("/repos/{repo}/actions/jobs/{id}/logs");
+        let mut res = self.request(&path).call().ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        let tail = read_tail(res.body_mut().as_reader(), LOG_TAIL).ok()?;
+        Some(String::from_utf8_lossy(&tail).into_owned())
     }
 }
 
@@ -268,12 +278,12 @@ pub fn changes_requested(reviews: &Value) -> bool {
 
 /// The latest scheduled run of the default branch: its time and its failure.
 pub fn scheduled_run(runs: &Value) -> Option<(Time, Option<Failure>)> {
-    let run = runs["workflow_runs"].as_array()?.first()?;
+    // A cancelled run says nothing about the default branch: the one before it counts.
+    let run = runs["workflow_runs"]
+        .as_array()?
+        .iter()
+        .find(|r| r["conclusion"] != "cancelled")?;
     if run["status"] != "completed" {
-        return None;
-    }
-    // A cancelled run says nothing about the default branch.
-    if run["conclusion"] == "cancelled" {
         return None;
     }
     let at = run["updated_at"].as_str().and_then(parse_rfc3339)?;
@@ -345,13 +355,24 @@ pub fn main_commits_with(commits: &Value, from_pull: fn(&str) -> bool) -> Vec<Ma
 /// How much of the end of a log is searched for an infrastructure failure.
 const LOG_TAIL: usize = 64 * 1024;
 
-/// The end of a log, cut at a character boundary.
-pub fn log_tail(log: &str) -> &str {
-    let mut start = log.len().saturating_sub(LOG_TAIL);
-    while !log.is_char_boundary(start) {
-        start += 1;
+/// The last `n` bytes of what `reader` gives, without holding more than about twice that.
+pub fn read_tail(mut reader: impl std::io::Read, n: usize) -> std::io::Result<Vec<u8>> {
+    let mut tail = Vec::with_capacity(2 * n);
+    let mut chunk = [0u8; 8192];
+    loop {
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        tail.extend_from_slice(&chunk[..read]);
+        if tail.len() > 2 * n {
+            tail.drain(..tail.len() - n);
+        }
     }
-    &log[start..]
+    if tail.len() > n {
+        tail.drain(..tail.len() - n);
+    }
+    Ok(tail)
 }
 
 /// GitHub lists at most this many files of a commit; a longer list is cut.

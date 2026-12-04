@@ -260,17 +260,26 @@ fn a_failed_check_run_says_how_long_it_ran_whether_it_was_cancelled_and_where_it
 }
 
 #[test]
-fn a_cancelled_scheduled_run_does_not_make_main_red() {
+fn a_cancelled_scheduled_run_says_nothing_about_main() {
     let cancelled = json!({"workflow_runs": [
         {"name": "nightly", "status": "completed", "conclusion": "cancelled", "updated_at": "2026-11-19T02:00:00Z"}
     ]});
     assert_eq!(scheduled_run(&cancelled), None);
+    // The run before a cancelled one still counts.
+    let failed_before = json!({"workflow_runs": [
+        {"name": "nightly", "status": "completed", "conclusion": "cancelled", "updated_at": "2026-11-20T02:00:00Z"},
+        {"name": "nightly", "status": "completed", "conclusion": "failure", "updated_at": "2026-11-19T02:00:00Z"}
+    ]});
+    let (at, failure) = scheduled_run(&failed_before).unwrap();
+    assert_eq!(at, parse_rfc3339("2026-11-19T02:00:00Z").unwrap());
+    assert!(failure.is_some());
 }
 
 #[test]
-fn only_the_end_of_a_long_log_is_searched() {
-    let log = format!("{}é{}", "a".repeat(10), "b".repeat(64 * 1024 - 1));
-    let tail = log_tail(&log);
-    assert!(tail.len() <= 64 * 1024 && tail.ends_with('b') && !tail.contains('a'));
-    assert_eq!(log_tail("short"), "short");
+fn only_the_end_of_a_long_log_is_kept() {
+    let log = format!("{}{}", "a".repeat(100_000), "b".repeat(1000));
+    let tail = read_tail(std::io::Cursor::new(log.as_bytes()), 1000).unwrap();
+    assert_eq!(tail, "b".repeat(1000).into_bytes());
+    let short = read_tail(std::io::Cursor::new(b"short".to_vec()), 1000).unwrap();
+    assert_eq!(short, b"short");
 }

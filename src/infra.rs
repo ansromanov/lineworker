@@ -5,13 +5,17 @@
 //! No model, no network: the signals are the check's name, how long it ran, whether it was
 //! cancelled, its summary and, when an adapter can read it, the end of its log.
 
+use crate::classify::{Class, Rules, State, classify};
+use crate::mainline::glob;
 use crate::model::{Check, CheckState, PullRequest, Time};
 
 /// What tells an infrastructure failure, from the configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InfraRules {
-    /// A check that failed within this many seconds did not get to the repository's own
-    /// commands (Gitea's "Failing after 1s" when the action cache was cleaned).
+    /// A check that failed in less than this many seconds did not get to the repository's own
+    /// commands (Gitea's "Failing after 1s" when the action cache was cleaned); 0 turns this
+    /// signal off. Keep it below the time of the fastest real job: a policy check that fails
+    /// in 3 s is the change's failure.
     pub fast_failure_secs: Time,
     /// Patterns of check names (`*` is any text) whose failure is always the infrastructure's,
     /// for example a job that only prepares a runner.
@@ -21,22 +25,20 @@ pub struct InfraRules {
     pub log_patterns: Vec<String>,
 }
 
-/// The texts of [`InfraRules::log_patterns`] by default: runners that went away, caches and
-/// registries that could not be reached.
+/// The texts of [`InfraRules::log_patterns`] by default: runners that went away, a cleaned
+/// action cache, a registry's rate limit. Texts a change can cause too (a missing image, an
+/// unknown host) are left to the configuration.
 pub const DEFAULT_LOG_PATTERNS: &[&str] = &[
     "remote not found",
     "the runner has received a shutdown signal",
     "lost communication with the server",
-    "failed to pull image",
-    "error response from daemon",
     "toomanyrequests",
-    "could not resolve host",
 ];
 
 impl Default for InfraRules {
     fn default() -> InfraRules {
         InfraRules {
-            fast_failure_secs: 10,
+            fast_failure_secs: 2,
             jobs: vec![],
             log_patterns: DEFAULT_LOG_PATTERNS.iter().map(|p| p.to_string()).collect(),
         }
@@ -49,11 +51,8 @@ impl InfraRules {
     pub fn from_check(&self, check: &Check) -> bool {
         check.state == CheckState::Failure
             && (check.cancelled
-                || self
-                    .jobs
-                    .iter()
-                    .any(|j| crate::mainline::glob(j, &check.name))
-                || check.duration.is_some_and(|d| d <= self.fast_failure_secs)
+                || self.jobs.iter().any(|j| glob(j, &check.name))
+                || check.duration.is_some_and(|d| d < self.fast_failure_secs)
                 || self.names(&check.summary))
     }
 
@@ -67,25 +66,38 @@ impl InfraRules {
 }
 
 /// Marks the failed required checks of each pull request that failed because of the
-/// infrastructure. `log` reads the end of a check's log; it is asked only for a check the
-/// other signals do not settle, and only while the head has not been rerun yet (after one
-/// rerun a failure is the change's anyway).
+/// infrastructure. Only pull requests that are red or were removed from the queue are looked
+/// at. `log` reads the end of a check's log; it is asked only for a check the other signals
+/// do not settle, only while the head has not been rerun yet (after one rerun a failure is the
+/// change's anyway), and no more once one failure of the head is known to be the change's (a
+/// rerun would not help then).
 pub fn mark(
     pulls: &mut [PullRequest],
     rules: &InfraRules,
+    classes: &Rules,
     mut log: impl FnMut(&Check) -> Option<String>,
 ) {
     for pr in pulls.iter_mut() {
-        let rerun = pr.history.reruns.contains(&pr.head);
-        for check in pr.checks.iter_mut() {
-            if !check.required || check.state != CheckState::Failure {
-                continue;
+        if !matches!(
+            classify(pr, classes),
+            State::Stuck {
+                class: Class::Red | Class::RemovedFromQueue,
+                ..
             }
+        ) {
+            continue;
+        }
+        let mut may_read = !pr.history.reruns.contains(&pr.head);
+        let failed = pr
+            .checks
+            .iter_mut()
+            .filter(|c| c.required && c.state == CheckState::Failure);
+        for check in failed {
             check.infrastructure = rules.from_check(check)
-                || (!rerun
+                || (may_read
                     && check.log_ref.is_some()
-                    && !rules.log_patterns.is_empty()
                     && log(check).is_some_and(|text| rules.names(&text)));
+            may_read &= check.infrastructure;
         }
     }
 }
@@ -127,6 +139,17 @@ mod tests {
         let mut fast = failed("test");
         fast.duration = Some(1);
         assert!(rules.from_check(&fast));
+        // A policy check that fails in a few seconds is the change's failure.
+        let mut policy = failed("tests accompany the change");
+        policy.duration = Some(3);
+        assert!(!rules.from_check(&policy));
+        // 0 turns the signal off.
+        let off = InfraRules {
+            fast_failure_secs: 0,
+            ..InfraRules::default()
+        };
+        fast.duration = Some(0);
+        assert!(!off.from_check(&fast));
         let mut cancelled = failed("test");
         cancelled.cancelled = true;
         assert!(rules.from_check(&cancelled));
@@ -149,7 +172,7 @@ mod tests {
         let mut with_log = failed("test");
         with_log.log_ref = Some("41".into());
         let mut fast = failed("lint");
-        fast.duration = Some(2);
+        fast.duration = Some(1);
         fast.log_ref = Some("42".into());
         let mut optional = failed("docs");
         optional.required = false;
@@ -158,7 +181,7 @@ mod tests {
         pr.checks = vec![with_log, fast, optional, no_log];
         let mut asked = vec![];
         let mut pulls = vec![pr];
-        mark(&mut pulls, &rules, |c| {
+        mark(&mut pulls, &rules, &Rules::default(), |c| {
             asked.push(c.log_ref.clone().unwrap_or_default());
             Some("##[error] The runner has received a shutdown signal.".into())
         });
@@ -173,7 +196,26 @@ mod tests {
         pulls[0].checks = vec![c];
         let head = pulls[0].head.clone();
         pulls[0].history.reruns.push(head);
-        mark(&mut pulls, &rules, |_| panic!("the log is not needed"));
+        mark(&mut pulls, &rules, &Rules::default(), |_| {
+            panic!("the log is not needed")
+        });
         assert!(!pulls[0].checks[0].infrastructure);
+
+        // Once one failure is the change's, no more logs are read; nor for a draft.
+        let mut pr = pull(T);
+        let mut first = failed("lint");
+        first.log_ref = Some("1".into());
+        let mut second = failed("test");
+        second.log_ref = Some("2".into());
+        pr.checks = vec![first, second];
+        let mut draft = pr.clone();
+        draft.draft = true;
+        let mut pulls = vec![pr, draft];
+        let mut asked = vec![];
+        mark(&mut pulls, &rules, &Rules::default(), |c| {
+            asked.push(c.log_ref.clone().unwrap_or_default());
+            Some("error: unused variable".into())
+        });
+        assert_eq!(asked, vec!["1".to_string()]);
     }
 }

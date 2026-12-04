@@ -72,12 +72,14 @@ new commit in the pull request, or a new default branch after the "main is red" 
 ### Infrastructure failures (no model)
 
 A failed required check is the infrastructure's, not the change's, when it was cancelled, when
-it failed within a few seconds (10 by default: it never got to the repository's commands, like
-Gitea's "Failing after 1s" after the action cache was cleaned), when its name matches a
-configured job that only prepares a runner, or when its summary or the end of its log contains
-a known text ("remote not found", "the runner has received a shutdown signal", "failed to pull
-image", ... plus configured ones). The log is read only when the other signals do not settle
-it. A timeout is not such a sign: a test can hang. Such a check is rerun once per head, and only
+it failed in less than a few seconds (2 by default: it never got to the repository's commands,
+like Gitea's "Failing after 1s" after the action cache was cleaned; a policy check failing in 3 s
+is the change's), when its name matches a configured job that only prepares a runner, or when
+its summary or the end of its log contains a known text ("remote not found", "the runner has
+received a shutdown signal", "lost communication with the server", "toomanyrequests", plus
+configured ones). A person cancelling a job cannot be told from the forge cancelling it; a
+cancelled job counts as the infrastructure's and gets its one rerun. The log is read only when the other signals do not settle
+it, and only for pull requests that are red or were removed from the queue. A timeout is not such a sign: a test can hang. Such a check is rerun once per head, and only
 when every failed required check is one; a second failure is the change's. A cancelled
 scheduled run says nothing about the default branch.
 
@@ -158,8 +160,8 @@ repository gets the defaults. A misspelt key is an error, not a silent default.
 name = "acme/deploy"
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
-infrastructure_fast_failure_secs = 5                  # default 10
-infrastructure_jobs = ["setup *"]                     # check names that only prepare a runner
+infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 is off
+infrastructure_jobs = ["*setup*"]                     # check names that only prepare a runner
 infrastructure_log_patterns = ["registry unavailable"] # added to the built-in texts
 ```
 
