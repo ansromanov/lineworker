@@ -56,7 +56,8 @@ something cannot be tested.
   names its current head; a new commit voids the marker. To hold a marked pull request, convert it to a
   draft (turning auto-merge off is not enough). Then handle the review-bot threads (`gh-pr-threads wait|list|resolve`) and follow
   `gh pr checks --watch`. Never merge by hand or with `--admin`. Small tasks of one subsystem go into one pull
-  request (`Closes #A`, `Closes #B`). Dependabot's pull requests get auto-merge from a workflow.
+  request (`Closes #A`, `Closes #B`). Dependabot's pull requests get auto-merge from
+  `dependabot-automerge.yml`; the same workflow arms a marked pull request as the owner (`RELEASE_TOKEN`).
 - The required check `review bot finished` waits up to 45 minutes for the Kilo review; Dependabot and release
   pull requests pass at once.
 - Commit messages and pull request titles are [Conventional Commits](https://www.conventionalcommits.org)
