@@ -1,7 +1,7 @@
 //! Which class a pull request is in, and since when. No model, no network: only the
 //! snapshot a forge adapter made.
 
-use crate::model::{CheckState, Mergeable, PullRequest, Queue, RemovalReason, Time};
+use crate::model::{CheckState, Mergeable, PullRequest, Queue, RemovalReason, ReviewThread, Time};
 
 /// Why a pull request is stuck.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,20 @@ pub enum Class {
     UnresolvedThreads,
     /// Green, but its author has not left the configured code review marker.
     NotReviewed,
+}
+
+impl Class {
+    /// A stable name for markers.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Class::Conflict => "conflict",
+            Class::RemovedFromQueue => "removed",
+            Class::Red => "red",
+            Class::NotQueued => "not-queued",
+            Class::UnresolvedThreads => "threads",
+            Class::NotReviewed => "not-reviewed",
+        }
+    }
 }
 
 /// Why lineworker leaves a pull request alone.
@@ -151,14 +165,22 @@ pub fn classify(pr: &PullRequest, rules: &Rules) -> State {
     }
     let green_since = latest(&[CheckState::Success, CheckState::Skipped]);
     // Even a queued pull request waits for these.
-    if unresolved_bot_threads(pr, rules) > 0 {
-        return stuck(Class::UnresolvedThreads, green_since);
+    let threads = bot_threads(pr, rules);
+    if !threads.is_empty() {
+        // A late review gets its own time, from its newest thread.
+        let newest = threads.iter().filter_map(|t| t.created_at).max();
+        return stuck(
+            Class::UnresolvedThreads,
+            green_since.max(newest.unwrap_or(0)),
+        );
     }
+    // A review counts for the head it was made on or a later push: a marker older than the
+    // head is about older code.
     if let Some(marker) = &rules.review_marker
         && !pr
             .author_comments
             .iter()
-            .any(|c| c.contains(marker.as_str()))
+            .any(|(at, c)| *at >= pr.head_pushed_at && c.contains(marker.as_str()))
     {
         return stuck(Class::NotReviewed, green_since);
     }
@@ -171,16 +193,16 @@ pub fn classify(pr: &PullRequest, rules: &Rules) -> State {
 
 /// The unresolved review threads of the configured review bots.
 pub fn unresolved_bot_threads(pr: &PullRequest, rules: &Rules) -> usize {
+    bot_threads(pr, rules).len()
+}
+
+fn bot_threads<'a>(pr: &'a PullRequest, rules: &Rules) -> Vec<&'a ReviewThread> {
+    // GraphQL names a bot without the `[bot]` that REST and the web show.
+    let bare = |login: &str| login.trim_end_matches("[bot]").to_ascii_lowercase();
     pr.review_threads
         .iter()
-        .filter(|t| {
-            !t.resolved
-                && rules
-                    .review_bots
-                    .iter()
-                    .any(|b| b.eq_ignore_ascii_case(&t.author))
-        })
-        .count()
+        .filter(|t| !t.resolved && rules.review_bots.iter().any(|b| bare(b) == bare(&t.author)))
+        .collect()
 }
 
 fn stuck(class: Class, since: Time) -> State {
@@ -354,10 +376,11 @@ mod tests {
         );
     }
 
-    fn thread(author: &str, resolved: bool) -> crate::model::ReviewThread {
-        crate::model::ReviewThread {
+    fn thread(author: &str, resolved: bool) -> ReviewThread {
+        ReviewThread {
             author: author.into(),
             resolved,
+            created_at: None,
         }
     }
 
@@ -377,6 +400,21 @@ mod tests {
             }
         );
         assert_eq!(unresolved_bot_threads(&pr, &Rules::default()), 1);
+        // A bot named as REST shows it is the same bot.
+        let rest_name = Rules {
+            review_bots: vec!["Kilo-Code-Bot[bot]".into()],
+            ..Rules::default()
+        };
+        assert_eq!(unresolved_bot_threads(&pr, &rest_name), 1);
+        // A review that came late is stuck since its thread, not since the checks.
+        pr.review_threads[0].created_at = Some(T + 5000);
+        assert_eq!(
+            class_of(&pr),
+            State::Stuck {
+                class: Class::UnresolvedThreads,
+                since: T + 5000
+            }
+        );
         // A person's thread is a conversation, not a bot review lineworker watches.
         pr.review_threads = vec![thread("ann", false), thread("kilo-code-bot", true)];
         assert_eq!(class_of(&pr), State::Moving);
@@ -406,8 +444,17 @@ mod tests {
                 since: T + 60
             }
         );
-        pr.author_comments = vec!["Reviewed. <!-- code-review -->".into()];
+        pr.author_comments = vec![(T + 10, "Reviewed. <!-- code-review -->".into())];
         assert_eq!(classify(&pr, &rules), State::Moving);
+        // A review of an older head does not cover a later push.
+        pr.head_pushed_at = T + 20;
+        assert!(matches!(
+            classify(&pr, &rules),
+            State::Stuck {
+                class: Class::NotReviewed,
+                ..
+            }
+        ));
         // Without a configured marker it is not checked.
         assert_eq!(classify(&pull(T), &Rules::default()), State::Moving);
     }

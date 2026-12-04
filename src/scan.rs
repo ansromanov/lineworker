@@ -63,6 +63,9 @@ pub fn report(snapshot: &Snapshot, now: Time, config: &Config) -> String {
             main.head_failed.join(", ")
         );
     }
+    for warning in &snapshot.warnings {
+        let _ = writeln!(out, "  warning: {warning}");
+    }
     if snapshot.pulls.is_empty() {
         let _ = writeln!(out, "no open pull requests");
     }
@@ -245,6 +248,7 @@ mod tests {
             pulls: vec![queued, waiting, draft],
             main: MainInput::default(),
             can_queue: true,
+            warnings: vec![],
         };
         let out = report(&snapshot, T + 7200, &Config::default());
         assert!(
@@ -300,6 +304,7 @@ mod tests {
             pulls: vec![pr, other],
             main: MainInput::default(),
             can_queue: true,
+            warnings: vec![],
         };
         let out = run(
             &Fake(Ok(snapshot)),
@@ -339,6 +344,7 @@ mod tests {
                 ..Default::default()
             },
             can_queue: true,
+            warnings: vec![],
         };
         let mut config = Config::default();
         config.direct_pushes.authors = vec!["fluxcdbot".into()];
@@ -357,6 +363,7 @@ mod tests {
             pulls: vec![],
             main: MainInput::default(),
             can_queue: true,
+            warnings: vec![],
         };
         let out = run(&Fake(Ok(snapshot)), "acme/shop", T, &Config::default()).unwrap();
         assert!(out.contains("no open pull requests"), "{out}");
@@ -405,6 +412,7 @@ mod tests {
             ReviewThread {
                 author: "kilo-code-bot".into(),
                 resolved: false,
+                created_at: None,
             };
             3
         ];
@@ -425,12 +433,14 @@ mod tests {
                 ..Default::default()
             },
             can_queue: true,
+            warnings: vec!["#9: threads".into()],
         };
         let out = report(&snapshot, T + 7200, &Config::default());
         assert!(
             out.contains("  newest commit abcdef1 is red for 2 h: test\n"),
             "{out}"
         );
+        assert!(out.contains("  warning: #9: threads\n"), "{out}");
         assert!(out.contains("#1 fix: something\n  red for"), "{out}");
         assert!(out.contains("\n  failed: test, lint\n"), "{out}");
         assert!(

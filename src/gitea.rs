@@ -166,6 +166,7 @@ impl Forge for Gitea {
             repo: repo.to_string(),
             default_branch,
             can_queue: queue_guarded(&required),
+            warnings: vec![],
             pulls,
             main: MainInput {
                 head_checks,

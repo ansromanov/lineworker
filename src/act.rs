@@ -91,8 +91,11 @@ pub fn plan(
     config: &Config,
     now: Time,
 ) -> Vec<Write> {
-    // After a hand-off nothing more is written about this head, not even a queue or a rerun.
-    if pr.history.handed.contains(&pr.head) {
+    // After a hand-off nothing more is written about this head while it stays in the same
+    // class, not even a queue or a rerun; a new push or a new class starts over.
+    if let State::Stuck { class, .. } = classify(pr, &config.rules)
+        && handed_in(pr, class)
+    {
         return vec![];
     }
     let number = pr.number;
@@ -162,16 +165,17 @@ pub fn plan(
 
 /// One label and one comment, once per head.
 fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: Time) -> Vec<Write> {
-    if pr.history.handed.contains(&pr.head) {
+    // The class the pull request is in, not only the one the action implies.
+    let (class, stuck) = match classify(pr, &config.rules) {
+        State::Stuck { class, since } => (
+            class,
+            format!("{} for {}", scan::class_name(class), human(now - since)),
+        ),
+        _ => (class, scan::class_name(class).to_string()),
+    };
+    if handed_in(pr, class) {
         return vec![];
     }
-    // The class the pull request is in, not only the one the action implies.
-    let stuck = match classify(pr, &config.rules) {
-        State::Stuck { class, since } => {
-            format!("{} for {}", scan::class_name(class), human(now - since))
-        }
-        _ => scan::class_name(class).to_string(),
-    };
     let why = match why {
         Handoff::Decided(HandReason::RepairFailed) => {
             format!("{stuck}, and a repair from this head did not fix it")
@@ -208,7 +212,7 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
             body: format!(
                 "{}\n**lineworker** needs a person here: {why}.\n\nIt will not write again about \
                  head `{short}`; a new push starts over.",
-                marker("handed", &[("head", &pr.head)]),
+                marker("handed", &[("head", &pr.head), ("class", class.slug())]),
             ),
         },
         Write::Label {
@@ -239,6 +243,14 @@ pub fn after_refusal(
         config,
         now,
     ))
+}
+
+/// Whether lineworker already handed this head to a person while it was in `class`.
+fn handed_in(pr: &PullRequest, class: Class) -> bool {
+    pr.history
+        .handed
+        .iter()
+        .any(|h| h.head == pr.head && h.class.as_deref().is_none_or(|c| c == class.slug()))
 }
 
 fn quoted(names: &[String]) -> String {

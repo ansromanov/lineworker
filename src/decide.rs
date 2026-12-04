@@ -480,6 +480,7 @@ mod tests {
         pr.review_threads = vec![crate::model::ReviewThread {
             author: "kilo-code-bot".into(),
             resolved: false,
+            created_at: None,
         }];
         assert_eq!(
             decide_now(&pr, &MainState::default(), LATER),

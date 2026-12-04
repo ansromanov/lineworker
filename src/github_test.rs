@@ -353,7 +353,7 @@ fn markers_of_other_accounts_are_not_trusted() {
 fn review_threads_and_the_author_s_comments_are_read() {
     // Trimmed from the GraphQL answer of `REVIEW_THREADS`.
     let answer = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
-        {"isResolved": false, "comments": {"nodes": [{"author": {"login": "kilo-code-bot"}}]}},
+        {"isResolved": false, "comments": {"nodes": [{"author": {"login": "kilo-code-bot"}, "createdAt": "2026-11-19T06:00:00Z"}]}},
         {"isResolved": true, "comments": {"nodes": [{"author": {"login": "ann"}}]}}
     ]}}}}});
     assert_eq!(
@@ -361,15 +361,29 @@ fn review_threads_and_the_author_s_comments_are_read() {
         vec![
             ReviewThread {
                 author: "kilo-code-bot".into(),
-                resolved: false
+                resolved: false,
+                created_at: parse_rfc3339("2026-11-19T06:00:00Z")
             },
             ReviewThread {
                 author: "ann".into(),
-                resolved: true
+                resolved: true,
+                created_at: None
             }
         ]
     );
     assert!(review_threads(&json!({"errors": [{"message": "x"}]})).is_empty());
+    assert_eq!(next_threads_page(&answer), None);
+    let more = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": true, "endCursor": "Y3Vy"}, "nodes": []}}}}});
+    assert_eq!(next_threads_page(&more).as_deref(), Some("Y3Vy"));
+    // Trimmed from `GET /repos/{repo}/rules/branches/{branch}`.
+    let rules = json!([{"type": "pull_request", "parameters": {
+        "required_approving_review_count": 0, "required_review_thread_resolution": true}}]);
+    assert!(threads_must_be_resolved(&rules));
+    assert!(!threads_must_be_resolved(
+        &json!([{"type": "pull_request", "parameters": {
+        "required_review_thread_resolution": false}}])
+    ));
     let comments = [
         ("agent", "reviewed <!-- code-review -->", 1),
         ("agent", "<!-- lineworker: notified -->", 2),
@@ -377,6 +391,6 @@ fn review_threads_and_the_author_s_comments_are_read() {
     ];
     assert_eq!(
         author_comments(&comments, "agent"),
-        vec!["reviewed <!-- code-review -->".to_string()]
+        vec![(1, "reviewed <!-- code-review -->".to_string())]
     );
 }

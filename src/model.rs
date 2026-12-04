@@ -83,6 +83,8 @@ pub enum Queue {
 pub struct ReviewThread {
     pub author: String,
     pub resolved: bool,
+    /// When its first comment was written.
+    pub created_at: Option<Time>,
 }
 
 /// One repair lineworker ran, read back from its marked comment.
@@ -103,8 +105,17 @@ pub struct History {
     /// Heads whose infrastructure failure lineworker already reran.
     pub reruns: Vec<String>,
     pub repairs: Vec<Repair>,
-    /// Heads at which lineworker handed the pull request to a person.
-    pub handed: Vec<String>,
+    /// When lineworker handed the pull request to a person.
+    pub handed: Vec<Handed>,
+}
+
+/// A hand-off to a person, read back from its marker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    pub head: String,
+    /// The class the pull request was in (see `Class::slug`); `None` from a marker without one,
+    /// which counts for every class.
+    pub class: Option<String>,
 }
 
 /// One open pull request.
@@ -133,8 +144,8 @@ pub struct PullRequest {
     pub checks: Vec<Check>,
     pub queue: Queue,
     pub last_author_comment_at: Option<Time>,
-    /// The bodies of the author's comments.
-    pub author_comments: Vec<String>,
+    /// The author's comments: when, and the body.
+    pub author_comments: Vec<(Time, String)>,
     /// Its review threads (GitHub; none on Gitea).
     pub review_threads: Vec<ReviewThread>,
     /// The notifier knows a working session of the author (for example through chappe).

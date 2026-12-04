@@ -5,9 +5,10 @@
 //! - `<!-- lineworker: rerun head=SHA -->`: an infrastructure failure of SHA was rerun;
 //! - `<!-- lineworker: repair from=SHA pushed=SHA -->` (`pushed=none` when nothing was
 //!   pushed): a repair ran;
-//! - `<!-- lineworker: handed head=SHA -->`: the pull request was handed to a person at SHA.
+//! - `<!-- lineworker: handed head=SHA class=CLASS -->`: the pull request was handed to a person
+//!   at SHA while it was in CLASS.
 
-use crate::model::{History, Repair, Time};
+use crate::model::{Handed, History, Repair, Time};
 
 /// The marker line of a comment, for lineworker to write.
 pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
@@ -41,7 +42,10 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
             }
             "handed" => {
                 if let Some(head) = field("head") {
-                    h.handed.push(head);
+                    h.handed.push(Handed {
+                        head,
+                        class: field("class"),
+                    });
                 }
             }
             "repair" => {
@@ -99,7 +103,7 @@ mod tests {
             marker("repair", &[("from", "abc"), ("pushed", "none")])
         );
         let fixed = marker("repair", &[("from", "def"), ("pushed", "fed")]);
-        let handed = marker("handed", &[("head", "def")]);
+        let handed = marker("handed", &[("head", "def"), ("class", "threads")]);
         assert_eq!(notified, "<!-- lineworker: notified -->");
         let h = history([
             (notified.as_str(), 10),
@@ -110,7 +114,13 @@ mod tests {
             ("<!-- lineworker: notified -->", 50),
             (handed.as_str(), 60),
         ]);
-        assert_eq!(h.handed, vec!["def".to_string()]);
+        assert_eq!(
+            h.handed,
+            vec![Handed {
+                head: "def".into(),
+                class: Some("threads".into())
+            }]
+        );
         assert_eq!(h.notified_author_at, Some(50));
         assert_eq!(h.reruns, vec!["abc".to_string()]);
         assert_eq!(h.repairs.len(), 2);

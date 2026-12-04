@@ -51,19 +51,29 @@ impl GitHub {
         serde_json::from_str(&body).map_err(|e| format!("GET {path}: {e}"))
     }
 
-    /// The review threads of a pull request; none without a token (GraphQL needs one) or when
-    /// the query fails.
-    fn review_threads_of(&self, repo: &str, number: u64) -> Vec<ReviewThread> {
-        let (Some(_), Some((owner, name))) = (&self.token, repo.split_once('/')) else {
-            return vec![];
-        };
-        let query = serde_json::json!({
-            "query": REVIEW_THREADS,
-            "variables": {"owner": owner, "name": name, "number": number},
-        });
-        self.send("POST", &crate::github_write::graphql_url(&self.api), &query)
-            .map(|answer| review_threads(&answer))
-            .unwrap_or_default()
+    /// Every review thread of a pull request (GraphQL, which needs a token).
+    fn review_threads_of(&self, repo: &str, number: u64) -> Result<Vec<ReviewThread>, String> {
+        if self.token.is_none() {
+            return Err("reading review threads needs a token".into());
+        }
+        let (owner, name) = repo.split_once('/').unwrap_or_default();
+        let mut threads = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let query = serde_json::json!({
+                "query": REVIEW_THREADS,
+                "variables": {"owner": owner, "name": name, "number": number, "after": after},
+            });
+            let answer = self.send("POST", &crate::github_write::graphql_url(&self.api), &query)?;
+            if let Some(e) = crate::github_write::graphql_errors(&answer) {
+                return Err(e);
+            }
+            threads.extend(review_threads(&answer));
+            after = next_threads_page(&answer);
+            if after.is_none() {
+                return Ok(threads);
+            }
+        }
     }
 
     /// Every page of a list; `path` ends with `?` or a query string.
@@ -160,6 +170,8 @@ impl Forge for GitHub {
             .unwrap_or_default();
         let required = required_checks(&rules);
         let merge_queue = has_merge_queue(&rules);
+        let threads_required = threads_must_be_resolved(&rules);
+        let mut warnings = Vec::new();
         let commits = self.get(&format!("{r}/commits?sha={default_branch}&per_page=30"))?;
         let base_moved_at = commits[0]["commit"]["committer"]["date"]
             .as_str()
@@ -205,7 +217,15 @@ impl Forge for GitHub {
             // Every page: lineworker's markers may be anywhere in a long discussion.
             let reviews = Value::Array(self.get_all(&format!("{r}/pulls/{number}/reviews?"))?);
             let comments = Value::Array(self.get_all(&format!("{r}/issues/{number}/comments?"))?);
-            let review_threads = self.review_threads_of(repo, number);
+            // Threads only block where the rules require them resolved.
+            let review_threads = if threads_required {
+                self.review_threads_of(repo, number).unwrap_or_else(|e| {
+                    warnings.push(format!("#{number}: review threads not read: {e}"));
+                    vec![]
+                })
+            } else {
+                vec![]
+            };
             pulls.push(pull_request(PullData {
                 review_threads,
                 me: me.as_deref(),
@@ -225,6 +245,7 @@ impl Forge for GitHub {
             // GitHub refuses auto-merge on a pull request that is ready to merge (unless a merge
             // queue takes it), so enabling it never merges at once; it needs auto-merge allowed.
             can_queue: info["allow_auto_merge"] == true,
+            warnings,
             pulls,
             main: MainInput {
                 head_checks,
@@ -490,13 +511,13 @@ pub fn commit_files(detail: &Value) -> Option<Vec<String>> {
     )
 }
 
-/// The bodies of the author's own comments, lineworker's markers left out; `comments` are
+/// The author's own comments (when, body), lineworker's markers left out; `comments` are
 /// `(author, body, created_at)`.
-pub fn author_comments(comments: &[(&str, &str, Time)], author: &str) -> Vec<String> {
+pub fn author_comments(comments: &[(&str, &str, Time)], author: &str) -> Vec<(Time, String)> {
     comments
         .iter()
         .filter(|(user, body, _)| *user == author && !markers::is_marked(body))
-        .map(|(_, body, _)| body.to_string())
+        .map(|(_, body, at)| (*at, body.to_string()))
         .collect()
 }
 
@@ -512,14 +533,33 @@ pub fn review_threads(answer: &Value) -> Vec<ReviewThread> {
                 .unwrap_or_default()
                 .to_string(),
             resolved: t["isResolved"].as_bool().unwrap_or(false),
+            created_at: t["comments"]["nodes"][0]["createdAt"]
+                .as_str()
+                .and_then(parse_rfc3339),
         })
         .collect()
 }
 
-/// The GraphQL query of the first 100 review threads of a pull request and who opened each.
-pub const REVIEW_THREADS: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+/// The cursor of the next page of review threads, if there is one.
+pub fn next_threads_page(answer: &Value) -> Option<String> {
+    let info = &answer["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"];
+    (info["hasNextPage"] == true)
+        .then(|| info["endCursor"].as_str().map(str::to_string))
+        .flatten()
+}
+
+/// Whether the rules of a branch require review threads to be resolved before a merge.
+pub fn threads_must_be_resolved(rules: &Value) -> bool {
+    rules.as_array().into_iter().flatten().any(|r| {
+        r["type"] == "pull_request" && r["parameters"]["required_review_thread_resolution"] == true
+    })
+}
+
+/// The GraphQL query of a page of review threads of a pull request: who opened each and when.
+pub const REVIEW_THREADS: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { \
     repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
-    reviewThreads(first: 100) { nodes { isResolved comments(first: 1) { nodes { author { login } } } } } } } }";
+    reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } \
+    nodes { isResolved comments(first: 1) { nodes { author { login } createdAt } } } } } } }";
 
 pub(crate) fn ends_with_pr_number(subject: &str) -> bool {
     subject

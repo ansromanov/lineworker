@@ -153,7 +153,7 @@ fn what_needs_a_repair_is_handed_to_a_person_once_per_head() {
     let writes = plan_now(&pr, ALL);
     let body = comment_of(&writes);
     assert!(
-        body.starts_with("<!-- lineworker: handed head=h1 -->\n"),
+        body.starts_with("<!-- lineworker: handed head=h1 class=conflict -->\n"),
         "{body}"
     );
     assert!(body.contains("conflict for 2 h"), "{body}");
@@ -225,6 +225,7 @@ fn repo(pulls: Vec<PullRequest>) -> Repo {
         pulls,
         main: MainInput::default(),
         can_queue: true,
+        warnings: vec!["#9: review threads not read: x".into()],
     })
 }
 
@@ -317,4 +318,25 @@ fn a_refused_queue_is_handed_to_a_person_once() {
 fn a_quiet_repository_says_so() {
     let out = run_with(&Fake::default(), false, vec![pull(T)]);
     assert!(out.report.ends_with("nothing to write\n"), "{}", out.report);
+}
+
+#[test]
+fn a_hand_off_holds_for_its_class_only() {
+    // Handed while blocked by threads; the threads are resolved without a push.
+    let mut pr = not_queued();
+    pr.review_threads = vec![crate::model::ReviewThread {
+        author: "kilo-code-bot".into(),
+        resolved: false,
+        created_at: None,
+    }];
+    let writes = plan_now(&pr, ALL);
+    let body = comment_of(&writes).to_string();
+    assert!(body.contains("class=threads"), "{body}");
+    pr.history = crate::markers::history([(body.as_str(), LATER)]);
+    assert_eq!(plan_now(&pr, ALL), vec![]);
+    pr.review_threads[0].resolved = true;
+    assert!(matches!(
+        plan_now(&pr, ALL).as_slice(),
+        [Write::Queue { .. }]
+    ));
 }

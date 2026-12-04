@@ -16,6 +16,8 @@ pub struct Snapshot {
     /// Putting a pull request into the merge queue cannot merge it at once (see
     /// [`crate::act::Abilities::queue`]).
     pub can_queue: bool,
+    /// What could not be read, for the report.
+    pub warnings: Vec<String>,
 }
 
 pub trait Forge {
