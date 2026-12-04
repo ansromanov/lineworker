@@ -62,10 +62,15 @@ Actions), and hands the rest to a person with one label and one comment, once pe
 merges, approves, resolves a review thread or force-pushes, and leaves release pull requests
 (`chore(release)…` and the like) alone. The token needs to comment, label, enable auto-merge and rerun jobs.
 
-Next: telling the author's session first, conflict repair without a model (lock files, generated files),
-then repair with Claude Code. The plan is in [`docs/design.md`](docs/design.md). lineworker works
-on its own and can tell the author's session first through
-[chappe](https://github.com/ansromanov/chappe), the coordination chat for AI agents.
+lineworker works on its own. With a `[chappe]` section in the configuration it first asks
+[chappe](https://github.com/ansromanov/chappe), the coordination chat for AI agents, who works on
+a pull request's branch: a working session gets one notice (what is wrong, what lineworker will
+do and when) and the pull request is left alone for a while; an idle author or nobody, and
+lineworker acts itself. The token is read from a file. See
+[Telling the author](docs/design.md#telling-the-author-chappe).
+
+Next: conflict repair without a model (lock files, generated files), then repair with Claude
+Code. The plan is in [`docs/design.md`](docs/design.md).
 
 ## Build
 

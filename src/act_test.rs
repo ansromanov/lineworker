@@ -3,10 +3,12 @@
 use std::cell::RefCell;
 
 use super::*;
+use crate::decide::NotifyTo;
 use crate::forge::Snapshot;
 use crate::mainline::MainInput;
 use crate::model::tests::{check, pull};
 use crate::model::{Mergeable, Queue};
+use crate::notify::{Notice, Notifier, Reason, Sent, To};
 
 const T: Time = 1_800_000_000;
 const LATER: Time = T + 7200;
@@ -180,6 +182,7 @@ fn moving_skipped_and_waiting_pull_requests_get_nothing() {
     assert_eq!(plan(&fresh, &decision, ALL, &config, T + 60), vec![]);
     let notify = Decision::Act(Action::NotifyAuthor {
         class: Class::Conflict,
+        then: Box::new(Decision::Act(Action::RepairConflict)),
     });
     assert_eq!(plan(&fresh, &notify, ALL, &config, LATER), vec![]);
 }
@@ -233,6 +236,7 @@ fn run_with(writer: &Fake, apply: bool, pulls: Vec<PullRequest>) -> Outcome {
     run(
         &repo(pulls),
         writer,
+        None,
         apply,
         "acme/shop",
         LATER,
@@ -339,4 +343,235 @@ fn a_hand_off_holds_for_its_class_only() {
         plan_now(&pr, ALL).as_slice(),
         [Write::Queue { .. }]
     ));
+}
+
+// ------------------------------------------------------------------ the notifier
+
+fn notifying() -> Config {
+    Config {
+        notify: Some(NotifyTo {
+            project: "shop".into(),
+            repo: "acme/shop".into(),
+        }),
+        ..Config::default()
+    }
+}
+
+fn conflict_of_a_working_author() -> PullRequest {
+    let mut pr = pull(T);
+    pr.mergeable = Mergeable::Conflict;
+    pr.author_session = Some("dev-2".into());
+    pr.url = "https://github.com/acme/shop/pull/7".into();
+    pr
+}
+
+#[test]
+fn a_working_author_is_told_what_lineworker_will_do_and_when() {
+    let config = notifying();
+    let pr = conflict_of_a_working_author();
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    let writes = plan(&pr, &decision, ALL, &config, LATER);
+    let Write::Notice { number: 7, notice } = &writes[0] else {
+        panic!("{writes:?}")
+    };
+    assert_eq!(notice.project, "shop");
+    assert_eq!(notice.to, To::Session("dev-2".into()));
+    assert_eq!(notice.pull, "acme/shop#7");
+    assert_eq!(notice.head, "h1");
+    assert_eq!(notice.reason, Reason::NotMerging);
+    assert_eq!(
+        notice.link.as_deref(),
+        Some("https://github.com/acme/shop/pull/7")
+    );
+    assert!(notice.what.contains("conflict for 2 h"), "{}", notice.what);
+    assert!(
+        notice.why.contains("feat") || notice.why.contains("fix/something"),
+        "{}",
+        notice.why
+    );
+    // When: the wait ends 10 minutes later; what: this version hands a repair to a person.
+    assert!(
+        notice.why.contains(&crate::time::clock(LATER + 600)),
+        "{}",
+        notice.why
+    );
+    assert!(notice.why.contains("hand it to a person"), "{}", notice.why);
+    // Then the record, which starts the wait.
+    let body = comment_of(&writes);
+    assert!(
+        body.starts_with("<!-- lineworker: notified head=h1 -->\n"),
+        "{body}"
+    );
+    assert_eq!(writes.len(), 2);
+    let mut told = pr.clone();
+    told.history = crate::markers::history([(body, LATER)]);
+    let decision = decide(&told, &Default::default(), LATER + 60, &config);
+    assert!(matches!(decision, Decision::Wait { .. }), "{decision:?}");
+    assert_eq!(plan(&told, &decision, ALL, &config, LATER + 60), vec![]);
+}
+
+#[test]
+fn a_green_pull_request_is_announced_as_queued_and_threads_as_handed() {
+    let config = notifying();
+    let mut pr = not_queued();
+    pr.author_session = Some("dev-2".into());
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    let writes = plan(&pr, &decision, ALL, &config, LATER);
+    let Write::Notice { notice, .. } = &writes[0] else {
+        panic!("{writes:?}")
+    };
+    assert!(
+        notice.why.contains("put it into the merge queue"),
+        "{}",
+        notice.why
+    );
+    assert_eq!(notice.link, None);
+}
+
+/// A fake notifier: who works on the branch, and the notices sent.
+struct Bus {
+    working: Result<Option<String>, String>,
+    answer: Sent,
+    asked: RefCell<Vec<(String, String)>>,
+    sent: RefCell<Vec<Notice>>,
+}
+
+impl Bus {
+    fn with(working: Result<Option<&str>, &str>, answer: Sent) -> Bus {
+        Bus {
+            working: working
+                .map(|w| w.map(str::to_string))
+                .map_err(str::to_string),
+            answer,
+            asked: RefCell::default(),
+            sent: RefCell::default(),
+        }
+    }
+}
+
+impl Notifier for Bus {
+    fn working_session(&self, project: &str, branch: &str) -> Result<Option<String>, String> {
+        self.asked
+            .borrow_mut()
+            .push((project.into(), branch.into()));
+        self.working.clone()
+    }
+
+    fn notice(&self, notice: &Notice) -> Result<Sent, String> {
+        self.sent.borrow_mut().push(notice.clone());
+        Ok(self.answer)
+    }
+}
+
+fn run_told(writer: &Fake, bus: &Bus, apply: bool, pulls: Vec<PullRequest>) -> Outcome {
+    run(
+        &repo(pulls),
+        writer,
+        Some(bus),
+        apply,
+        "acme/shop",
+        LATER,
+        &notifying(),
+    )
+    .unwrap()
+}
+
+fn conflict() -> PullRequest {
+    let mut pr = pull(T);
+    pr.mergeable = Mergeable::Conflict;
+    pr
+}
+
+#[test]
+fn act_mode_asks_who_works_on_the_branch_and_tells_only_with_apply() {
+    let bus = Bus::with(Ok(Some("dev-2")), Sent::Session);
+    let writer = Fake::default();
+    // A moving pull request is not asked about.
+    let out = run_told(
+        &writer,
+        &bus,
+        false,
+        vec![conflict(), {
+            let mut moving = pull(T);
+            moving.number = 9;
+            moving
+        }],
+    );
+    assert_eq!(
+        bus.asked.borrow().as_slice(),
+        [("shop".to_string(), "fix/something".to_string())]
+    );
+    assert!(
+        out.report
+            .contains("#7: would tell its author's session dev-2"),
+        "{}",
+        out.report
+    );
+    assert!(bus.sent.borrow().is_empty() && writer.done.borrow().is_empty());
+
+    let out = run_told(&writer, &bus, true, vec![conflict()]);
+    assert_eq!(out.failures, 0, "{}", out.report);
+    assert_eq!(bus.sent.borrow().len(), 1);
+    assert!(out.report.contains("its session got it"), "{}", out.report);
+    let done = writer.done.borrow();
+    assert!(comment_of(&done).starts_with("<!-- lineworker: notified"));
+}
+
+#[test]
+fn an_idle_author_is_not_told_and_lineworker_acts_alone() {
+    let bus = Bus::with(Ok(None), Sent::Session);
+    let writer = Fake::default();
+    let out = run_told(&writer, &bus, true, vec![conflict()]);
+    assert!(bus.sent.borrow().is_empty());
+    assert!(
+        comment_of(&writer.done.borrow()).contains("needs a person"),
+        "{}",
+        out.report
+    );
+}
+
+#[test]
+fn nobody_to_tell_writes_no_record() {
+    let bus = Bus::with(Ok(Some("dev-2")), Sent::Nobody);
+    let writer = Fake::default();
+    let out = run_told(&writer, &bus, true, vec![conflict()]);
+    assert_eq!(out.failures, 0);
+    assert!(
+        writer.done.borrow().is_empty(),
+        "{:?}",
+        writer.done.borrow()
+    );
+    assert!(
+        out.report.contains("there was nobody to tell"),
+        "{}",
+        out.report
+    );
+    // A notice told before still gets its record, so the wait starts.
+    let bus = Bus::with(Ok(Some("dev-2")), Sent::AlreadyTold);
+    run_told(&writer, &bus, true, vec![conflict()]);
+    assert_eq!(writer.done.borrow().len(), 1);
+}
+
+#[test]
+fn a_notifier_that_cannot_be_read_leaves_the_pull_request_alone() {
+    let bus = Bus::with(Err("chappe: HTTP 503"), Sent::Session);
+    let writer = Fake::default();
+    let out = run_told(&writer, &bus, true, vec![conflict()]);
+    assert!(writer.done.borrow().is_empty());
+    assert_eq!(out.failures, 1);
+    assert!(
+        out.report
+            .contains("#7: left alone: who works on its branch is not known (chappe: HTTP 503)"),
+        "{}",
+        out.report
+    );
+}
+
+#[test]
+fn a_fork_is_not_asked_about() {
+    let bus = Bus::with(Ok(Some("dev-2")), Sent::Session);
+    let mut fork = conflict();
+    fork.head_repo = Some("someone/shop".into());
+    run_told(&Fake::default(), &bus, false, vec![fork]);
+    assert!(bus.asked.borrow().is_empty());
 }

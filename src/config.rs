@@ -28,11 +28,22 @@
 //! # text an author's comment holds once it reviewed its pull request (not checked by default).
 //! review_bots = ["kilo-code-bot"]
 //! review_marker = "<!-- code-review: done -->"
+//! # The chappe project of the repository, when chappe is configured (default: the repository's
+//! # name in lowercase).
+//! chappe_project = "deploy"
+//!
+//! # Optional: tell the author's working session through chappe first and wait `wait_secs`
+//! # (default 600) before acting. The token is read from `token_file`; without this section
+//! # the notifier is `none`.
+//! [chappe]
+//! url = "https://chappe.example.com"
+//! token_file = "/etc/lineworker/chappe-token"
+//! wait_secs = 600
 //! ```
 
 use serde::Deserialize;
 
-use crate::decide::Config;
+use crate::decide::{Config, NotifyTo};
 use crate::mainline::DirectPushRules;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -42,6 +53,20 @@ pub struct File {
     pub merge_method: Option<String>,
     #[serde(default, rename = "repository")]
     pub repositories: Vec<Repository>,
+    /// The chappe notifier; `None` is the notifier `none`.
+    pub chappe: Option<ChappeSection>,
+}
+
+/// Where chappe is and how lineworker authenticates to it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChappeSection {
+    /// The service, for example `https://chappe.example.com`.
+    pub url: String,
+    /// A file holding the token, so the token never appears in an argument or this file.
+    pub token_file: String,
+    /// How long to leave a pull request alone after telling its author's working session.
+    pub wait_secs: Option<i64>,
 }
 
 /// Where a repository lives.
@@ -77,6 +102,29 @@ pub struct Repository {
     /// Replaces the default review bots.
     pub review_bots: Option<Vec<String>>,
     pub review_marker: Option<String>,
+    /// The chappe project of the repository; default its name in lowercase.
+    pub chappe_project: Option<String>,
+}
+
+/// Whether chappe would take `name` as a project: lowercase letters, digits and `-`, at most
+/// 32 characters.
+fn valid_project(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The chappe project of `repo`: the one configured, or the repository's name in lowercase.
+fn project_of(repo: &str, configured: Option<&str>) -> String {
+    configured.map(str::to_string).unwrap_or_else(|| {
+        repo.trim()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_lowercase()
+    })
 }
 
 impl File {
@@ -95,7 +143,35 @@ impl File {
                 ));
             }
         }
+        if let Some(c) = &file.chappe {
+            if !(c.url.starts_with("https://") || c.url.starts_with("http://")) {
+                return Err(format!(
+                    "the chappe url is an http(s) address, not {:?}",
+                    c.url
+                ));
+            }
+            if c.token_file.trim().is_empty() {
+                return Err("the chappe section has an empty token_file".into());
+            }
+            if c.wait_secs.is_some_and(|s| s < 0) {
+                return Err("the chappe section has a negative wait_secs".into());
+            }
+        }
         for (i, r) in file.repositories.iter().enumerate() {
+            if file.chappe.is_none() && r.chappe_project.is_some() {
+                return Err(format!(
+                    "{:?} names a chappe_project, but there is no [chappe] section",
+                    r.name
+                ));
+            }
+            let project = project_of(&r.name, r.chappe_project.as_deref());
+            if file.chappe.is_some() && !valid_project(&project) {
+                return Err(format!(
+                    "the chappe project of {:?} would be {project:?}; chappe takes lowercase \
+                     letters, digits and '-' up to 32 characters: set chappe_project",
+                    r.name
+                ));
+            }
             if file.repositories[..i]
                 .iter()
                 .any(|o| o.name.trim().eq_ignore_ascii_case(r.name.trim()))
@@ -158,7 +234,18 @@ impl File {
         if let Some(method) = &self.merge_method {
             config.merge_method = method.clone();
         }
-        if let Some(r) = self.repository(repo) {
+        let named = self.repository(repo);
+        if let Some(c) = &self.chappe {
+            let project = project_of(repo, named.and_then(|r| r.chappe_project.as_deref()));
+            config.notify = valid_project(&project).then(|| NotifyTo {
+                project,
+                repo: named.map_or(repo, |r| r.name.trim()).to_string(),
+            });
+            if let Some(secs) = c.wait_secs {
+                config.author_wait_secs = secs;
+            }
+        }
+        if let Some(r) = named {
             config.direct_pushes = DirectPushRules {
                 authors: r.direct_push_authors.clone(),
                 subjects: r.direct_push_subjects.clone(),
@@ -305,5 +392,73 @@ mod tests {
         assert_eq!(infra.fast_failure_secs, 1);
         assert_eq!(infra.jobs, vec!["*setup*".to_string()]);
         assert!(infra.names("Registry Unavailable") && infra.names("remote not found"));
+    }
+
+    #[test]
+    fn a_chappe_section_turns_the_notifier_on() {
+        let file = File::parse(
+            r#"
+            [chappe]
+            url = "https://chappe.example.com"
+            token_file = "/etc/lineworker/chappe-token"
+            wait_secs = 900
+            [[repository]]
+            name = "Acme/Shop_Front"
+            chappe_project = "shop"
+            [[repository]]
+            name = "acme/deploy"
+            "#,
+        )
+        .unwrap();
+        let chappe = file.chappe.as_ref().unwrap();
+        assert_eq!(chappe.url, "https://chappe.example.com");
+        assert_eq!(chappe.token_file, "/etc/lineworker/chappe-token");
+        let shop = file.for_repository("acme/shop_front");
+        assert_eq!(
+            shop.notify,
+            Some(NotifyTo {
+                project: "shop".into(),
+                repo: "Acme/Shop_Front".into()
+            })
+        );
+        assert_eq!(shop.author_wait_secs, 900);
+        // The project is the repository's name in lowercase unless it says otherwise.
+        let deploy = file.for_repository("acme/deploy");
+        assert_eq!(deploy.notify.unwrap().project, "deploy");
+        // A repository the file does not name is told about too.
+        assert_eq!(
+            file.for_repository("acme/web").notify.unwrap().project,
+            "web"
+        );
+        // Without the section the notifier is `none`.
+        let none = File::parse("[[repository]]\nname = \"acme/shop\"\n").unwrap();
+        assert_eq!(none.for_repository("acme/shop").notify, None);
+        assert_eq!(Config::default().notify, None);
+    }
+
+    #[test]
+    fn a_bad_chappe_section_is_an_error() {
+        let section = "[chappe]\nurl = \"https://c.example\"\ntoken_file = \"/t\"\n";
+        // The token is a file, never a value in the configuration.
+        let token = format!("{section}token = \"abc\"\n");
+        assert!(File::parse(&token).unwrap_err().contains("token"));
+        assert!(File::parse("[chappe]\nurl = \"https://c.example\"\n").is_err());
+        let blank = "[chappe]\nurl = \"https://c.example\"\ntoken_file = \" \"\n";
+        assert!(File::parse(blank).unwrap_err().contains("token_file"));
+        let ftp = "[chappe]\nurl = \"ftp://c.example\"\ntoken_file = \"/t\"\n";
+        assert!(File::parse(ftp).unwrap_err().contains("url"));
+        let negative = format!("{section}wait_secs = -5\n");
+        assert!(File::parse(&negative).unwrap_err().contains("wait_secs"));
+        // A project chappe would refuse is said at once.
+        let bad = format!("{section}[[repository]]\nname = \"acme/Shop.Front\"\n");
+        assert!(
+            File::parse(&bad).unwrap_err().contains("chappe_project"),
+            "{bad}"
+        );
+        let bad = format!("{section}[[repository]]\nname = \"a/b\"\nchappe_project = \"B C\"\n");
+        assert!(File::parse(&bad).unwrap_err().contains("chappe_project"));
+        // Without a chappe section a project means nothing and is refused.
+        let lone = "[[repository]]\nname = \"a/b\"\nchappe_project = \"b\"\n";
+        assert!(File::parse(lone).unwrap_err().contains("[chappe]"));
     }
 }

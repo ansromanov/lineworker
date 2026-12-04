@@ -7,17 +7,22 @@
 //! comment starts with a marker (see [`crate::markers`]), so a later run reads back what was
 //! done and writes nothing more for the same head.
 //!
+//! Telling the author's working session goes through a [`Notifier`] (chappe), as a
+//! [`Write::Notice`] followed by the marked record that starts the wait; without a notifier
+//! nothing is told and lineworker acts alone.
+//!
 //! lineworker never merges, approves, resolves a review thread, changes branch protection or
 //! force-pushes; no [`Write`] can express any of that.
 
 use crate::classify::{Class, State, classify};
-use crate::decide::{Action, Config, Decision, HandReason, decide};
+use crate::decide::{Action, Config, Decision, HandReason, NotifyTo, decide};
 use crate::forge::Forge;
 use crate::mainline::assess;
 use crate::markers::marker;
 use crate::model::{CheckState, PullRequest, Time};
+use crate::notify::{Notice, Notifier, Reason, Sent, To};
 use crate::scan;
-use crate::time::human;
+use crate::time::{clock, human};
 
 /// One change lineworker makes on the forge.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +47,11 @@ pub enum Write {
     Comment {
         number: u64,
         body: String,
+    },
+    /// Tell someone through the notifier (not the forge).
+    Notice {
+        number: u64,
+        notice: Notice,
     },
 }
 
@@ -154,25 +164,93 @@ pub fn plan(
         Decision::Act(Action::RepairConflict) => hand(Class::Conflict, Handoff::RepairUnavailable),
         Decision::Act(Action::RepairFailure { class }) => hand(*class, Handoff::RepairUnavailable),
         Decision::HandToOwner { class, why } => hand(*class, Handoff::Decided(*why)),
-        // The notifier is `none` in this version; skipped, waiting and moving pull requests get
-        // nothing.
-        Decision::Act(Action::NotifyAuthor { .. })
-        | Decision::Skip(_)
-        | Decision::Nothing
-        | Decision::Wait { .. } => vec![],
+        Decision::Act(Action::NotifyAuthor { class, then }) => {
+            match (&config.notify, &pr.author_session) {
+                (Some(to), Some(session)) => {
+                    let then = plan(pr, then, can, config, now);
+                    notify_author(pr, *class, session, &then, to, config, now)
+                }
+                // Without a notifier nobody is told.
+                _ => vec![],
+            }
+        }
+        // Skipped, waiting and moving pull requests get nothing.
+        Decision::Skip(_) | Decision::Nothing | Decision::Wait { .. } => vec![],
     }
 }
 
-/// One label and one comment, once per head.
-fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: Time) -> Vec<Write> {
-    // The class the pull request is in, not only the one the action implies.
-    let (class, stuck) = match classify(pr, &config.rules) {
+/// The class the pull request is in (not only the one the action implies), and for how long,
+/// for people: `conflict for 2 h`.
+fn stuck(pr: &PullRequest, class: Class, config: &Config, now: Time) -> (Class, String) {
+    match classify(pr, &config.rules) {
         State::Stuck { class, since } => (
             class,
             format!("{} for {}", scan::class_name(class), human(now - since)),
         ),
         _ => (class, scan::class_name(class).to_string()),
+    }
+}
+
+/// The notice to the author's working session, then the record that starts the wait. `then`
+/// is what lineworker writes itself once the wait is over, to say so.
+fn notify_author(
+    pr: &PullRequest,
+    class: Class,
+    session: &str,
+    then: &[Write],
+    to: &NotifyTo,
+    config: &Config,
+    now: Time,
+) -> Vec<Write> {
+    let (class, stuck) = stuck(pr, class, config, now);
+    let until = clock(now + config.author_wait_secs);
+    let intent = if then.iter().any(|w| matches!(w, Write::Queue { .. })) {
+        "put it into the merge queue".to_string()
+    } else if let Some(Write::Rerun { checks, .. }) =
+        then.iter().find(|w| matches!(w, Write::Rerun { .. }))
+    {
+        let names: Vec<String> = checks.iter().map(|c| c.name.clone()).collect();
+        format!("rerun {} once", quoted(&names))
+    } else if then.iter().any(|w| matches!(w, Write::Label { .. })) {
+        "hand it to a person".to_string()
+    } else {
+        "look at it again".to_string()
     };
+    vec![
+        Write::Notice {
+            number: pr.number,
+            notice: Notice {
+                project: to.project.clone(),
+                to: To::Session(session.to_string()),
+                pull: format!("{}#{}", to.repo, pr.number),
+                head: pr.head.clone(),
+                reason: Reason::of(class),
+                what: format!("pull request #{} {:?}: {stuck}", pr.number, pr.title),
+                why: format!(
+                    "you work on its branch `{}`; lineworker leaves it alone until {until}, then \
+                     it will {intent} unless something changes",
+                    pr.head_branch
+                ),
+                link: (!pr.url.is_empty()).then(|| pr.url.clone()),
+            },
+        },
+        // The record after the notice: chappe takes a notice once per head and reason, so a
+        // record that failed is written on the next run, and a notice that failed leaves no
+        // record that would make lineworker wait for nobody.
+        Write::Comment {
+            number: pr.number,
+            body: format!(
+                "{}\n**lineworker** told the author's working session ({stuck}) and leaves this \
+                 pull request alone until {until}.",
+                marker("notified", &[("head", &pr.head)]),
+            ),
+        },
+    ]
+}
+
+/// One label and one comment, once per head.
+fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: Time) -> Vec<Write> {
+    let (class, stuck) = stuck(pr, class, config, now);
     if handed_in(pr, class) {
         return vec![];
     }
@@ -234,7 +312,7 @@ pub fn after_refusal(
     let class = match refused {
         Write::Queue { .. } => Class::NotQueued,
         Write::Rerun { .. } => Class::Red,
-        Write::Label { .. } | Write::Comment { .. } => return None,
+        Write::Label { .. } | Write::Comment { .. } | Write::Notice { .. } => return None,
     };
     Some(handoff(
         pr,
@@ -262,15 +340,32 @@ fn quoted(names: &[String]) -> String {
 }
 
 /// Performs the writes of one pull request in order and stops at the first that fails: the
-/// write that failed and the error.
+/// write that failed and the error. A notice with nobody to deliver it to stops the writes
+/// after it too (its record must not start a wait for nobody), without failing. On success,
+/// a line about each write performed.
 pub fn execute<'a>(
     writer: &dyn Writer,
+    notifier: Option<&dyn Notifier>,
     repo: &str,
     writes: &'a [Write],
-) -> Result<(), (&'a Write, String)> {
-    writes
-        .iter()
-        .try_for_each(|w| writer.write(repo, w).map_err(|e| (w, e)))
+) -> Result<Vec<String>, (&'a Write, String)> {
+    let mut done = Vec::new();
+    for w in writes {
+        let Write::Notice { notice, .. } = w else {
+            writer.write(repo, w).map_err(|e| (w, e))?;
+            done.push(describe(w));
+            continue;
+        };
+        let sent = notifier
+            .ok_or_else(|| "no notifier is configured".to_string())
+            .and_then(|n| n.notice(notice))
+            .map_err(|e| (w, e))?;
+        done.push(format!("{} ({})", describe(w), sent.describe()));
+        if sent == Sent::Nobody {
+            break;
+        }
+    }
+    Ok(done)
 }
 
 /// A line about a write, for the report.
@@ -290,6 +385,10 @@ pub fn describe(write: &Write) -> String {
             "comment {:?}",
             body.lines().nth(1).unwrap_or_default().trim()
         ),
+        Write::Notice { notice, .. } => match &notice.to {
+            To::Session(handle) => format!("tell its author's session {handle}"),
+            To::Branch(branch) => format!("tell whoever works on {branch} (or the owner)"),
+        },
     }
 }
 
@@ -302,10 +401,13 @@ pub struct Outcome {
     pub failures: usize,
 }
 
-/// Reads `repo`, decides and plans; with `apply`, performs the plan through `writer`.
+/// Reads `repo`, decides and plans; with `apply`, performs the plan through `writer` and
+/// `notifier`. Before acting on a pull request it asks the notifier (a read, also in a dry run)
+/// whether a session works on its head branch.
 pub fn run(
     forge: &dyn Forge,
     writer: &dyn Writer,
+    notifier: Option<&dyn Notifier>,
     apply: bool,
     repo: &str,
     now: Time,
@@ -321,7 +423,35 @@ pub fn run(
     let mut failures = 0;
     let mut lines = String::new();
     for pr in &snapshot.pulls {
-        let writes = plan(pr, &decide(pr, &main, now, config), can, config, now);
+        let mut decision = decide(pr, &main, now, config);
+        let mut told = None;
+        if let (Some(n), Some(to)) = (notifier, &config.notify)
+            && matches!(decision, Decision::Act(_) | Decision::HandToOwner { .. })
+            // A fork's branch name says nothing about who works on it here.
+            && !pr.from_fork(&snapshot.repo)
+        {
+            match n.working_session(&to.project, &pr.head_branch) {
+                Ok(None) => {}
+                Ok(session) => {
+                    let pr = told.insert(PullRequest {
+                        author_session: session,
+                        ..pr.clone()
+                    });
+                    decision = decide(pr, &main, now, config);
+                }
+                Err(e) => {
+                    // Never act on a branch somebody may be working on.
+                    failures += 1;
+                    lines.push_str(&format!(
+                        "#{}: left alone: who works on its branch is not known ({e})\n",
+                        pr.number
+                    ));
+                    continue;
+                }
+            }
+        }
+        let pr = told.as_ref().unwrap_or(pr);
+        let writes = plan(pr, &decision, can, config, now);
         if writes.is_empty() {
             continue;
         }
@@ -329,16 +459,16 @@ pub fn run(
         let line = if !apply {
             format!("would {}", what(&writes))
         } else {
-            match execute(writer, &snapshot.repo, &writes) {
-                Ok(()) => format!("did {}", what(&writes)),
+            match execute(writer, notifier, &snapshot.repo, &writes) {
+                Ok(done) => format!("did {}", done.join("; ")),
                 Err((refused, e)) => {
                     failures += 1;
                     let mut line = format!("tried to {} and failed: {e}", what(&writes));
                     if let Some(fallback) = after_refusal(pr, refused, &e, config, now)
                         && !fallback.is_empty()
                     {
-                        match execute(writer, &snapshot.repo, &fallback) {
-                            Ok(()) => line.push_str(&format!("; then did {}", what(&fallback))),
+                        match execute(writer, notifier, &snapshot.repo, &fallback) {
+                            Ok(done) => line.push_str(&format!("; then did {}", done.join("; "))),
                             Err((_, e2)) => {
                                 failures += 1;
                                 line.push_str(&format!("; then failed to hand it over: {e2}"));

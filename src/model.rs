@@ -122,6 +122,8 @@ pub struct Handed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequest {
     pub number: u64,
+    /// Its web page; empty when unknown.
+    pub url: String,
     pub title: String,
     pub draft: bool,
     pub author: String,
@@ -148,8 +150,9 @@ pub struct PullRequest {
     pub author_comments: Vec<(Time, String)>,
     /// Its review threads (GitHub; none on Gitea).
     pub review_threads: Vec<ReviewThread>,
-    /// The notifier knows a working session of the author (for example through chappe).
-    pub author_session_active: bool,
+    /// The handle of the author's working session on the head branch, when the notifier
+    /// knows one (for example through chappe).
+    pub author_session: Option<String>,
     pub history: History,
 }
 
@@ -172,6 +175,7 @@ pub(crate) mod tests {
     pub(crate) fn pull(at: Time) -> PullRequest {
         PullRequest {
             number: 7,
+            url: String::new(),
             title: "fix: something".into(),
             draft: false,
             author: "agent".into(),
@@ -189,7 +193,7 @@ pub(crate) mod tests {
             last_author_comment_at: None,
             author_comments: vec![],
             review_threads: vec![],
-            author_session_active: false,
+            author_session: None,
             history: History::default(),
         }
     }

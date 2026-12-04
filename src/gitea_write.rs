@@ -45,6 +45,7 @@ pub fn requests(
             json!({"Do": method, "merge_when_checks_succeed": true, "head_commit_id": head}),
         )],
         Write::Rerun { .. } => return Err("Gitea cannot rerun a job through its API".into()),
+        Write::Notice { .. } => return Err(crate::github_write::NOT_A_FORGE_WRITE.into()),
         Write::Label {
             number,
             label: name,
@@ -94,6 +95,26 @@ impl Writer for Gitea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_is_no_write_of_the_forge() {
+        let notice = Write::Notice {
+            number: 1,
+            notice: crate::notify::Notice {
+                project: "shop".into(),
+                to: crate::notify::To::Branch("x".into()),
+                pull: "acme/shop#1".into(),
+                head: "abc".into(),
+                reason: crate::notify::Reason::NotMerging,
+                what: "w".into(),
+                why: "y".into(),
+                link: None,
+            },
+        };
+        let error = requests("acme/shop", &notice, None).unwrap_err();
+        assert!(error.contains("notifier"), "{error}");
+        assert!(crate::github_write::rest_requests("acme/shop", &notice).is_empty());
+    }
 
     #[test]
     fn queueing_schedules_a_merge_at_the_decided_head() {

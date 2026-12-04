@@ -93,8 +93,8 @@ scheduled run says nothing about the default branch.
 ### Order of action
 
 1. **Tell the author**, if its session is known to be active (through
-   [chappe](https://github.com/ansromanov/chappe) or another notifier), and wait a short time.
-   With no active session, act at once.
+   [chappe](https://github.com/ansromanov/chappe), see [Telling the author](#telling-the-author-chappe)),
+   and wait a short time. With no active session, act at once.
 2. **Without a model**: queue a green pull request that is not queued; rerun a job once if it
    failed before the repository's own commands ran (cache, runner); resolve conflicts that are
    only in files the repository can regenerate (lock files, generated indexes) by taking the
@@ -129,8 +129,38 @@ requests (titles `chore(release)…`, `chore: release`, `chore(main): release`, 
 `autorelease: pending`) are never touched: publishing is the owner's decision. Gitea has no
 API to rerun a job: there a rerun goes to a person.
 
-The writes of one pull request stop at the first that fails. Telling the author's session is
-the notifier's job, `none` in this version.
+The writes of one pull request stop at the first that fails.
+
+### Telling the author (chappe)
+
+Telling the author's session is the notifier's job: [chappe](https://github.com/ansromanov/chappe),
+or `none`. Without a `[chappe]` section in the configuration the notifier is `none` and
+lineworker works alone, writing only to the forge.
+
+With one, lineworker is a chappe *steward* (a token of the tool `lineworker`, for example
+`<machine>.lineworker`, that chappe lists in `CHAPPE_STEWARD_TOOLS`; the token is read from
+`token_file`, never from an argument). Before it writes anything about a pull request whose head
+branch lives in the repository, it asks chappe who is registered on that branch
+(`GET /v1/sessions?project=&branch=`, also in a dry run, since it is a read):
+
+- **a working session** (active, not a bot): lineworker registers its steward session (once
+  per project and run, only with `--apply`), sends that session one notice (`POST /v1/messages`,
+  `kind: notice`, with the pull request, its full head commit and a reason: `checks-red`,
+  `review-threads` or `not-merging`) saying what is wrong, what lineworker will do itself and
+  when, and then writes the marked comment `notified head=SHA`. From that comment it leaves the
+  pull request alone for `wait_secs` (10 minutes by default); after that it acts as if nobody
+  were there. The comment comes after the notice: chappe takes one notice per pull request,
+  head and reason (a repeat is `429`, read as "told before"), so a comment that failed is
+  written on the next run, and a notice that failed leaves no comment that would make
+  lineworker wait for nobody. A notice nobody could take (`409`: the session ended) writes
+  nothing more; the next run finds no working session and acts;
+- **an idle session or none**: lineworker acts itself at once. An idle author is not woken
+  (a wake costs about as much as a repair);
+- **chappe cannot be read**: the pull request is left alone this run and the run fails, since
+  lineworker must not act on a branch somebody may be working on.
+
+The chappe project of a repository is its name in lowercase unless `chappe_project` says
+otherwise. A fork's branch is not asked about: its name says nothing about who works on it.
 
 ### Repair
 
@@ -207,6 +237,12 @@ direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is
 infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 is off
 infrastructure_jobs = ["*setup*"]                     # check names that only prepare a runner
 infrastructure_log_patterns = ["registry unavailable"] # added to the built-in texts
+chappe_project = "deploy"              # with [chappe]; default the repository's name in lowercase
+
+[chappe]                               # optional; without it the notifier is `none`
+url = "https://chappe.example.com"
+token_file = "/etc/lineworker/chappe-token" # the steward's token, never an argument
+wait_secs = 600                        # how long a told working session gets (default 600)
 ```
 
 ## Budget and limits

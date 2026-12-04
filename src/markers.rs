@@ -1,7 +1,7 @@
 //! lineworker keeps no database. What it did is written as one hidden line at the start of
 //! its comments on a pull request and read back from there:
 //!
-//! - `<!-- lineworker: notified -->`: the author's session was told;
+//! - `<!-- lineworker: notified head=SHA -->`: the author's working session was told about SHA;
 //! - `<!-- lineworker: rerun head=SHA -->`: an infrastructure failure of SHA was rerun;
 //! - `<!-- lineworker: repair from=SHA pushed=SHA -->` (`pushed=none` when nothing was
 //!   pushed): a repair ran;

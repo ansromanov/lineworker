@@ -8,6 +8,7 @@
 //! the model, and [`scan`] reports the decisions without acting. See `docs/design.md`.
 
 pub mod act;
+pub mod chappe;
 pub mod classify;
 pub mod config;
 pub mod decide;
@@ -20,6 +21,7 @@ pub mod infra;
 pub mod mainline;
 pub mod markers;
 pub mod model;
+pub mod notify;
 pub mod scan;
 pub mod time;
 

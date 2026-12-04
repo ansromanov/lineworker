@@ -190,7 +190,7 @@ pub fn describe(decision: &Decision, since: Option<Time>, now: Time) -> String {
         }
         Decision::Act(action) => {
             let (class, what) = match action {
-                Action::NotifyAuthor { class } => {
+                Action::NotifyAuthor { class, .. } => {
                     (Some(*class), "tell its author's session".to_string())
                 }
                 Action::Queue => (None, "put it into the merge queue".to_string()),

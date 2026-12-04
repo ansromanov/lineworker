@@ -24,6 +24,8 @@ pub struct Config {
     pub act_after_secs: Time,
     /// How long to wait for an author's working session after telling it.
     pub author_wait_secs: Time,
+    /// Where notices about this repository go; `None` without a notifier.
+    pub notify: Option<NotifyTo>,
     /// Repairs of one pull request within a day.
     pub max_repairs_per_day: usize,
     /// The label of a pull request handed to a person.
@@ -41,6 +43,7 @@ impl Default for Config {
             infrastructure: InfraRules::default(),
             act_after_secs: 10 * 60,
             author_wait_secs: 10 * 60,
+            notify: None,
             max_repairs_per_day: 3,
             label: "lineworker: needs a person".into(),
             merge_method: "squash".into(),
@@ -48,10 +51,20 @@ impl Default for Config {
     }
 }
 
+/// The notifier's view of a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotifyTo {
+    /// The notifier's project (chappe's).
+    pub project: String,
+    /// `owner/name` of the repository, as the configuration names it.
+    pub repo: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Tell the author's working session what is wrong.
-    NotifyAuthor { class: Class },
+    /// Tell the author's working session what is wrong and what lineworker will do itself
+    /// (`then`) once the wait for the author is over.
+    NotifyAuthor { class: Class, then: Box<Decision> },
     /// Put a green pull request into the merge queue.
     Queue,
     /// Rerun the checks that failed before the repository's own commands ran (every failed
@@ -143,7 +156,15 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
         };
     }
 
-    if pr.author_session_active {
+    let alone = act_alone(
+        pr,
+        class,
+        removed_failure.map(|(at, _)| at),
+        main,
+        now,
+        config,
+    );
+    if pr.author_session.is_some() {
         match pr.history.notified_author_at {
             Some(at) if at >= quiet_since => {
                 if now - at < config.author_wait_secs {
@@ -154,14 +175,30 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
                     };
                 }
             }
-            _ => return Decision::Act(Action::NotifyAuthor { class }),
+            _ => {
+                return Decision::Act(Action::NotifyAuthor {
+                    class,
+                    then: Box::new(alone),
+                });
+            }
         }
     }
+    alone
+}
 
+/// What lineworker does about a stuck pull request itself, with no author to wait for.
+fn act_alone(
+    pr: &PullRequest,
+    class: Class,
+    removed_at: Option<Time>,
+    main: &MainState,
+    now: Time,
+    config: &Config,
+) -> Decision {
     match class {
         Class::NotQueued => Decision::Act(Action::Queue),
         Class::RemovedFromQueue => {
-            if let (Some((removed_at, _)), Some(cleared)) = (removed_failure, main.red_cleared_at)
+            if let (Some(removed_at), Some(cleared)) = (removed_at, main.red_cleared_at)
                 && cleared > removed_at
             {
                 return Decision::Act(Action::Queue);
@@ -318,11 +355,13 @@ mod tests {
     #[test]
     fn a_working_author_is_told_first_and_given_time() {
         let mut pr = conflicting();
-        pr.author_session_active = true;
+        pr.author_session = Some("dev-2".into());
+        // The notice says what lineworker will do itself once the wait is over.
         assert_eq!(
             decide_now(&pr, &MainState::default(), LATER),
             Decision::Act(Action::NotifyAuthor {
-                class: Class::Conflict
+                class: Class::Conflict,
+                then: Box::new(Decision::Act(Action::RepairConflict)),
             })
         );
         pr.history.notified_author_at = Some(LATER);
@@ -341,11 +380,24 @@ mod tests {
         );
         // An idle author is not waited for.
         let mut pr = conflicting();
-        pr.author_session_active = false;
+        pr.author_session = None;
         assert_eq!(
             decide_now(&pr, &MainState::default(), LATER),
             Decision::Act(Action::RepairConflict)
         );
+        // A hand-over is announced as one too.
+        let mut pr = pull(T);
+        pr.author_session = Some("dev-2".into());
+        pr.review_threads = vec![crate::model::ReviewThread {
+            author: "kilo-code-bot".into(),
+            resolved: false,
+            created_at: None,
+        }];
+        assert!(matches!(
+            decide_now(&pr, &MainState::default(), LATER),
+            Decision::Act(Action::NotifyAuthor { then, .. })
+                if matches!(*then, Decision::HandToOwner { .. })
+        ));
     }
 
     #[test]

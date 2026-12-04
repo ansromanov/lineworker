@@ -431,6 +431,7 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
         .collect();
     PullRequest {
         number: pr["number"].as_u64().unwrap_or_default(),
+        url: pr["html_url"].as_str().unwrap_or_default().to_string(),
         title: pr["title"].as_str().unwrap_or_default().to_string(),
         draft: pr["draft"].as_bool().unwrap_or(false),
         labels: pr["labels"]
@@ -465,7 +466,7 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
             .max(),
         author_comments: crate::github::author_comments(&comments, &author),
         review_threads: vec![],
-        author_session_active: false,
+        author_session: None,
         history: markers::history(markers::trusted(&comments, d.me)),
         author,
     }

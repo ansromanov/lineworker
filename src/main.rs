@@ -2,6 +2,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lineworker::act::Writer;
+use lineworker::chappe::{Chappe, Ureq, read_token};
 use lineworker::config::{File, ForgeKind};
 use lineworker::decide::Config;
 use lineworker::forge::Forge;
@@ -23,7 +24,11 @@ scan    What lineworker would do about each open pull request of a repository: w
 run     For every repository of the configuration: the report of scan, then what lineworker
         would write (queue a green pull request, rerun an infrastructure failure once, hand
         the rest to a person with one label and one comment). With --apply it writes it.
-        It never merges, approves, resolves a review thread or force-pushes.";
+        It never merges, approves, resolves a review thread or force-pushes.
+        With a [chappe] section in the configuration it first asks chappe who works on
+        the pull request's branch, tells a working session and waits (see docs/design.md);
+        the token is read from the section's token_file. Without --apply nothing is
+        written, to the forge or to chappe.";
 
 /// A forge lineworker reads from and writes to.
 trait Adapter: Forge + Writer {}
@@ -122,6 +127,20 @@ fn run(path: &str, apply: bool) -> ExitCode {
         eprintln!("lineworker: {path} names no repository");
         return ExitCode::from(2);
     }
+    // The notifier is `none` without a [chappe] section.
+    let chappe = match &file.chappe {
+        None => None,
+        Some(c) => match read_token(&c.token_file) {
+            Ok(token) => Some(Chappe::new(Ureq::new(&c.url, token))),
+            Err(e) => {
+                eprintln!("lineworker: chappe: {e}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let notifier = chappe
+        .as_ref()
+        .map(|c| c as &dyn lineworker::notify::Notifier);
     let mut code = ExitCode::SUCCESS;
     for repo in &file.repositories {
         let config = file.for_repository(&repo.name);
@@ -129,6 +148,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
             lineworker::act::run(
                 a.as_ref(),
                 a.as_ref(),
+                notifier,
                 apply,
                 repo.name.trim(),
                 now(),

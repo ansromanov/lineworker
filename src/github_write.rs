@@ -17,7 +17,7 @@ pub type Request = (&'static str, String, Value);
 pub fn rest_requests(repo: &str, write: &Write) -> Vec<Request> {
     let r = format!("/repos/{repo}");
     match write {
-        Write::Queue { .. } | Write::Rerun { .. } => vec![],
+        Write::Queue { .. } | Write::Rerun { .. } | Write::Notice { .. } => vec![],
         Write::Label { number, label } => vec![(
             "POST",
             format!("{r}/issues/{number}/labels"),
@@ -30,6 +30,9 @@ pub fn rest_requests(repo: &str, write: &Write) -> Vec<Request> {
         )],
     }
 }
+
+/// The answer of a forge writer asked to send a notice, which is the notifier's job.
+pub const NOT_A_FORGE_WRITE: &str = "a notice goes through the notifier, not the forge";
 
 /// The workflow runs of jobs (`GET /actions/jobs/{id}` answers), each once, in order.
 pub fn run_ids(jobs: &[Value]) -> Vec<u64> {
@@ -120,6 +123,7 @@ impl Writer for GitHub {
                 }
                 rerun_requests(repo, &runs)
             }
+            Write::Notice { .. } => return Err(NOT_A_FORGE_WRITE.into()),
             _ => rest_requests(repo, write),
         };
         for (method, path, body) in requests {
