@@ -51,7 +51,8 @@ fn a_green_pull_request_that_nobody_queued_is_queued_at_its_head() {
         plan_now(&not_queued(), ALL),
         vec![Write::Queue {
             number: 7,
-            head: "h1".into()
+            head: "h1".into(),
+            method: "squash".into()
         }]
     );
 }
@@ -77,6 +78,26 @@ fn where_queueing_is_not_safe_or_not_needed_a_person_is_told_instead() {
     let writes = plan_now(&ready, ALL);
     assert!(!writes.iter().any(|w| matches!(w, Write::Queue { .. })));
     assert!(comment_of(&writes).contains("lineworker does not merge"));
+    // The comment names the class the pull request is in.
+    let mut removed = not_queued();
+    removed.queue = Queue::Removed {
+        at: T + 100,
+        head: "h1".into(),
+        reason: crate::model::RemovalReason::FailedCheck,
+        failure: None,
+    };
+    let main = crate::mainline::MainState {
+        red_cleared_at: Some(T + 200),
+        ..Default::default()
+    };
+    let config = Config::default();
+    let decision = decide(&removed, &main, LATER, &config);
+    assert_eq!(decision, Decision::Act(Action::Queue));
+    let writes = plan(&removed, &decision, cannot, &config, LATER);
+    assert!(
+        comment_of(&writes).contains("removed from the queue for"),
+        "{writes:?}"
+    );
 }
 
 #[test]

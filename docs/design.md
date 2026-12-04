@@ -96,6 +96,26 @@ scheduled run says nothing about the default branch.
 4. **Hand to a person** if the repair fails or the budget is spent: one label, one comment with
    the diagnosis, one message. This is the only thing that reaches the owner.
 
+### Act mode (no model)
+
+What lineworker writes is planned from the decision without the network and performed through
+one writer interface; by default it is only printed. The writes are:
+
+- **Queue** a green pull request that nobody queued: GitHub auto-merge (only where the
+  repository allows it; a pull request GitHub would merge as it is, without a merge queue, is
+  handed to a person instead, since lineworker does not merge), or a scheduled merge that
+  `gitea-mq` picks up (only where `gitea-mq` is a required check, so Gitea cannot merge at once,
+  and not for a head the queue already passed). The queue write carries the head it was decided
+  for.
+- **Rerun** the infrastructure failures of a head, once: a marked comment `rerun head=SHA` first
+  (the record), then the rerun. If the rerun fails it is not tried again.
+- **Hand to a person** what it cannot do (a repair, while no model runs; a failed repair; a
+  spent budget; a queue or rerun the forge does not allow): one label, then one comment marked
+  `handed head=SHA`. Nothing more is written about that head; a new push starts over.
+
+The writes of one pull request stop at the first that fails. Telling the author's session is
+the notifier's job, `none` in this version.
+
 ### Repair
 
 Input: repository, pull request, head commit, class, a link to the failing log.

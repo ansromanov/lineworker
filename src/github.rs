@@ -92,10 +92,11 @@ impl Forge for GitHub {
             .ok_or("the repository has no default branch")?
             .to_string();
         // Rules may not be readable (or not exist): then every check counts as required.
-        let required = self
+        let rules = self
             .get(&format!("{r}/rules/branches/{default_branch}"))
-            .map(|v| required_checks(&v))
             .unwrap_or_default();
+        let required = required_checks(&rules);
+        let merge_queue = has_merge_queue(&rules);
         let commits = self.get(&format!("{r}/commits?sha={default_branch}&per_page=30"))?;
         let base_moved_at = commits[0]["commit"]["committer"]["date"]
             .as_str()
@@ -126,6 +127,7 @@ impl Forge for GitHub {
             let reviews = self.get(&format!("{r}/pulls/{number}/reviews?per_page=100"))?;
             let comments = self.get(&format!("{r}/issues/{number}/comments?per_page=100"))?;
             pulls.push(pull_request(PullData {
+                merge_queue,
                 detail: &detail,
                 head_commit: &head_commit,
                 checks: checks(&runs, &statuses, &required),
@@ -138,9 +140,9 @@ impl Forge for GitHub {
         Ok(Snapshot {
             repo: repo.to_string(),
             default_branch,
-            // GitHub refuses auto-merge on a pull request that is ready to merge, so enabling it
-            // never merges at once.
-            can_queue: true,
+            // GitHub refuses auto-merge on a pull request that is ready to merge (unless a merge
+            // queue takes it), so enabling it never merges at once; it needs auto-merge allowed.
+            can_queue: info["allow_auto_merge"] == true,
             pulls,
             main: MainInput {
                 runs: vec![],
@@ -182,6 +184,15 @@ pub fn required_checks(rules: &Value) -> Vec<String> {
         })
         .filter_map(|c| c["context"].as_str().map(str::to_string))
         .collect()
+}
+
+/// Whether the rules of a branch put pull requests through GitHub's merge queue.
+pub fn has_merge_queue(rules: &Value) -> bool {
+    rules
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| r["type"] == "merge_queue")
 }
 
 /// The checks of a head: its check runs and its commit statuses, and a pending check for every
@@ -406,6 +417,8 @@ pub(crate) fn ends_with_pr_number(subject: &str) -> bool {
 
 /// What one pull request is made of.
 pub struct PullData<'a> {
+    /// The default branch has a merge queue.
+    pub merge_queue: bool,
     pub detail: &'a Value,
     pub head_commit: &'a Value,
     pub checks: Vec<Check>,
@@ -468,10 +481,13 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
         head_pushed_at,
         base_moved_at: d.base_moved_at,
         mergeable,
-        merge_ready: matches!(
-            pr["mergeable_state"].as_str(),
-            Some("clean" | "unstable" | "has_hooks")
-        ),
+        // Without a merge queue GitHub would merge a clean pull request at once, and refuses
+        // auto-merge for it.
+        merge_ready: !d.merge_queue
+            && matches!(
+                pr["mergeable_state"].as_str(),
+                Some("clean" | "unstable" | "has_hooks")
+            ),
         checks: d.checks,
         queue,
         last_author_comment_at,

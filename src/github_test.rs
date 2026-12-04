@@ -89,6 +89,7 @@ fn a_pull_request_is_read_with_its_history() {
         {"user": {"login": "other"}, "body": "<!-- lineworker: repair from=abc pushed=none -->", "created_at": "2026-11-19T05:30:00Z"}
     ]);
     let pr = pull_request(PullData {
+        merge_queue: false,
         detail: &detail,
         head_commit: &head_commit,
         checks: vec![],
@@ -126,6 +127,7 @@ fn a_pull_request_is_read_with_its_history() {
     // A fork that was deleted has no head repository: it counts as a fork.
     queued["head"]["repo"] = Value::Null;
     let pr = pull_request(PullData {
+        merge_queue: false,
         detail: &queued,
         head_commit: &head_commit,
         checks: vec![],
@@ -140,6 +142,7 @@ fn a_pull_request_is_read_with_its_history() {
     for (state, ready) in [("clean", true), ("unstable", true), ("blocked", false)] {
         queued["mergeable_state"] = json!(state);
         let pr = pull_request(PullData {
+            merge_queue: false,
             detail: &queued,
             head_commit: &head_commit,
             checks: vec![],
@@ -149,6 +152,23 @@ fn a_pull_request_is_read_with_its_history() {
         });
         assert_eq!(pr.merge_ready, ready, "{state}");
     }
+    // With a merge queue, auto-merge puts even a clean pull request into it.
+    queued["mergeable_state"] = json!("clean");
+    let pr = pull_request(PullData {
+        merge_queue: true,
+        detail: &queued,
+        head_commit: &head_commit,
+        checks: vec![],
+        reviews: &json!([]),
+        comments: &json!([]),
+        base_moved_at: 1,
+    });
+    assert!(!pr.merge_ready);
+    assert!(has_merge_queue(
+        &json!([{"type": "merge_queue", "parameters": {}}])
+    ));
+    assert!(!has_merge_queue(&json!([{"type": "deletion"}])));
+    assert!(!has_merge_queue(&json!({"message": "Not Found"})));
     assert_eq!(pr.head_repo, None);
     assert!(pr.from_fork("acme/shop"));
 }

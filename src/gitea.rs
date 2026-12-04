@@ -219,7 +219,7 @@ fn is_queue_status(name: &str) -> bool {
 /// Whether scheduling a merge waits for `gitea-mq`: its check is required by the protection of
 /// the default branch. Otherwise Gitea would merge a green pull request at once.
 pub fn queue_guarded(required: &[String]) -> bool {
-    required.iter().any(|r| r == "gitea-mq")
+    required.iter().any(|r| is_queue_status(r))
 }
 
 /// A duration as Gitea writes it (`1h2m3s`, `1.5s`), in whole seconds.
@@ -407,8 +407,12 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
             Some(false) => Mergeable::Conflict,
             None => Mergeable::Unknown,
         },
-        // A scheduled merge waits for `gitea-mq` (see `queue_guarded`).
-        merge_ready: false,
+        // A scheduled merge waits for `gitea-mq` (see `queue_guarded`), unless the queue
+        // already passed this head: then Gitea would merge at once.
+        merge_ready: d
+            .checks
+            .iter()
+            .any(|c| is_queue_status(&c.name) && c.state == CheckState::Success),
         checks: d.checks,
         queue: d.queue,
         last_author_comment_at: comments

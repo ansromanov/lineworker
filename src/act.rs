@@ -23,10 +23,11 @@ use crate::time::human;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Write {
     /// Put the pull request into the merge queue (GitHub auto-merge, a scheduled merge that
-    /// `gitea-mq` picks up), only while its head is still `head`.
+    /// `gitea-mq` picks up) with merge method `method`, only while its head is still `head`.
     Queue {
         number: u64,
         head: String,
+        method: String,
     },
     /// Rerun the checks of `head` that failed because of the infrastructure.
     Rerun {
@@ -97,6 +98,7 @@ pub fn plan(
         Decision::Act(Action::Queue) if can.queue => vec![Write::Queue {
             number,
             head: pr.head.clone(),
+            method: config.merge_method.clone(),
         }],
         Decision::Act(Action::Queue) => hand(Class::NotQueued, Handoff::CannotQueue),
         Decision::Act(Action::RerunInfrastructure { checks }) => {
@@ -119,8 +121,9 @@ pub fn plan(
                     Write::Comment {
                         number,
                         body: format!(
-                            "{}\n**lineworker** reran {} once: {} before the repository's own \
-                             commands ran. If this head fails again, that is the change's failure.",
+                            "{}\n**lineworker** asks the forge to rerun {} once: {} before the \
+                             repository's own commands ran. If this head fails again, that is the \
+                             change's failure (or the rerun could not start: see the checks).",
                             marker("rerun", &[("head", &pr.head)]),
                             quoted(checks),
                             if checks.len() == 1 {
@@ -156,8 +159,9 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
     if pr.history.handed.contains(&pr.head) {
         return vec![];
     }
+    // The class the pull request is in, not only the one the action implies.
     let stuck = match classify(pr, &config.rules) {
-        State::Stuck { since, .. } => {
+        State::Stuck { class, since } => {
             format!("{} for {}", scan::class_name(class), human(now - since))
         }
         _ => scan::class_name(class).to_string(),
