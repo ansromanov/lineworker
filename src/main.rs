@@ -160,7 +160,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
                 print!("{}", outcome.report);
                 if outcome.failures > 0 {
                     eprintln!(
-                        "lineworker: {}: the forge refused {} write(s)",
+                        "lineworker: {}: {} write(s) or notice(s) failed",
                         repo.name, outcome.failures
                     );
                     code = ExitCode::FAILURE;

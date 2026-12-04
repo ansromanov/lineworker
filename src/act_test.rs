@@ -640,8 +640,17 @@ fn commit(sha: &str, at: Time, subject: &str) -> crate::mainline::MainCommit {
 }
 
 fn red_main() -> MainInput {
+    let run = |pulls: &[u64], at: Time, failed: bool| crate::mainline::QueueRun {
+        pulls: pulls.iter().copied().collect(),
+        finished_at: at,
+        failure: failed.then(|| crate::model::tests::failure("build", "boom")),
+    };
     MainInput {
-        scheduled: Some((T, Some(crate::model::tests::failure("build", "boom")))),
+        runs: vec![
+            run(&[1], T - 300, false),
+            run(&[2], T, true),
+            run(&[3], T + 100, true),
+        ],
         commits: vec![
             commit(&"1".repeat(40), T - 200, "feat: a (#40)"),
             commit(C2, T - 100, "fix: b (#41)"),
@@ -755,4 +764,27 @@ fn a_red_default_branch_is_told_through_chappe_about_the_merge_it_followed() {
     // Without a notifier, the report alone says it.
     let out = run_red(None, true);
     assert!(!out.report.contains("would tell") && !out.report.contains("main: did"));
+}
+
+#[test]
+fn a_hand_over_message_nobody_takes_does_not_keep_the_label_off() {
+    let bus = Bus::with(Ok(None), Sent::Nobody);
+    let writer = Fake::default();
+    let out = run_told(&writer, &bus, true, vec![conflict()]);
+    assert_eq!(writer.done.borrow().len(), 2, "{}", out.report);
+    assert!(matches!(writer.done.borrow()[1], Write::Label { .. }));
+}
+
+#[test]
+fn a_failed_hand_over_message_says_whom_it_was_for() {
+    let mut bus = Bus::with(Ok(None), Sent::Owner);
+    bus.refuse = Some("chappe: HTTP 503".into());
+    let out = run_told(&Fake::default(), &bus, true, vec![conflict()]);
+    assert!(
+        out.report.contains(
+            "failed to tell whoever works on fix/something (or the owner): chappe: HTTP 503"
+        ),
+        "{}",
+        out.report
+    );
 }

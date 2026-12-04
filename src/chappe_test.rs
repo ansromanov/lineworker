@@ -327,4 +327,20 @@ fn a_hold_or_a_leave_chappe_refuses_is_an_error() {
     );
     let error = chappe.leave("steward-9").unwrap_err();
     assert!(error.contains("404"), "{error}");
+
+    // A leave that failed still forgets the holding session: the next notice registers again.
+    let fake = Fake::answering(&[
+        (201, session("steward-9", &["steward"], "active")),
+        (500, json!({"error": "boom"})),
+        registered("steward-10"),
+        (201, json!({"receivers": []})),
+    ]);
+    let chappe = Chappe::new(&fake);
+    let handle = chappe.hold("shop", "x", "#7", "n").unwrap();
+    assert!(chappe.leave(&handle).is_err());
+    chappe.notice(&notice(To::Session("dev-2".into()))).unwrap();
+    assert_eq!(
+        fake.requests.borrow()[3].2.as_ref().unwrap()["handle"],
+        json!("steward-10")
+    );
 }

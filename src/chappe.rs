@@ -229,13 +229,17 @@ impl<H: Http> Notifier for Chappe<H> {
 
     fn leave(&self, handle: &str) -> Result<(), String> {
         let path = format!("/v1/sessions/{}", encode(handle));
+        // Forgotten whatever chappe answers, so that later notices come from a plain steward
+        // session and not from one that holds a branch.
+        {
+            let mut steward = self.steward.borrow_mut();
+            if steward.as_ref().is_some_and(|s| s.handle == handle) {
+                *steward = None;
+            }
+        }
         let (status, answer) = self.call("DELETE", &path, None)?;
         if !(200..300).contains(&status) {
             return Err(refused(&format!("DELETE {path}"), status, &answer));
-        }
-        let mut steward = self.steward.borrow_mut();
-        if steward.as_ref().is_some_and(|s| s.handle == handle) {
-            *steward = None;
         }
         Ok(())
     }

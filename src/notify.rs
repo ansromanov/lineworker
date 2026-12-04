@@ -137,6 +137,15 @@ pub fn main_red(
     to: &NotifyTo,
 ) -> Result<Notice, String> {
     let red = main.red.as_ref().ok_or("the default branch is not red")?;
+    // Only the latest scheduled run is known, not the first that failed: the commit before it
+    // may have come while the branch was already red, and blaming it would also say it again
+    // after every red night.
+    if red.reason == RedReason::ScheduledRunFailed {
+        return Err(
+            "a failed scheduled run does not say after which merge the default branch turned red"
+                .into(),
+        );
+    }
     let commit = input
         .commits
         .iter()
@@ -222,8 +231,18 @@ mod tests {
     }
 
     fn notice_for(commits: Vec<MainCommit>) -> Result<Notice, String> {
+        let run = |pulls: &[u64], at: i64, failed: bool| crate::mainline::QueueRun {
+            pulls: pulls.iter().copied().collect(),
+            finished_at: at,
+            failure: failed.then(|| failure("build", "boom")),
+        };
+        // Two batches failing the same way: red since the first of them, at T.
         let input = MainInput {
-            scheduled: Some((T, Some(failure("build", "boom")))),
+            runs: vec![
+                run(&[1], T - 300, false),
+                run(&[2], T, true),
+                run(&[3], T + 100, true),
+            ],
             commits,
             ..MainInput::default()
         };
@@ -262,6 +281,24 @@ mod tests {
             notice.why
         );
         assert_eq!(notice.link, None);
+    }
+
+    #[test]
+    fn a_failed_scheduled_run_does_not_say_which_merge_turned_it_red() {
+        // Only the latest scheduled run is known: the commit before it may have landed while
+        // the branch was already red, so no merge is blamed.
+        let input = MainInput {
+            scheduled: Some((T, Some(failure("build", "boom")))),
+            commits: vec![commit(SHA, T - 100, "fix: b (#41)")],
+            ..MainInput::default()
+        };
+        let main = assess(&input, &DirectPushRules::default());
+        let to = crate::decide::NotifyTo {
+            project: "shop".into(),
+            repo: "acme/shop".into(),
+        };
+        let error = main_red(&input, &main, "main", &to).unwrap_err();
+        assert!(error.contains("scheduled run"), "{error}");
     }
 
     #[test]

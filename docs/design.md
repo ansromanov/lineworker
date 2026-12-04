@@ -172,7 +172,8 @@ message**: after the marked comment (the record) and before the label, lineworke
 notice to `branch:<project>/<branch>` with the reason `not-merging`: what is wrong, what it
 tried and the link. chappe gives it to the session on the branch if one works there now, or
 else to the owner. A refused message is reported (the run fails) but keeps neither the label
-nor the record back, so it is not sent again for that head. Without chappe the forge comment
+nor the record back (nor does a message nobody could take), so it is not sent again for that
+head. Without chappe the forge comment
 alone tells. A fork's pull request gets the forge comment alone, since a fork's branch name
 says nothing about who works on it here.
 
@@ -183,7 +184,8 @@ turned red, and the pull request its subject names, `(#N)`), to
 branch. chappe takes a notice once per pull request, commit and reason, so it is once per red
 period however often lineworker runs; a repeat is reported as "told before". When no commit
 from before the red is known or it names no pull request, nothing is sent and the report says
-why. Without chappe the report alone says the default branch is red.
+why. Nor is anything sent for a red seen only from a failed scheduled run: lineworker reads only
+the latest scheduled run, so it does not know which merge came before the first failure. Without chappe the report alone says the default branch is red.
 
 chappe does not let a steward address a role or a whole project (`@dev`, `project:`), so "a
 notice to the project's developers" reaches only whoever works on the default branch.

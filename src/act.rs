@@ -308,8 +308,8 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
                     pr.number, pr.title
                 ),
                 why: format!(
-                    "lineworker gives up on it: it commented and added the label {:?}, and will \
-                     not write again about head {short}",
+                    "lineworker gives up on it: it commented and is adding the label {:?}, and \
+                     will not write again about head {short}",
                     config.label
                 ),
                 link: (!pr.url.is_empty()).then(|| pr.url.clone()),
@@ -408,15 +408,17 @@ pub fn execute<'a>(
             Ok(sent) => sent,
             Err(e) if !required => {
                 failed += 1;
-                done.push(format!("failed to tell: {e}"));
+                done.push(format!("failed to {}: {e}", describe(w)));
                 continue;
             }
             Err(e) => return Err((w, e)),
         };
         done.push(format!("{} ({})", describe(w), sent.describe()));
-        // A session that did not get it must not be waited for.
-        let missed =
-            sent == Sent::Nobody || (sent == Sent::Owner && matches!(notice.to, To::Session(_)));
+        // A session that did not get a required notice must not be waited for; a message that
+        // nobody took keeps nothing else back.
+        let missed = *required
+            && (sent == Sent::Nobody
+                || (sent == Sent::Owner && matches!(notice.to, To::Session(_))));
         if missed {
             break;
         }
@@ -453,7 +455,8 @@ pub fn describe(write: &Write) -> String {
 pub struct Outcome {
     /// The scan report followed by what was (or would be) written.
     pub report: String,
-    /// Writes the forge refused.
+    /// Writes the forge refused, notices the notifier refused, and pull requests left alone
+    /// because the notifier could not be read.
     pub failures: usize,
 }
 
