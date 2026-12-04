@@ -37,7 +37,13 @@ fn main() -> ExitCode {
                     ["--config", path] => {
                         let text = std::fs::read_to_string(path)
                             .map_err(|e| format!("cannot read {path}: {e}"))?;
-                        File::parse(&text)?
+                        let file = File::parse(&text)?;
+                        if !file.names(repo) {
+                            eprintln!(
+                                "lineworker: {path} says nothing about {repo}; using the defaults"
+                            );
+                        }
+                        file
                     }
                     _ => return Err(format!("unknown arguments {rest:?}\n\n{USAGE}")),
                 };

@@ -56,7 +56,7 @@ Before classifying pull requests, the detector checks the default branch:
 | Signal | How it is seen |
 | --- | --- |
 | Main is red | Two or more consecutive queue runs that held different pull requests failed in the same job and test, or the scheduled run of the default branch failed. |
-| Bypass merge | A commit on the default branch that did not come through the queue and changes code (more than Markdown, licences, `docs/`). Direct pushes the configuration expects, by author or by subject pattern (an automation that pushes image updates straight to `main`), are not bypass merges. |
+| Bypass merge | A commit on the default branch that did not come through the queue and changes code (more than Markdown, reStructuredText, AsciiDoc and licence files; a commit whose files are unknown counts as code). Direct pushes the configuration expects, by author or by subject pattern (an automation that pushes image updates straight to `main`), are not bypass merges. Author and subject are what the commit says, not who pushed it: this quiets a report, it is no security control. |
 
 While the default branch is red, per-pull-request repair stops; pull requests whose failure matches
 are not touched. The detector names the likely cause (the commits between the last green and the

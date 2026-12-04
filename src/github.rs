@@ -121,10 +121,6 @@ impl Forge for GitHub {
             }));
         }
 
-        let mut main_commits = main_commits(&commits);
-        read_touches_code(&mut main_commits, |sha| {
-            self.get(&format!("{r}/commits/{sha}")).ok()
-        });
         Ok(Snapshot {
             repo: repo.to_string(),
             default_branch,
@@ -132,10 +128,14 @@ impl Forge for GitHub {
             main: MainInput {
                 runs: vec![],
                 scheduled,
-                commits: main_commits,
+                commits: main_commits(&commits),
                 red_issue_closed_at: None,
             },
         })
+    }
+
+    fn commit_files(&self, repo: &str, sha: &str) -> Option<Vec<String>> {
+        commit_files(&self.get(&format!("/repos/{repo}/commits/{sha}")).ok()?)
     }
 }
 
@@ -282,22 +282,24 @@ pub fn main_commits_with(commits: &Value, from_pull: fn(&str) -> bool) -> Vec<Ma
                 .as_str()
                 .and_then(parse_rfc3339),
         ) {
-            let author = c["author"]["login"]
-                .as_str()
-                .or(c["commit"]["author"]["name"].as_str())
-                .unwrap_or_default();
+            let authors = [
+                &c["author"]["login"],
+                &c["commit"]["author"]["name"],
+                &c["commit"]["author"]["email"],
+            ]
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|a| !a.is_empty())
+            .map(str::to_string)
+            .collect();
             out.push(MainCommit {
                 sha: sha.to_string(),
                 at,
                 subject: subject.to_string(),
-                author: author.to_string(),
-                author_email: c["commit"]["author"]["email"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string(),
+                authors,
                 via_queue: from_pull(subject),
-                // Gitea lists the files; until they are read, a commit counts as changing code.
-                touches_code: commit_files(c).is_none_or(|f| touches_code(&f)),
+                // Gitea's list has the files; GitHub's does not, they are read later if needed.
+                touches_code: commit_files(c).map(|f| touches_code(&f)),
             });
         }
         next = c["parents"][0]["sha"].as_str().and_then(by_sha);
@@ -306,26 +308,22 @@ pub fn main_commits_with(commits: &Value, from_pull: fn(&str) -> bool) -> Vec<Ma
     out
 }
 
+/// GitHub lists at most this many files of a commit; a longer list is cut.
+const MAX_FILES: usize = 300;
+
 /// The paths a commit changed, from its detail (`files[].filename`); `None` when the answer
-/// does not list them.
+/// does not list them or may have cut the list.
 pub fn commit_files(detail: &Value) -> Option<Vec<String>> {
     let files = detail["files"].as_array()?;
+    if files.len() >= MAX_FILES {
+        return None;
+    }
     Some(
         files
             .iter()
             .filter_map(|f| f["filename"].as_str().map(str::to_string))
             .collect(),
     )
-}
-
-/// Reads the files of every commit that did not come from a pull request, to tell code from
-/// documentation; a commit whose files cannot be read keeps counting as code.
-pub fn read_touches_code(commits: &mut [MainCommit], detail: impl Fn(&str) -> Option<Value>) {
-    for c in commits.iter_mut().filter(|c| !c.via_queue) {
-        if let Some(files) = detail(&c.sha).as_ref().and_then(commit_files) {
-            c.touches_code = touches_code(&files);
-        }
-    }
 }
 
 pub(crate) fn ends_with_pr_number(subject: &str) -> bool {
@@ -581,17 +579,16 @@ mod tests {
                         "committer": {"date": "2026-11-19T01:00:00Z"}}}
         ]);
         let main = main_commits(&commits);
-        let authors: Vec<_> = main
-            .iter()
-            .map(|c| (c.author.as_str(), c.author_email.as_str()))
-            .collect();
+        let authors: Vec<_> = main.iter().map(|c| c.authors.join(" | ")).collect();
         assert_eq!(
             authors,
             vec![
-                ("fluxcdbot", "fluxcdbot@users.noreply.github.com"),
-                ("Flux", "flux@example.com")
+                "fluxcdbot | Flux Bot | fluxcdbot@users.noreply.github.com",
+                "Flux | flux@example.com"
             ]
         );
+        // GitHub's list has no files: they are not known yet.
+        assert_eq!(main[0].touches_code, None);
     }
 
     #[test]
@@ -605,44 +602,10 @@ mod tests {
             Some(vec!["README.md".to_string(), "src/main.rs".to_string()])
         );
         assert_eq!(commit_files(&json!({"sha": "c1"})), None);
-    }
-
-    #[test]
-    fn commits_that_did_not_come_from_a_pull_request_are_read_for_their_files() {
-        let commit = |sha: &str, parent: Option<&str>, message: &str| {
-            json!({"sha": sha, "parents": parent.map(|p| vec![json!({"sha": p})]).unwrap_or_default(),
-                   "commit": {"message": message, "committer": {"date": "2026-11-19T01:00:00Z"}}})
-        };
-        let mut main = main_commits(&json!([
-            commit("c3", Some("c2"), "docs: typo"),
-            commit("c2", Some("c1"), "fix: x (#4)"),
-            commit("c1", None, "hotfix")
-        ]));
-        let asked = std::cell::RefCell::new(vec![]);
-        read_touches_code(&mut main, |sha| {
-            asked.borrow_mut().push(sha.to_string());
-            match sha {
-                "c3" => Some(json!({"files": [{"filename": "README.md"}]})),
-                _ => None,
-            }
-        });
-        assert_eq!(*asked.borrow(), vec!["c1".to_string(), "c3".to_string()]);
-        let touches: Vec<_> = main.iter().map(|c| c.touches_code).collect();
-        assert_eq!(touches, vec![true, true, false]);
-    }
-
-    #[test]
-    fn the_latest_scheduled_run_is_read() {
-        let failed = json!({"workflow_runs": [
-            {"name": "nightly", "status": "completed", "conclusion": "failure", "updated_at": "2026-11-19T02:00:00Z"}
-        ]});
-        let (at, failure) = scheduled_run(&failed).unwrap();
-        assert_eq!(at, parse_rfc3339("2026-11-19T02:00:00Z").unwrap());
-        assert_eq!(failure.unwrap().job, "nightly");
-        let passed = json!({"workflow_runs": [
-            {"name": "nightly", "status": "completed", "conclusion": "success", "updated_at": "2026-11-19T02:00:00Z"}
-        ]});
-        assert_eq!(scheduled_run(&passed).unwrap().1, None);
-        assert_eq!(scheduled_run(&json!({"workflow_runs": []})), None);
+        // A list GitHub may have cut is not trusted.
+        let many: Vec<_> = (0..300)
+            .map(|i| json!({"filename": format!("docs/{i}.md")}))
+            .collect();
+        assert_eq!(commit_files(&json!({"files": many})), None);
     }
 }

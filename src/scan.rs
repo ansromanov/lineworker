@@ -6,7 +6,7 @@ use std::fmt::Write;
 use crate::classify::{Class, SkipReason, State, classify};
 use crate::decide::{Action, Config, Decision, HandReason, WaitReason, decide};
 use crate::forge::{Forge, Snapshot};
-use crate::mainline::{MainState, RedReason, assess};
+use crate::mainline::{MainState, RedReason, assess, read_files};
 use crate::model::Time;
 use crate::time::{clock, human};
 
@@ -15,7 +15,11 @@ pub fn run(forge: &dyn Forge, repo: &str, now: Time, config: &Config) -> Result<
     if repo.split('/').count() != 2 || repo.split('/').any(str::is_empty) {
         return Err(format!("the repository is OWNER/REPO, not {repo:?}"));
     }
-    forge.snapshot(repo).map(|s| report(&s, now, config))
+    let mut snapshot = forge.snapshot(repo)?;
+    read_files(&mut snapshot.main.commits, &config.direct_pushes, |sha| {
+        forge.commit_files(repo, sha)
+    });
+    Ok(report(&snapshot, now, config))
 }
 
 /// The report of a scan, for people.
@@ -199,6 +203,43 @@ mod tests {
         fn snapshot(&self, _repo: &str) -> Result<Snapshot, String> {
             self.0.clone()
         }
+
+        fn commit_files(&self, _repo: &str, sha: &str) -> Option<Vec<String>> {
+            (sha == "docs1").then(|| vec!["README.md".to_string()])
+        }
+    }
+
+    #[test]
+    fn expected_direct_pushes_and_documentation_are_not_reported_as_bypass_merges() {
+        use crate::mainline::MainCommit;
+        let pushed = |sha: &str, author: &str| MainCommit {
+            sha: sha.into(),
+            at: T,
+            subject: "chore: something".into(),
+            authors: vec![author.into()],
+            via_queue: false,
+            touches_code: None,
+        };
+        let snapshot = Snapshot {
+            repo: "acme/deploy".into(),
+            default_branch: "main".into(),
+            pulls: vec![],
+            main: MainInput {
+                commits: vec![
+                    pushed("flux111", "fluxcdbot"),
+                    pushed("docs1", "ann"),
+                    pushed("code111", "ann"),
+                ],
+                ..Default::default()
+            },
+        };
+        let mut config = Config::default();
+        config.direct_pushes.authors = vec!["fluxcdbot".into()];
+        let out = run(&Fake(Ok(snapshot)), "acme/deploy", T, &config).unwrap();
+        assert!(
+            out.contains("commits that did not come from a pull request: code111\n"),
+            "{out}"
+        );
     }
 
     #[test]

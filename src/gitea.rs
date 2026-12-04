@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::forge::{Forge, Snapshot};
-use crate::github::main_commits_with;
+use crate::github::{commit_files, main_commits_with};
 use crate::mainline::MainInput;
 use crate::markers;
 use crate::model::{
@@ -134,6 +134,10 @@ impl Forge for Gitea {
                 red_issue_closed_at: None,
             },
         })
+    }
+
+    fn commit_files(&self, repo: &str, sha: &str) -> Option<Vec<String>> {
+        commit_files(&self.get(&format!("/repos/{repo}/git/commits/{sha}")).ok()?)
     }
 }
 
@@ -596,8 +600,18 @@ mod tests {
         let main = main_commits_with(&commits, merged_from_pull);
         let seen: Vec<_> = main
             .iter()
-            .map(|c| (c.sha.as_str(), c.author.as_str(), c.touches_code))
+            .map(|c| (c.sha.as_str(), c.authors.join(" | "), c.touches_code))
             .collect();
-        assert_eq!(seen, vec![("c1", "Flux", true), ("c2", "flux", false)]);
+        assert_eq!(
+            seen,
+            vec![
+                ("c1", "Flux | flux@example.com".to_string(), Some(true)),
+                (
+                    "c2",
+                    "flux | Flux | flux@example.com".to_string(),
+                    Some(false)
+                )
+            ]
+        );
     }
 }

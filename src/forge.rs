@@ -18,4 +18,10 @@ pub struct Snapshot {
 pub trait Forge {
     /// Reads `owner/name` into a snapshot.
     fn snapshot(&self, repo: &str) -> Result<Snapshot, String>;
+
+    /// The paths a commit of `repo` changed, when the snapshot did not say and the answer is
+    /// complete; `None` otherwise.
+    fn commit_files(&self, _repo: &str, _sha: &str) -> Option<Vec<String>> {
+        None
+    }
 }

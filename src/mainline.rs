@@ -26,13 +26,14 @@ pub struct MainCommit {
     pub at: Time,
     /// The first line of its message.
     pub subject: String,
-    /// The forge account of its author, or the name in the commit when there is none.
-    pub author: String,
-    pub author_email: String,
+    /// What names its author, whichever are known: the forge account, and the name and e-mail
+    /// written in the commit.
+    pub authors: Vec<String>,
     /// It came through the merge queue.
     pub via_queue: bool,
-    /// It changes more than documentation (see [`touches_code`]).
-    pub touches_code: bool,
+    /// It changes more than documentation (see [`touches_code`]); `None` while its files are
+    /// not known, which counts as code.
+    pub touches_code: Option<bool>,
 }
 
 /// Whose direct pushes to the default branch are expected, so they are not bypass merges: for
@@ -47,9 +48,10 @@ pub struct DirectPushRules {
 
 impl DirectPushRules {
     pub fn allows(&self, commit: &MainCommit) -> bool {
-        self.authors.iter().any(|a| {
-            a.eq_ignore_ascii_case(&commit.author) || a.eq_ignore_ascii_case(&commit.author_email)
-        }) || self.subjects.iter().any(|p| glob(p, &commit.subject))
+        let named = |a: &String| {
+            !a.trim().is_empty() && commit.authors.iter().any(|c| c.eq_ignore_ascii_case(a))
+        };
+        self.authors.iter().any(named) || self.subjects.iter().any(|p| glob(p, &commit.subject))
     }
 }
 
@@ -70,23 +72,38 @@ pub fn glob(pattern: &str, text: &str) -> bool {
             None => return false,
         }
     }
-    rest.len() >= last.len() && rest.ends_with(last)
+    rest.ends_with(last)
 }
 
-/// Whether a commit that changed `files` changes more than documentation: Markdown, reStructuredText,
-/// AsciiDoc, licence files and whatever is under `docs/` or `doc/` is documentation.
+/// Whether a commit that changed `files` changes more than documentation: Markdown,
+/// reStructuredText and AsciiDoc files and licence files are documentation. An empty list
+/// counts as code, since an adapter may get one for a merge commit.
 pub fn touches_code(files: &[String]) -> bool {
-    files.iter().any(|f| {
-        let lower = f.to_lowercase();
-        let name = lower.rsplit('/').next().unwrap_or_default();
-        let docs = lower.starts_with("docs/")
-            || lower.starts_with("doc/")
-            || name.starts_with("license")
-            || [".md", ".markdown", ".rst", ".adoc"]
+    files.is_empty()
+        || files.iter().any(|f| {
+            let name = f.rsplit('/').next().unwrap_or_default().to_lowercase();
+            let stem = name.split(['.', '-', '_']).next().unwrap_or_default();
+            let licence = ["license", "licence", "copying"].contains(&stem)
+                && (!name.contains('.') || name.ends_with(".txt"));
+            let docs = [".md", ".markdown", ".rst", ".adoc"]
                 .iter()
                 .any(|ext| name.ends_with(ext));
-        !docs
-    })
+            !(licence || docs)
+        })
+}
+
+/// Fills in which commits touch code where the adapter could not tell, asking `files` only for
+/// the commits that could be bypass merges (not from the queue, not expected by the rules).
+pub fn read_files(
+    commits: &mut [MainCommit],
+    rules: &DirectPushRules,
+    mut files: impl FnMut(&str) -> Option<Vec<String>>,
+) {
+    for c in commits.iter_mut() {
+        if !c.via_queue && c.touches_code.is_none() && !rules.allows(c) {
+            c.touches_code = files(&c.sha).map(|f| touches_code(&f));
+        }
+    }
 }
 
 /// What the forge adapter knows about the default branch.
@@ -186,7 +203,7 @@ pub fn assess(input: &MainInput, direct_pushes: &DirectPushRules) -> MainState {
         bypass_merges: input
             .commits
             .iter()
-            .filter(|c| !c.via_queue && c.touches_code && !direct_pushes.allows(c))
+            .filter(|c| !c.via_queue && c.touches_code != Some(false) && !direct_pushes.allows(c))
             .map(|c| c.sha.clone())
             .collect(),
         red_cleared_at: input.red_issue_closed_at,
@@ -300,10 +317,9 @@ mod tests {
             sha: sha.into(),
             at: T,
             subject: "fix: something".into(),
-            author: "ann".into(),
-            author_email: "ann@example.com".into(),
+            authors: vec!["ann".into(), "Ann".into(), "ann@example.com".into()],
             via_queue,
-            touches_code,
+            touches_code: Some(touches_code),
         }
     }
 
@@ -326,12 +342,14 @@ mod tests {
     #[test]
     fn direct_pushes_of_named_automation_are_not_bypass_merges() {
         let mut flux = commit("f", false, true);
-        flux.author = "fluxcdbot".into();
-        flux.author_email = "fluxcdbot@users.noreply.github.com".into();
+        flux.authors = vec![
+            "fluxcdbot".into(),
+            "Flux Bot".into(),
+            "fluxcdbot@users.noreply.github.com".into(),
+        ];
         flux.subject = "chore(apps): update image to 1.2.3".into();
         let mut by_mail = commit("m", false, true);
-        by_mail.author = "Image Bot".into();
-        by_mail.author_email = "Bot@Example.com".into();
+        by_mail.authors = vec!["Image Bot".into(), "Bot@Example.com".into()];
         let mut by_subject = commit("s", false, true);
         by_subject.subject = "chore(web): update image to 2.0".into();
         let person = commit("p", false, true);
@@ -347,6 +365,19 @@ mod tests {
             assess(&input, &by_author).bypass_merges,
             vec!["s".to_string(), "p".to_string()]
         );
+        // A blank entry names nobody, not every commit without an e-mail.
+        let mut nameless = commit("n", false, true);
+        nameless.authors = vec![String::new()];
+        let blank = DirectPushRules {
+            authors: vec![String::new(), " ".into()],
+            subjects: vec![],
+        };
+        assert!(!blank.allows(&nameless));
+        let by_name = DirectPushRules {
+            authors: vec!["flux bot".into()],
+            subjects: vec![],
+        };
+        assert!(by_name.allows(&input.commits[0]));
         let by_pattern = DirectPushRules {
             authors: vec![],
             subjects: vec!["chore(*): update image to *".into()],
@@ -379,13 +410,56 @@ mod tests {
         let files = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         assert!(!touches_code(&files(&[
             "README.md",
-            "docs/design.txt",
-            "LICENSE-MIT"
+            "guide/intro.rst",
+            "LICENSE-MIT",
+            "LICENCE",
+            "COPYING.txt"
         ])));
-        assert!(!touches_code(&files(&["guide/intro.rst", "doc/a.png"])));
-        assert!(!touches_code(&[]));
+        assert!(touches_code(&[]));
         assert!(touches_code(&files(&["README.md", "src/main.rs"])));
         assert!(touches_code(&files(&["requirements.txt"])));
         assert!(touches_code(&files(&["deploy/app.yaml"])));
+        assert!(touches_code(&files(&["src/license.rs"])));
+        assert!(touches_code(&files(&["src/licensecheck/validator.go"])));
+        assert!(touches_code(&files(&["docs/conf.py"])));
+    }
+
+    #[test]
+    fn files_are_asked_only_for_commits_that_could_be_bypass_merges() {
+        let unknown = |sha: &str, via_queue: bool| {
+            let mut c = commit(sha, via_queue, true);
+            c.touches_code = None;
+            c
+        };
+        let mut flux = unknown("f", false);
+        flux.authors = vec!["fluxcdbot".into()];
+        let mut commits = vec![
+            unknown("q", true),
+            flux,
+            commit("k", false, true),
+            unknown("d", false),
+            unknown("x", false),
+        ];
+        let rules = DirectPushRules {
+            authors: vec!["fluxcdbot".into()],
+            subjects: vec![],
+        };
+        let mut asked = vec![];
+        read_files(&mut commits, &rules, |sha| {
+            asked.push(sha.to_string());
+            (sha == "d").then(|| vec!["README.md".to_string()])
+        });
+        assert_eq!(asked, vec!["d".to_string(), "x".to_string()]);
+        let known: Vec<_> = commits.iter().map(|c| c.touches_code).collect();
+        assert_eq!(known, vec![None, None, Some(true), Some(false), None]);
+        // Unknown counts as code.
+        let input = MainInput {
+            commits,
+            ..Default::default()
+        };
+        assert_eq!(
+            assess(&input, &rules).bypass_merges,
+            vec!["k".to_string(), "x".to_string()]
+        );
     }
 }
