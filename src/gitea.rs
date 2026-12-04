@@ -133,6 +133,12 @@ impl Forge for Gitea {
             .as_ref()
             .and_then(|_| self.get("/user").ok())
             .and_then(|u| u["login"].as_str().map(str::to_string));
+        // The checks of the newest commit of the default branch, to report a red one.
+        let head_checks = commits[0]["sha"]
+            .as_str()
+            .and_then(|sha| self.get(&format!("{r}/commits/{sha}/status")).ok())
+            .map(|status| checks(&status, &required))
+            .unwrap_or_default();
         let mut pulls = Vec::new();
         for detail in self.get_all(&format!("{r}/pulls?state=open"))? {
             let Some(number) = detail["number"].as_u64() else {
@@ -162,6 +168,7 @@ impl Forge for Gitea {
             can_queue: queue_guarded(&required),
             pulls,
             main: MainInput {
+                head_checks,
                 runs: vec![],
                 scheduled: None,
                 // The list has the files of each commit, so code is told from documentation.
@@ -455,6 +462,8 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
             .filter(|(user, body, _)| *user == author && !markers::is_marked(body))
             .map(|(_, _, at)| *at)
             .max(),
+        author_comments: crate::github::author_comments(&comments, &author),
+        review_threads: vec![],
         author_session_active: false,
         history: markers::history(markers::trusted(&comments, d.me)),
         author,

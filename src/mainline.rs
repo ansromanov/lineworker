@@ -115,6 +115,8 @@ pub struct MainInput {
     /// its time and its failure, `None` when it passed.
     pub scheduled: Option<(Time, Option<Failure>)>,
     pub commits: Vec<MainCommit>,
+    /// The checks of the newest commit of the default branch.
+    pub head_checks: Vec<crate::model::Check>,
     /// When the last "main is red" issue was closed.
     pub red_issue_closed_at: Option<Time>,
 }
@@ -141,6 +143,10 @@ pub struct MainState {
     /// and worth reporting even while it is green.
     pub bypass_merges: Vec<String>,
     pub red_cleared_at: Option<Time>,
+    /// The required checks that failed on the newest commit (a cancelled one left out), and
+    /// since when: reported, not a reason to stop, since one push run may be flaky.
+    pub head_failed: Vec<String>,
+    pub head_red_since: Option<Time>,
 }
 
 impl MainState {
@@ -198,6 +204,11 @@ pub fn assess(input: &MainInput, direct_pushes: &DirectPushRules) -> MainState {
         red = None;
     }
 
+    let head_failed: Vec<&crate::model::Check> = input
+        .head_checks
+        .iter()
+        .filter(|c| c.required && c.state == crate::model::CheckState::Failure && !c.cancelled)
+        .collect();
     MainState {
         red,
         bypass_merges: input
@@ -207,6 +218,8 @@ pub fn assess(input: &MainInput, direct_pushes: &DirectPushRules) -> MainState {
             .map(|c| c.sha.clone())
             .collect(),
         red_cleared_at: input.red_issue_closed_at,
+        head_failed: head_failed.iter().map(|c| c.name.clone()).collect(),
+        head_red_since: head_failed.iter().filter_map(|c| c.completed_at).min(),
     }
 }
 
@@ -461,5 +474,29 @@ mod tests {
             assess(&input, &rules).bypass_merges,
             vec!["k".to_string(), "x".to_string()]
         );
+    }
+
+    #[test]
+    fn a_red_newest_commit_is_named_with_its_failed_checks() {
+        use crate::model::CheckState;
+        use crate::model::tests::check;
+        let mut cancelled = check("build", CheckState::Failure, Some(T + 5));
+        cancelled.cancelled = true;
+        let mut optional = check("docs", CheckState::Failure, Some(T + 1));
+        optional.required = false;
+        let input = MainInput {
+            head_checks: vec![
+                check("test", CheckState::Failure, Some(T + 10)),
+                check("lint", CheckState::Success, Some(T)),
+                cancelled,
+                optional,
+            ],
+            ..Default::default()
+        };
+        let state = assess(&input, &DirectPushRules::default());
+        assert_eq!(state.head_failed, vec!["test".to_string()]);
+        assert_eq!(state.head_red_since, Some(T + 10));
+        // Reported, not a reason to stop every pull request.
+        assert_eq!(state.red, None);
     }
 }

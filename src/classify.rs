@@ -14,6 +14,11 @@ pub enum Class {
     Red,
     /// Every required check is green and nothing scheduled a merge.
     NotQueued,
+    /// Green, but review threads of a review bot are unresolved, which blocks a merge where the
+    /// rules require resolved threads.
+    UnresolvedThreads,
+    /// Green, but its author has not left the configured code review marker.
+    NotReviewed,
 }
 
 /// Why lineworker leaves a pull request alone.
@@ -46,6 +51,12 @@ pub struct Rules {
     pub not_ready_prefixes: Vec<String>,
     /// Labels that keep lineworker away.
     pub skip_labels: Vec<String>,
+    /// Accounts of review bots whose unresolved threads lineworker watches, compared without
+    /// case.
+    pub review_bots: Vec<String>,
+    /// Text that a comment of the author contains once it reviewed its pull request (for example
+    /// with `/code-review`); `None` does not check it.
+    pub review_marker: Option<String>,
 }
 
 impl Default for Rules {
@@ -66,6 +77,8 @@ impl Default for Rules {
                 "lineworker: owner".into(),
                 "autorelease: pending".into(),
             ],
+            review_bots: vec!["kilo-code-bot".into()],
+            review_marker: None,
         }
     }
 }
@@ -136,14 +149,38 @@ pub fn classify(pr: &PullRequest, rules: &Rules) -> State {
         // The forge will say soon whether it merges cleanly; queueing now could be wasted.
         return State::Moving;
     }
+    let green_since = latest(&[CheckState::Success, CheckState::Skipped]);
+    // Even a queued pull request waits for these.
+    if unresolved_bot_threads(pr, rules) > 0 {
+        return stuck(Class::UnresolvedThreads, green_since);
+    }
+    if let Some(marker) = &rules.review_marker
+        && !pr
+            .author_comments
+            .iter()
+            .any(|c| c.contains(marker.as_str()))
+    {
+        return stuck(Class::NotReviewed, green_since);
+    }
     match pr.queue {
         Queue::Queued { .. } => State::Moving,
         // Not queued, or removed with an older head.
-        _ => stuck(
-            Class::NotQueued,
-            latest(&[CheckState::Success, CheckState::Skipped]),
-        ),
+        _ => stuck(Class::NotQueued, green_since),
     }
+}
+
+/// The unresolved review threads of the configured review bots.
+pub fn unresolved_bot_threads(pr: &PullRequest, rules: &Rules) -> usize {
+    pr.review_threads
+        .iter()
+        .filter(|t| {
+            !t.resolved
+                && rules
+                    .review_bots
+                    .iter()
+                    .any(|b| b.eq_ignore_ascii_case(&t.author))
+        })
+        .count()
 }
 
 fn stuck(class: Class, since: Time) -> State {
@@ -315,5 +352,63 @@ mod tests {
                 since: T
             }
         );
+    }
+
+    fn thread(author: &str, resolved: bool) -> crate::model::ReviewThread {
+        crate::model::ReviewThread {
+            author: author.into(),
+            resolved,
+        }
+    }
+
+    #[test]
+    fn a_green_pull_request_with_unresolved_bot_threads_is_blocked_even_when_queued() {
+        let mut pr = pull(T);
+        pr.review_threads = vec![
+            thread("kilo-code-bot", false),
+            thread("kilo-code-bot", true),
+            thread("ann", false),
+        ];
+        assert_eq!(
+            class_of(&pr),
+            State::Stuck {
+                class: Class::UnresolvedThreads,
+                since: T + 60
+            }
+        );
+        assert_eq!(unresolved_bot_threads(&pr, &Rules::default()), 1);
+        // A person's thread is a conversation, not a bot review lineworker watches.
+        pr.review_threads = vec![thread("ann", false), thread("kilo-code-bot", true)];
+        assert_eq!(class_of(&pr), State::Moving);
+        // Red comes first: the threads wait for the checks.
+        pr.review_threads = vec![thread("kilo-code-bot", false)];
+        pr.checks = vec![check("ci", CheckState::Failure, Some(T + 60))];
+        assert!(matches!(
+            class_of(&pr),
+            State::Stuck {
+                class: Class::Red,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn without_the_author_s_review_marker_a_green_pull_request_is_not_reviewed() {
+        let rules = Rules {
+            review_marker: Some("<!-- code-review -->".into()),
+            ..Rules::default()
+        };
+        let mut pr = pull(T);
+        assert_eq!(
+            classify(&pr, &rules),
+            State::Stuck {
+                class: Class::NotReviewed,
+                since: T + 60
+            }
+        );
+        pr.author_comments = vec!["Reviewed. <!-- code-review -->".into()];
+        assert_eq!(classify(&pr, &rules), State::Moving);
+        // Without a configured marker it is not checked.
+        assert_eq!(classify(&pull(T), &Rules::default()), State::Moving);
     }
 }

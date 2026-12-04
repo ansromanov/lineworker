@@ -79,6 +79,9 @@ pub enum HandReason {
     RepairFailed,
     /// The repairs allowed for a day are spent.
     BudgetSpent,
+    /// lineworker cannot fix this itself in this version (unresolved review threads, a missing
+    /// code review).
+    NoAutomaticFix,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,6 +169,10 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
             repair_failure(pr, class, now, config)
         }
         Class::Red => repair_failure(pr, class, now, config),
+        Class::UnresolvedThreads | Class::NotReviewed => Decision::HandToOwner {
+            class,
+            why: HandReason::NoAutomaticFix,
+        },
         Class::Conflict => match budget(pr, now, config) {
             Some(why) => Decision::HandToOwner { class, why },
             None => Decision::Act(Action::RepairConflict),
@@ -464,6 +471,22 @@ mod tests {
         assert_eq!(
             decide_now(&pr, &MainState::default(), LATER + DAY),
             Decision::Act(Action::RepairConflict)
+        );
+    }
+
+    #[test]
+    fn threads_and_a_missing_review_go_to_a_person() {
+        let mut pr = pull(T);
+        pr.review_threads = vec![crate::model::ReviewThread {
+            author: "kilo-code-bot".into(),
+            resolved: false,
+        }];
+        assert_eq!(
+            decide_now(&pr, &MainState::default(), LATER),
+            Decision::HandToOwner {
+                class: Class::UnresolvedThreads,
+                why: HandReason::NoAutomaticFix
+            }
         );
     }
 }

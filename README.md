@@ -10,7 +10,8 @@ The pull request then sits red, in conflict, or out of the merge queue until som
 lineworker is the one who looks, on a timer:
 
 - a **detector without a model** sorts open pull requests into red, removed from the queue, in
-  conflict, or green and not queued, and checks the default branch first, so that one broken
+  conflict, green and not queued, or green but blocked by a review bot's unresolved threads or a
+  missing code review, and checks the default branch first, so that one broken
   `main` is not mistaken for many broken pull requests;
 - **cheap fixes need no model**: a green pull request is queued, a flaky infrastructure step is rerun
   once, a conflict in a lock file or a generated index is resolved by regenerating it, and a head

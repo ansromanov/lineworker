@@ -179,6 +179,9 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
         Handoff::Decided(HandReason::BudgetSpent) => {
             format!("{stuck}, and the repairs of the day are spent")
         }
+        Handoff::Decided(HandReason::NoAutomaticFix) => {
+            format!("{stuck}; lineworker cannot fix this itself yet")
+        }
         Handoff::RepairUnavailable => {
             format!(
                 "{stuck}; repairing it needs a model, which this version of lineworker does not run"

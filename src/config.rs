@@ -24,6 +24,10 @@
 //! # those of release pull requests.
 //! skip_title_prefixes = ["deploy:"]
 //! merge_method = "merge"   # this repository only
+//! # Review bots whose unresolved threads block a pull request (default kilo-code-bot), and the
+//! # text an author's comment holds once it reviewed its pull request (not checked by default).
+//! review_bots = ["kilo-code-bot"]
+//! review_marker = "<!-- code-review: done -->"
 //! ```
 
 use serde::Deserialize;
@@ -70,6 +74,9 @@ pub struct Repository {
     pub skip_title_prefixes: Vec<String>,
     /// Overrides the file's `merge_method` for this repository.
     pub merge_method: Option<String>,
+    /// Replaces the default review bots.
+    pub review_bots: Option<Vec<String>>,
+    pub review_marker: Option<String>,
 }
 
 impl File {
@@ -102,12 +109,22 @@ impl File {
                 &r.infrastructure_jobs,
                 &r.infrastructure_log_patterns,
                 &r.skip_title_prefixes,
+                r.review_bots.as_ref().unwrap_or(&vec![]),
             ]
             .into_iter()
             .any(blank)
             {
                 return Err(format!(
                     "the configuration of {:?} has an empty entry in a list",
+                    r.name
+                ));
+            }
+            if r.review_marker
+                .as_deref()
+                .is_some_and(|m| m.trim().is_empty())
+            {
+                return Err(format!(
+                    "the configuration of {:?} has an empty review_marker",
                     r.name
                 ));
             }
@@ -149,6 +166,10 @@ impl File {
             if let Some(method) = &r.merge_method {
                 config.merge_method = method.clone();
             }
+            if let Some(bots) = &r.review_bots {
+                config.rules.review_bots = bots.clone();
+            }
+            config.rules.review_marker = r.review_marker.clone();
             config
                 .rules
                 .not_ready_prefixes
@@ -212,6 +233,8 @@ mod tests {
             [[repository]]
             name = "acme/web"
             skip_title_prefixes = ["deploy:"]
+            review_bots = ["review-bot"]
+            review_marker = "<!-- code-review: done -->"
             "#,
         )
         .unwrap();
@@ -233,6 +256,16 @@ mod tests {
                 .contains(&"wip:".to_string())
         );
         assert_eq!(file.for_repository("acme/shop").merge_method, "merge");
+        assert_eq!(config.rules.review_bots, vec!["review-bot".to_string()]);
+        assert_eq!(
+            config.rules.review_marker.as_deref(),
+            Some("<!-- code-review: done -->")
+        );
+        assert_eq!(
+            file.for_repository("acme/shop").rules.review_bots,
+            vec!["kilo-code-bot".to_string()]
+        );
+        assert!(File::parse("[[repository]]\nname = \"a/b\"\nreview_marker = \" \"\n").is_err());
         let forges: Vec<_> = file.repositories.iter().map(|r| r.forge).collect();
         assert_eq!(forges, vec![ForgeKind::Gitea, ForgeKind::GitHub]);
         assert_eq!(Config::default().label, "lineworker: needs a person");

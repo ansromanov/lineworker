@@ -3,12 +3,12 @@
 
 use std::fmt::Write;
 
-use crate::classify::{Class, SkipReason, State, classify};
+use crate::classify::{Class, SkipReason, State, classify, unresolved_bot_threads};
 use crate::decide::{Action, Config, Decision, HandReason, WaitReason, decide};
 use crate::forge::{Forge, Snapshot};
 use crate::infra;
 use crate::mainline::{MainState, RedReason, assess, read_files};
-use crate::model::Time;
+use crate::model::{CheckState, PullRequest, Time};
 use crate::time::{clock, human};
 
 /// Reads `repo` through `forge` and reports; the only place the scan touches the network.
@@ -54,6 +54,15 @@ pub fn report(snapshot: &Snapshot, now: Time, config: &Config) -> String {
             shas.join(", ")
         );
     }
+    if let (Some(since), Some(head)) = (main.head_red_since, snapshot.main.commits.last()) {
+        let _ = writeln!(
+            out,
+            "  newest commit {} is red for {}: {}",
+            short(&head.sha),
+            human(now - since),
+            main.head_failed.join(", ")
+        );
+    }
     if snapshot.pulls.is_empty() {
         let _ = writeln!(out, "no open pull requests");
     }
@@ -65,8 +74,37 @@ pub fn report(snapshot: &Snapshot, now: Time, config: &Config) -> String {
         };
         let _ = writeln!(out, "#{} {}", pr.number, pr.title);
         let _ = writeln!(out, "  {}", describe(&decision, since, now));
+        if let Some(detail) = detail(pr, config) {
+            let _ = writeln!(out, "  {detail}");
+        }
     }
     out
+}
+
+/// What makes a stuck pull request's class concrete: the failed checks, the open threads.
+fn detail(pr: &PullRequest, config: &Config) -> Option<String> {
+    match classify(pr, &config.rules) {
+        State::Stuck {
+            class: Class::Red, ..
+        } => {
+            let failed: Vec<&str> = pr
+                .checks
+                .iter()
+                .filter(|c| c.required && c.state == CheckState::Failure)
+                .map(|c| c.name.as_str())
+                .collect();
+            Some(format!("failed: {}", failed.join(", ")))
+        }
+        State::Stuck {
+            class: Class::UnresolvedThreads,
+            ..
+        } => Some(format!(
+            "{} unresolved review threads of {}",
+            unresolved_bot_threads(pr, &config.rules),
+            config.rules.review_bots.join(", ")
+        )),
+        _ => None,
+    }
 }
 
 fn main_line(main: &MainState) -> String {
@@ -100,6 +138,8 @@ pub fn class_name(class: Class) -> &'static str {
         Class::RemovedFromQueue => "removed from the queue",
         Class::Red => "red",
         Class::NotQueued => "green, not queued",
+        Class::UnresolvedThreads => "green, blocked by unresolved review threads",
+        Class::NotReviewed => "green, not reviewed by its author",
     }
 }
 
@@ -173,6 +213,7 @@ pub fn describe(decision: &Decision, since: Option<Time>, now: Time) -> String {
             match why {
                 HandReason::RepairFailed => "a repair from this head did not fix it",
                 HandReason::BudgetSpent => "the repairs of the day are spent",
+                HandReason::NoAutomaticFix => "lineworker cannot fix this itself yet",
             }
         ),
     }
@@ -344,6 +385,61 @@ mod tests {
                 "conflict for 5 min; waiting: not stuck long enough yet (until {})",
                 clock(T + 600)
             )
+        );
+    }
+
+    #[test]
+    fn a_report_names_failed_checks_open_threads_and_a_red_newest_commit() {
+        use crate::mainline::MainCommit;
+        use crate::model::tests::check;
+        use crate::model::{CheckState, ReviewThread};
+        let mut red = pull(T);
+        red.number = 1;
+        red.checks = vec![
+            check("test", CheckState::Failure, Some(T + 100)),
+            check("lint", CheckState::Failure, Some(T + 100)),
+        ];
+        let mut threads = pull(T);
+        threads.number = 2;
+        threads.review_threads = vec![
+            ReviewThread {
+                author: "kilo-code-bot".into(),
+                resolved: false,
+            };
+            3
+        ];
+        let snapshot = Snapshot {
+            repo: "acme/shop".into(),
+            default_branch: "main".into(),
+            pulls: vec![red, threads],
+            main: MainInput {
+                commits: vec![MainCommit {
+                    sha: "abcdef123".into(),
+                    at: T,
+                    subject: "fix: x (#3)".into(),
+                    authors: vec![],
+                    via_queue: true,
+                    touches_code: Some(true),
+                }],
+                head_checks: vec![check("test", CheckState::Failure, Some(T))],
+                ..Default::default()
+            },
+            can_queue: true,
+        };
+        let out = report(&snapshot, T + 7200, &Config::default());
+        assert!(
+            out.contains("  newest commit abcdef1 is red for 2 h: test\n"),
+            "{out}"
+        );
+        assert!(out.contains("#1 fix: something\n  red for"), "{out}");
+        assert!(out.contains("\n  failed: test, lint\n"), "{out}");
+        assert!(
+            out.contains("#2 fix: something\n  green, blocked by unresolved review threads for"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\n  3 unresolved review threads of kilo-code-bot\n"),
+            "{out}"
         );
     }
 }

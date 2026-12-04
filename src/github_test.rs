@@ -90,6 +90,7 @@ fn a_pull_request_is_read_with_its_history() {
     ]);
     let pr = pull_request(PullData {
         me: None,
+        review_threads: vec![],
         merge_queue: false,
         detail: &detail,
         head_commit: &head_commit,
@@ -129,6 +130,7 @@ fn a_pull_request_is_read_with_its_history() {
     queued["head"]["repo"] = Value::Null;
     let pr = pull_request(PullData {
         me: None,
+        review_threads: vec![],
         merge_queue: false,
         detail: &queued,
         head_commit: &head_commit,
@@ -145,6 +147,7 @@ fn a_pull_request_is_read_with_its_history() {
         queued["mergeable_state"] = json!(state);
         let pr = pull_request(PullData {
             me: None,
+            review_threads: vec![],
             merge_queue: false,
             detail: &queued,
             head_commit: &head_commit,
@@ -159,6 +162,7 @@ fn a_pull_request_is_read_with_its_history() {
     queued["mergeable_state"] = json!("clean");
     let pr = pull_request(PullData {
         me: None,
+        review_threads: vec![],
         merge_queue: true,
         detail: &queued,
         head_commit: &head_commit,
@@ -332,6 +336,7 @@ fn markers_of_other_accounts_are_not_trusted() {
     ]);
     let pr = pull_request(PullData {
         me: Some("linebot"),
+        review_threads: vec![],
         merge_queue: false,
         detail: &detail,
         head_commit: &json!({"commit": {"committer": {"date": "2026-11-19T05:00:00Z"}}}),
@@ -342,4 +347,36 @@ fn markers_of_other_accounts_are_not_trusted() {
     });
     assert!(pr.history.handed.is_empty());
     assert_eq!(pr.history.reruns, vec!["abc".to_string()]);
+}
+
+#[test]
+fn review_threads_and_the_author_s_comments_are_read() {
+    // Trimmed from the GraphQL answer of `REVIEW_THREADS`.
+    let answer = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+        {"isResolved": false, "comments": {"nodes": [{"author": {"login": "kilo-code-bot"}}]}},
+        {"isResolved": true, "comments": {"nodes": [{"author": {"login": "ann"}}]}}
+    ]}}}}});
+    assert_eq!(
+        review_threads(&answer),
+        vec![
+            ReviewThread {
+                author: "kilo-code-bot".into(),
+                resolved: false
+            },
+            ReviewThread {
+                author: "ann".into(),
+                resolved: true
+            }
+        ]
+    );
+    assert!(review_threads(&json!({"errors": [{"message": "x"}]})).is_empty());
+    let comments = [
+        ("agent", "reviewed <!-- code-review -->", 1),
+        ("agent", "<!-- lineworker: notified -->", 2),
+        ("ann", "lgtm", 3),
+    ];
+    assert_eq!(
+        author_comments(&comments, "agent"),
+        vec!["reviewed <!-- code-review -->".to_string()]
+    );
 }

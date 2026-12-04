@@ -44,6 +44,13 @@ comments on the pull requests and read back. For every open pull request it deci
 | Removed from queue | The merge queue removed the current head. |
 | Conflict | The forge says the pull request cannot be merged cleanly. |
 | Not queued | All required checks are green and nothing scheduled a merge after the last push. |
+| Unresolved threads | Green, but review threads of a review bot (`kilo-code-bot` by default) are unresolved; they block auto-merge where the rules require resolved threads, so this holds even for a queued pull request (GitHub). |
+| Not reviewed | Green, but no comment of its author holds the configured code review marker (checked only when a repository configures one). |
+
+lineworker cannot fix the last two itself yet: act mode hands them to a person (one comment,
+one label). Repairing review threads belongs to the repair step. The report names the failed
+checks of a red pull request and the number of open threads, and the failed checks of the
+newest commit of the default branch (reported only: one failed push run is no reason to stop).
 
 Drafts, titles starting with `WIP:` or `Draft:`, and pull requests with a person's current
 "request changes" are skipped. A pull request is acted on after it has been in one class for a
@@ -193,6 +200,8 @@ name = "acme/deploy"
 forge = "github"                       # or "gitea" (GITEA_URL)
 skip_title_prefixes = ["deploy:"]      # added to WIP:, Draft: and release titles
 merge_method = "merge"                 # this repository only
+review_bots = ["kilo-code-bot"]        # whose unresolved threads block (the default)
+review_marker = "<!-- code-review: done -->" # an author's comment once reviewed; off by default
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
 infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 is off

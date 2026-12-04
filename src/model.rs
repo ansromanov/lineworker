@@ -78,6 +78,13 @@ pub enum Queue {
     },
 }
 
+/// A review thread of a pull request: who opened it and whether it is resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewThread {
+    pub author: String,
+    pub resolved: bool,
+}
+
 /// One repair lineworker ran, read back from its marked comment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repair {
@@ -126,6 +133,10 @@ pub struct PullRequest {
     pub checks: Vec<Check>,
     pub queue: Queue,
     pub last_author_comment_at: Option<Time>,
+    /// The bodies of the author's comments.
+    pub author_comments: Vec<String>,
+    /// Its review threads (GitHub; none on Gitea).
+    pub review_threads: Vec<ReviewThread>,
     /// The notifier knows a working session of the author (for example through chappe).
     pub author_session_active: bool,
     pub history: History,
@@ -165,6 +176,8 @@ pub(crate) mod tests {
             checks: vec![check("ci", CheckState::Success, Some(at + 60))],
             queue: Queue::Queued { since: at + 70 },
             last_author_comment_at: None,
+            author_comments: vec![],
+            review_threads: vec![],
             author_session_active: false,
             history: History::default(),
         }
