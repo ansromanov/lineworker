@@ -140,19 +140,21 @@ lineworker works alone, writing only to the forge.
 With one, lineworker is a chappe *steward* (a token of the tool `lineworker`, for example
 `<machine>.lineworker`, that chappe lists in `CHAPPE_STEWARD_TOOLS`; the token is read from
 `token_file`, never from an argument). Before it writes anything about a pull request whose head
-branch lives in the repository, it asks chappe who is registered on that branch
+branch lives in the repository, and only when it would write something itself, it asks chappe who is registered on that branch
 (`GET /v1/sessions?project=&branch=`, also in a dry run, since it is a read):
 
-- **a working session** (active, not a bot): lineworker registers its steward session (once
-  per project and run, only with `--apply`), sends that session one notice (`POST /v1/messages`,
+- **a working session** (active, not a bot): lineworker registers its steward session (only
+  with `--apply`, and again whenever the next repository belongs to another chappe project,
+  since a new registration of the same bot ends its earlier session), sends that session one notice (`POST /v1/messages`,
   `kind: notice`, with the pull request, its full head commit and a reason: `checks-red`,
   `review-threads` or `not-merging`) saying what is wrong, what lineworker will do itself and
   when, and then writes the marked comment `notified head=SHA`. From that comment it leaves the
-  pull request alone for `wait_secs` (10 minutes by default); after that it acts as if nobody
-  were there. The comment comes after the notice: chappe takes one notice per pull request,
+  pull request alone for `wait_secs` (10 minutes by default, at most a day), even if the
+  session goes idle meanwhile; after that it acts as if nobody were there. Nothing is told when
+  lineworker would write nothing itself (the pull request was handed at this head already). The comment comes after the notice: chappe takes one notice per pull request,
   head and reason (a repeat is `429`, read as "told before"), so a comment that failed is
   written on the next run, and a notice that failed leaves no comment that would make
-  lineworker wait for nobody. A notice nobody could take (`409`: the session ended) writes
+  lineworker wait for nobody. A notice nobody could take (`409`: the session ended, or it reached the owner instead) writes
   nothing more; the next run finds no working session and acts;
 - **an idle session or none**: lineworker acts itself at once. An idle author is not woken
   (a wake costs about as much as a repair);

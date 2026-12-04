@@ -168,6 +168,10 @@ pub fn plan(
             match (&config.notify, &pr.author_session) {
                 (Some(to), Some(session)) => {
                     let then = plan(pr, then, can, config, now);
+                    // Nothing left to do (handed at this head already): nothing to tell.
+                    if then.is_empty() {
+                        return vec![];
+                    }
                     notify_author(pr, *class, session, &then, to, config, now)
                 }
                 // Without a notifier nobody is told.
@@ -340,7 +344,7 @@ fn quoted(names: &[String]) -> String {
 }
 
 /// Performs the writes of one pull request in order and stops at the first that fails: the
-/// write that failed and the error. A notice with nobody to deliver it to stops the writes
+/// write that failed and the error. A notice that did not reach the session it was for stops the writes
 /// after it too (its record must not start a wait for nobody), without failing. On success,
 /// a line about each write performed.
 pub fn execute<'a>(
@@ -361,7 +365,10 @@ pub fn execute<'a>(
             .and_then(|n| n.notice(notice))
             .map_err(|e| (w, e))?;
         done.push(format!("{} ({})", describe(w), sent.describe()));
-        if sent == Sent::Nobody {
+        // A session that did not get it must not be waited for.
+        let missed =
+            sent == Sent::Nobody || (sent == Sent::Owner && matches!(notice.to, To::Session(_)));
+        if missed {
             break;
         }
     }
@@ -425,8 +432,9 @@ pub fn run(
     for pr in &snapshot.pulls {
         let mut decision = decide(pr, &main, now, config);
         let mut told = None;
+        // Asked only about a pull request lineworker would write about by itself.
         if let (Some(n), Some(to)) = (notifier, &config.notify)
-            && matches!(decision, Decision::Act(_) | Decision::HandToOwner { .. })
+            && !plan(pr, &decision, can, config, now).is_empty()
             // A fork's branch name says nothing about who works on it here.
             && !pr.from_fork(&snapshot.repo)
         {

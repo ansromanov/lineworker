@@ -164,24 +164,24 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
         now,
         config,
     );
-    if pr.author_session.is_some() {
-        match pr.history.notified_author_at {
-            Some(at) if at >= quiet_since => {
-                if now - at < config.author_wait_secs {
-                    return Decision::Wait {
-                        class,
-                        until: Some(at + config.author_wait_secs),
-                        why: WaitReason::AuthorNotified,
-                    };
-                }
-            }
-            _ => {
-                return Decision::Act(Action::NotifyAuthor {
+    // A told author gets the time it was promised, even if its session went idle meanwhile.
+    match pr.history.notified_author_at {
+        Some(at) if at >= quiet_since => {
+            if now - at < config.author_wait_secs {
+                return Decision::Wait {
                     class,
-                    then: Box::new(alone),
-                });
+                    until: Some(at + config.author_wait_secs),
+                    why: WaitReason::AuthorNotified,
+                };
             }
         }
+        _ if pr.author_session.is_some() => {
+            return Decision::Act(Action::NotifyAuthor {
+                class,
+                then: Box::new(alone),
+            });
+        }
+        _ => {}
     }
     alone
 }
@@ -378,6 +378,16 @@ mod tests {
             decide_now(&pr, &MainState::default(), LATER + 601),
             Decision::Act(Action::RepairConflict)
         );
+        // A session that went idle after it was told still gets the time it was promised.
+        let mut idle = pr.clone();
+        idle.author_session = None;
+        assert!(matches!(
+            decide_now(&idle, &MainState::default(), LATER + 60),
+            Decision::Wait {
+                why: WaitReason::AuthorNotified,
+                ..
+            }
+        ));
         // An idle author is not waited for.
         let mut pr = conflicting();
         pr.author_session = None;

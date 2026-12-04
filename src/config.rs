@@ -33,7 +33,7 @@
 //! chappe_project = "deploy"
 //!
 //! # Optional: tell the author's working session through chappe first and wait `wait_secs`
-//! # (default 600) before acting. The token is read from `token_file`; without this section
+//! # (default 600, at most a day) before acting. The token is read from `token_file`; without this section
 //! # the notifier is `none`.
 //! [chappe]
 //! url = "https://chappe.example.com"
@@ -153,8 +153,12 @@ impl File {
             if c.token_file.trim().is_empty() {
                 return Err("the chappe section has an empty token_file".into());
             }
-            if c.wait_secs.is_some_and(|s| s < 0) {
-                return Err("the chappe section has a negative wait_secs".into());
+            if c.wait_secs.is_some_and(|s| !(0..=86_400).contains(&s)) {
+                return Err(
+                    "the chappe section's wait_secs is from 0 to 86400 (a day), so that the \
+                     time a notice gives is clear"
+                        .into(),
+                );
             }
         }
         for (i, r) in file.repositories.iter().enumerate() {
@@ -447,8 +451,11 @@ mod tests {
         assert!(File::parse(blank).unwrap_err().contains("token_file"));
         let ftp = "[chappe]\nurl = \"ftp://c.example\"\ntoken_file = \"/t\"\n";
         assert!(File::parse(ftp).unwrap_err().contains("url"));
+        let long = format!("{section}wait_secs = 86401\n");
+        assert!(File::parse(&long).unwrap_err().contains("wait_secs"));
         let negative = format!("{section}wait_secs = -5\n");
         assert!(File::parse(&negative).unwrap_err().contains("wait_secs"));
+        assert!(File::parse(&format!("{section}wait_secs = 86400\n")).is_ok());
         // A project chappe would refuse is said at once.
         let bad = format!("{section}[[repository]]\nname = \"acme/Shop.Front\"\n");
         assert!(

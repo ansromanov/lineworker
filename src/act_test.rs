@@ -575,3 +575,36 @@ fn a_fork_is_not_asked_about() {
     run_told(&Fake::default(), &bus, false, vec![fork]);
     assert!(bus.asked.borrow().is_empty());
 }
+
+#[test]
+fn a_pull_request_with_nothing_left_to_do_is_neither_asked_about_nor_told() {
+    // Handed at this head already: lineworker would write nothing itself.
+    let mut pr = conflict();
+    let handed = plan_now(&pr, ALL);
+    pr.history = crate::markers::history([(comment_of(&handed), LATER)]);
+    let bus = Bus::with(Ok(Some("dev-2")), Sent::Session);
+    let writer = Fake::default();
+    let out = run_told(&writer, &bus, true, vec![pr.clone()]);
+    assert!(bus.asked.borrow().is_empty(), "{}", out.report);
+    assert!(bus.sent.borrow().is_empty() && writer.done.borrow().is_empty());
+    // Nor does a plan with a working session tell it about nothing.
+    pr.author_session = Some("dev-2".into());
+    let config = notifying();
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    assert_eq!(plan(&pr, &decision, ALL, &config, LATER), vec![]);
+    // A chappe outage does not fail a run over it either.
+    let down = Bus::with(Err("chappe: HTTP 503"), Sent::Session);
+    assert_eq!(
+        run_told(&Fake::default(), &down, true, vec![pr]).failures,
+        0
+    );
+}
+
+#[test]
+fn a_notice_to_a_session_that_reached_the_owner_writes_no_record() {
+    let bus = Bus::with(Ok(Some("dev-2")), Sent::Owner);
+    let writer = Fake::default();
+    let out = run_told(&writer, &bus, true, vec![conflict()]);
+    assert!(writer.done.borrow().is_empty(), "{}", out.report);
+    assert_eq!(out.failures, 0);
+}
