@@ -18,7 +18,7 @@ if [[ ! "$next" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "git-cliff gave no SemVer version: $next" >&2
   exit 1
 fi
-# Automation never decides 1.0: a major version >= 1 needs the file STABLE (docs/versioning.md).
+# Automation never decides 1.0 or a later major: a major version >= 1 needs the file STABLE (docs/versioning.md).
 major=${next#v}
 major=${major%%.*}
 if (( 10#$major >= 1 )) && [[ ! -s "$(git rev-parse --show-toplevel)/STABLE" ]]; then
