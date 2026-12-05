@@ -1,5 +1,6 @@
 """Tests for scripts/check-needs.py, the fail-closed aggregator of the CI jobs."""
 import importlib.util
+import re
 import unittest
 from pathlib import Path
 
@@ -38,6 +39,13 @@ class CheckNeedsTests(unittest.TestCase):
 
     def test_no_needs_fails(self):
         self.assertEqual(bad({}, SKIPPABLE), ["(no needed jobs)"])
+
+    def test_workflow_allowance_matches_pull_request_only_jobs(self):
+        ci = (Path(__file__).parent.parent / ".github/workflows/ci.yml").read_text()
+        pr_only = set(re.findall(
+            r"^  ([\w-]+):\n(?:    name:.*\n)?    if: github\.event_name == 'pull_request'", ci, re.M))
+        allow = re.search(r"ALLOW_SKIPPED: (\S+)", ci).group(1).split(",")
+        self.assertEqual(set(allow), pr_only)
 
 
 if __name__ == "__main__":
