@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.4.0 (2026-12-05)
+
+### Bug fixes
+- **ci:** Merge a marked pull request that can merge now (#56)
+- **ci:** Arm only pull requests into main, warn without RELEASE_TOKEN (#58)
+- **release:** Refuse 1.0 without STABLE (#61)
+
+### Documentation
+- Say that the rearm job arms marked pull requests as the owner (#53)
+
+### Features
+- Tell the author's working session through chappe first (#52)
+- Claim a branch during a repair, hand over and report a red main through chappe (#55)
+
 ## v0.3.0 (2026-12-04)
 
 ### Bug fixes
