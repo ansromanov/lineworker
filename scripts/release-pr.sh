@@ -18,6 +18,14 @@ if [[ ! "$next" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "git-cliff gave no SemVer version: $next" >&2
   exit 1
 fi
+# Automation never decides 1.0: a major version >= 1 needs the file STABLE (docs/versioning.md).
+major=${next#v}
+major=${major%%.*}
+if (( 10#$major >= 1 )) && [[ ! -s "$(git rev-parse --show-toplevel)/STABLE" ]]; then
+  echo "Refusing to release $next: major version >= 1 needs the owner's decision." >&2
+  echo "Add a file STABLE (one line: date and link to the 'Ready for 1.0' issue) to the repository root, see docs/versioning.md." >&2
+  exit 1
+fi
 
 open_pr() {
   [[ -n "${DRY_RUN:-}" ]] && return 0
