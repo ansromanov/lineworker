@@ -137,5 +137,6 @@ jobs:
         run: python3 scripts/check-needs.py
         env:
           NEEDS: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
           # These run only for pull requests, so they are skipped on a push.
           ALLOW_SKIPPED: tests-changed,issue-linked,review-bot
