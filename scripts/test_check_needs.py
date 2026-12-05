@@ -44,6 +44,13 @@ class CheckNeedsTests(unittest.TestCase):
         )
         self.assertEqual(bad(needs(**{"tests-changed": "skipped"}), SKIPPABLE, "push"), [])
 
+    def test_main_rejects_a_needs_that_is_not_an_object(self):
+        import os
+        from unittest import mock
+        for value in ("null", "[]", "x"):
+            with mock.patch.dict(os.environ, {"NEEDS": value}), mock.patch("sys.stderr"):
+                self.assertEqual(cn.main(), 1)
+
     def test_no_needs_fails(self):
         self.assertEqual(bad({}, SKIPPABLE), ["(no needed jobs)"])
 

@@ -29,7 +29,9 @@ def bad_jobs(needs, allow_skipped, event=""):
 def main():
     try:
         needs = json.loads(os.environ["NEEDS"])
-    except (KeyError, json.JSONDecodeError) as e:
+        if not isinstance(needs, dict):
+            raise ValueError("not a JSON object")
+    except (KeyError, ValueError) as e:
         print(f"NEEDS must hold the JSON of the needs context: {e!r}", file=sys.stderr)
         return 1
     allow = {n.strip() for n in os.environ.get("ALLOW_SKIPPED", "").split(",") if n.strip()}
