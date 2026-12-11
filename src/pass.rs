@@ -138,7 +138,17 @@ fn count_batch(writes: &[Write], result: &Result<Done, Refused<'_>>) {
                 crate::metrics::action(&action_of(w), outcome, 1);
             }
         }
-        Err((refused, _)) => crate::metrics::action(&action_of(refused), "refused", 1),
+        Err((refused, _)) => {
+            // The writes before the refused one were performed.
+            let at = writes
+                .iter()
+                .position(|w| std::ptr::eq(w, *refused))
+                .unwrap_or(0);
+            for w in &writes[..at] {
+                crate::metrics::action(&action_of(w), "done", 1);
+            }
+            crate::metrics::action(&action_of(refused), "refused", 1);
+        }
     }
 }
 

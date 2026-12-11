@@ -237,3 +237,28 @@ fn a_decision_names_its_class_for_metrics() {
         "red"
     );
 }
+
+#[test]
+fn the_writes_before_a_refusal_are_counted_as_done() {
+    let writes = vec![
+        Write::Label {
+            number: 1,
+            label: "partial-test".into(),
+        },
+        Write::Queue {
+            number: 1,
+            head: "h".into(),
+            method: "squash".into(),
+        },
+    ];
+    let sum = |action: &str, outcome: &str| {
+        crate::metrics::global_sum(
+            "lineworker_actions_total",
+            &[("action", action), ("outcome", outcome)],
+        )
+    };
+    let (done0, refused0) = (sum("label", "done"), sum("queue", "refused"));
+    count_batch(&writes, &Err((&writes[1], "HTTP 500".into())));
+    assert!(sum("label", "done") > done0);
+    assert!(sum("queue", "refused") > refused0);
+}
