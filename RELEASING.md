@@ -2,14 +2,18 @@
 
 Releases are automatic except the decision to publish.
 
-1. After every merge to `main`, `.github/workflows/release-pr.yml` runs `scripts/release-pr.sh`.
+1. Once a day (03:00 UTC) and on demand, `.github/workflows/release-pr.yml` runs
+   `scripts/release-pr.sh`; it does not run on every merge, so do not expect a release after each one.
    It takes the next version from the Conventional Commits since the last tag (`feat` bumps the
    minor version, `fix` and `perf` the patch version; while the version is `0.x` a breaking change
    bumps the minor version too), writes it with `scripts/set-version.sh`, adds the new section to
    `CHANGELOG.md` with `git-cliff`, and opens or updates the pull request `chore(release): vX.Y.Z`
    whose description is the release notes. With nothing releasable since the last tag there is
    no such pull request.
-2. **The owner merges that pull request to publish.** `release-tag.yml` tags the merge commit,
+   To refresh it on demand run `gh workflow run release-pr.yml` (add `-f dry_run=true` to print
+   the plan only). An agent dispatches it only when a release is due (a security fix, a broken
+   release, a fix someone is waiting for, a deployment that needs it) and says why.
+2. **Only the owner merges that pull request to publish.** `release-tag.yml` tags the merge commit,
    and the tag starts `.github/workflows/release.yml`, which builds and publishes the release.
 
 Nobody bumps a version, writes release notes or pushes a tag by hand. The workflows use the
