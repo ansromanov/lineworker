@@ -297,6 +297,7 @@ repository gets the defaults. A misspelt key is an error, not a silent default.
 ```toml
 label = "lineworker: needs a person"   # act mode: the label of a hand-off
 merge_method = "squash"                # how a queued pull request is merged
+fail_on_repository_error = true        # false: a failing repository does not fail the run
 
 [[repository]]
 name = "acme/deploy"
@@ -329,6 +330,16 @@ account = "lineworker"                 # likewise for Gitea
 app_id = 123456
 private_key_file = "/etc/lineworker/github-app/private-key.pem" # never an argument
 ```
+
+### Exit codes
+
+`lineworker run` goes through every repository, and a failure of one (a 404 for a repository the
+token cannot see, a refused connection, a failed write) does not stop the others. It is printed
+to stderr, and at the end one line says `N of M repositories failed`. The exit code is `1` when
+any repository failed, so a scheduler (a Kubernetes Job, a systemd unit) notices. With
+`fail_on_repository_error = false` the same lines are printed and the exit code is `0`; use it
+where a standing failure of one repository should not mark every run as failed (a Kubernetes
+Job in the `Failed` state). An unusable configuration is exit code `2` either way.
 
 ### Authenticating to GitHub
 

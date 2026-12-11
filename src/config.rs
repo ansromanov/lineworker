@@ -6,6 +6,9 @@
 //! # queued pull request is merged (squash, merge or rebase).
 //! label = "lineworker: needs a person"
 //! merge_method = "squash"
+//! # A repository that fails (a 404, a refused connection) fails the run (default true); with
+//! # false the failures are printed with a summary line and the run succeeds.
+//! fail_on_repository_error = false
 //!
 //! [[repository]]
 //! name = "acme/deploy"
@@ -54,6 +57,10 @@ use crate::mainline::DirectPushRules;
 pub struct File {
     pub label: Option<String>,
     pub merge_method: Option<String>,
+    /// Whether a repository that fails (a 404, a refused connection) fails the whole run
+    /// (default true). With false the failures are printed with a summary line and the run
+    /// succeeds.
+    pub fail_on_repository_error: Option<bool>,
     #[serde(default, rename = "repository")]
     pub repositories: Vec<Repository>,
     /// The chappe notifier; `None` is the notifier `none`.
@@ -460,6 +467,13 @@ mod tests {
         assert!(File::parse(blank).unwrap_err().contains("empty"));
         let negative = "[[repository]]\nname = \"a/b\"\ninfrastructure_fast_failure_secs = -1\n";
         assert!(File::parse(negative).unwrap_err().contains("negative"));
+    }
+
+    #[test]
+    fn a_failing_repository_fails_the_run_by_default() {
+        assert_eq!(File::default().fail_on_repository_error, None);
+        let file = File::parse("fail_on_repository_error = false\n").unwrap();
+        assert_eq!(file.fail_on_repository_error, Some(false));
     }
 
     #[test]

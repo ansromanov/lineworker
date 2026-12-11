@@ -203,7 +203,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let mut code = ExitCode::SUCCESS;
+    let mut failed = 0usize;
     for repo in &file.repositories {
         let config = file.for_repository(&repo.name);
         let a = match adapter_for(repo.forge, &repo.name, app.as_ref(), &file) {
@@ -217,7 +217,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
             }
             Err(e) => {
                 eprintln!("lineworker: {}: {e}", repo.name);
-                code = ExitCode::FAILURE;
+                failed += 1;
                 continue;
             }
         };
@@ -240,16 +240,23 @@ fn run(path: &str, apply: bool) -> ExitCode {
                         "lineworker: {}: {} write(s) or notice(s) failed",
                         repo.name, outcome.failures
                     );
-                    code = ExitCode::FAILURE;
+                    failed += 1;
                 }
             }
             Err(e) => {
                 eprintln!("lineworker: {}: {e}", repo.name);
-                code = ExitCode::FAILURE;
+                failed += 1;
             }
         }
     }
-    code
+    if let Some(line) = lineworker::exit::summary(failed, file.repositories.len()) {
+        eprintln!("lineworker: {line}");
+    }
+    if lineworker::exit::fails(failed, file.fail_on_repository_error.unwrap_or(true)) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn scan(repo: &str, forge: Box<dyn Adapter>, config: &Config) -> ExitCode {
