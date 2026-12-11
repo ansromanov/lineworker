@@ -199,6 +199,12 @@ fn a_failed_repository_loses_its_old_counts_and_long_errors_are_cut() {
     let r = s.repo("acme/a").unwrap();
     assert!(r.classes.is_empty());
     assert_eq!(r.last_error.as_ref().unwrap().1.chars().count(), 301);
-    s.pass(PassRecord { at: 0, seconds: 1.0, repositories: 1, failed: 1, errors: vec!["x".repeat(1000)] });
+    s.pass(PassRecord {
+        at: 0,
+        seconds: 1.0,
+        repositories: 1,
+        failed: 1,
+        errors: vec!["x".repeat(1000)],
+    });
     assert_eq!(s.passes()[0].errors[0].chars().count(), 301);
 }
