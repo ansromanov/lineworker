@@ -111,7 +111,9 @@ impl Writer for GitHub {
                 None => Ok(()),
             };
         }
+        // Only as an App: a token-based GitHub next to an App one keeps its comments.
         if crate::github_checks::enabled()
+            && self.app_slug().is_some()
             && let Some(head) = crate::github_checks::record_head(write)
             && let Write::Comment { body, .. } = write
         {
