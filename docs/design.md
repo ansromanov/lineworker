@@ -267,7 +267,7 @@ only to the forge. What changes:
 
 - **No check of who works on a branch.** lineworker acts as soon as a pull request has been in
   one class for the quiet time (10 minutes) with no new commit and no comment from its author.
-  That rule is the only guard against acting on a branch someone is working on. Where agents or
+  Besides the skipped drafts and `WIP:` titles, that rule is the only guard against acting on a branch someone is working on. Where agents or
   people work on branches for long stretches without pushing, the quiet time is too short: use
   chappe, or a longer quiet time (today a built-in value; making it a configuration key is part
   of the work).
@@ -381,7 +381,7 @@ What a public tool needs and lineworker does not have yet. Each is a direction, 
 state is the marked comments on pull requests. A repair with a model needs more: a planner that
 decides and an executor that runs, a runner interface (local process, container, Kubernetes
 Job), and explicit state for budgets and locks: one repair at a time, per-day caps, shares of a
-subscription's limits. Comments cannot hold that safely.
+subscription's limits. Comments alone are a poor place for that: they cannot be locked or counted atomically.
 
 **Repositories are an explicit list.** Every repository is named in the configuration. For a
 user or an organization that adds repositories often, lineworker should discover them from the
@@ -410,7 +410,7 @@ homelab and unwelcome in a project that others read. On GitHub the state could b
 per pull request (this needs the Checks write permission), with comments kept for hand-overs. On
 Gitea, which has no check runs, comments stay.
 
-**Model access.** For unattended runs an API key is the default. A subscription token is an
+**Model access.** The direction: for unattended runs an API key is the default. A subscription token is an
 explicit mode for personal use, with the shares and the terms described in
 [Model access](#model-access).
 
