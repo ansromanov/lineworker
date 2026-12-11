@@ -20,6 +20,9 @@
 //! infrastructure_fast_failure_secs = 1
 //! infrastructure_jobs = ["*setup*"]
 //! infrastructure_log_patterns = ["registry unavailable"]
+//! # How long a pull request stays in one class, with no push or comment of its author, before
+//! # lineworker acts (default 600).
+//! quiet_secs = 1800
 //! # Title prefixes of pull requests lineworker leaves alone, added to "WIP:", "Draft:" and
 //! # those of release pull requests.
 //! skip_title_prefixes = ["deploy:"]
@@ -123,6 +126,9 @@ pub struct Repository {
     #[serde(default)]
     pub direct_push_subjects: Vec<String>,
     pub infrastructure_fast_failure_secs: Option<i64>,
+    /// How long a pull request stays in one class, with no push or comment of its author, before
+    /// lineworker acts (default 600). Longer where nobody tells lineworker who works on a branch.
+    pub quiet_secs: Option<i64>,
     #[serde(default)]
     pub infrastructure_jobs: Vec<String>,
     #[serde(default)]
@@ -240,6 +246,12 @@ impl File {
                     r.name
                 ));
             }
+            if r.quiet_secs.is_some_and(|s| s < 0) {
+                return Err(format!(
+                    "the configuration of {:?} has a negative quiet_secs",
+                    r.name
+                ));
+            }
             if r.infrastructure_fast_failure_secs.is_some_and(|s| s < 0) {
                 return Err(format!(
                     "the configuration of {:?} has a negative infrastructure_fast_failure_secs",
@@ -297,6 +309,9 @@ impl File {
                 .rules
                 .not_ready_prefixes
                 .extend(r.skip_title_prefixes.iter().cloned());
+            if let Some(secs) = r.quiet_secs {
+                config.act_after_secs = secs;
+            }
             let infra = &mut config.infrastructure;
             if let Some(secs) = r.infrastructure_fast_failure_secs {
                 infra.fast_failure_secs = secs;
@@ -445,6 +460,19 @@ mod tests {
         assert!(File::parse(blank).unwrap_err().contains("empty"));
         let negative = "[[repository]]\nname = \"a/b\"\ninfrastructure_fast_failure_secs = -1\n";
         assert!(File::parse(negative).unwrap_err().contains("negative"));
+    }
+
+    #[test]
+    fn the_quiet_time_is_a_per_repository_key_defaulting_to_ten_minutes() {
+        let file = File::parse(
+            "[[repository]]\nname = \"a/b\"\nquiet_secs = 1800\n[[repository]]\nname = \"a/c\"\n",
+        )
+        .unwrap();
+        assert_eq!(file.for_repository("a/b").act_after_secs, 1800);
+        assert_eq!(file.for_repository("a/c").act_after_secs, 600);
+        assert_eq!(file.for_repository("x/y").act_after_secs, 600);
+        let negative = "[[repository]]\nname = \"a/b\"\nquiet_secs = -1\n";
+        assert!(File::parse(negative).unwrap_err().contains("quiet_secs"));
     }
 
     #[test]

@@ -66,7 +66,7 @@ newest commit of the default branch (reported only: one failed push run is no re
 
 Drafts, titles starting with `WIP:` or `Draft:`, and pull requests with a person's current
 "request changes" are skipped. A pull request is acted on after it has been in one class for a
-configured time (10 minutes; built in, not yet a configuration key) with no new commit and no comment from its author.
+configured time (`quiet_secs` per repository, 10 minutes by default) with no new commit and no comment from its author.
 
 ### The default branch first
 
@@ -281,8 +281,7 @@ section), lineworker writes only to the forge. What changes compared with a noti
   one class for the quiet time (10 minutes) with no new commit and no comment from its author.
   Besides the skipped drafts and `WIP:` titles, that rule is the only guard against acting on a branch someone is working on. Where agents or
   people work on branches for long stretches without pushing, the quiet time is too short: use
-  a notifier that knows who works on a branch, or a longer quiet time (today a built-in value; making it a configuration key is part
-  of the work).
+  a notifier that knows who works on a branch, or a longer `quiet_secs`.
 - **A hand-over is one marked comment and one label** on the forge. No message goes anywhere
   else, so the author sees it only if they watch the pull request.
 - **A red default branch appears only in the report.** No message, no issue yet.
@@ -308,6 +307,7 @@ review_bots = ["review-bot"]           # whose unresolved threads block; target 
 review_marker = "<!-- code-review: done -->" # an author's comment once reviewed; off by default
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
+quiet_secs = 600                       # how long a pull request rests before lineworker acts
 infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 is off
 infrastructure_jobs = ["*setup*"]                     # check names that only prepare a runner
 infrastructure_log_patterns = ["registry unavailable"] # added to the built-in texts
