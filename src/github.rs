@@ -97,7 +97,7 @@ impl GitHub {
     }
 
     /// Every page of a list; `path` ends with `?` or a query string.
-    fn get_all(&self, path: &str) -> Result<Vec<Value>, String> {
+    pub(crate) fn get_all(&self, path: &str) -> Result<Vec<Value>, String> {
         let sep = if path.ends_with('?') { "" } else { "&" };
         let mut out = Vec::new();
         for page in 1.. {

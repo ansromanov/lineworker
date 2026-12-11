@@ -123,7 +123,9 @@ A token read from the environment is enough for one owner:
 
 More than one server (two Gitea instances, GitHub Enterprise next to github.com), or tokens in files
 rather than the environment: describe each in a `[[forge]]` section and let a repository name it with
-`forge = "<name>"`; see [Forge servers](docs/design.md#forge-servers).
+`forge = "<name>"`; see [Forge servers](docs/design.md#forge-servers). Instead of listing every
+repository, give a forge `owners` (and `include` / `exclude` patterns): see
+[Discovering repositories](docs/design.md#discovering-repositories).
 
 A fine-grained GitHub token has one owner, and a personal token makes lineworker act as you. To
 serve repositories of **several owners**, and to have its comments come from `lineworker[bot]`, run

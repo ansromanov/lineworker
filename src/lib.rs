@@ -15,6 +15,8 @@ pub mod claim;
 pub mod classify;
 pub mod config;
 pub mod decide;
+pub mod discover;
+pub mod discover_http;
 pub mod exit;
 pub mod forge;
 pub mod gitea;

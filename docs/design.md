@@ -377,6 +377,37 @@ A name is unique and cannot be `github` or `gitea` for the other kind. Without `
 server uses `GITEA_URL`, and without `token_file` the environment's token is used. An app is
 GitHub only and excludes `token_file`. `lineworker scan` still reads the environment only.
 
+### Discovering repositories
+
+A `[[forge]]` with `owners` serves every repository of those users or organizations, so the list
+does not have to be kept by hand:
+
+```toml
+[[forge]]
+name = "org"
+kind = "github"
+owners = ["acme", "bob"]
+include = ["acme/*", "bob/tool-*"]     # optional: only these (`*` is any text, no case)
+exclude = ["acme/legacy-*"]            # optional: never these
+# include_archived, include_forks and include_mirrors (false) switch the skipped ones on
+
+[[repository]]
+name = "acme/shop"                     # a name: serve it (also without owners), with these settings
+merge_method = "merge"
+
+[[repository]]
+name = "acme/*"                        # a pattern: settings for every repository it matches
+quiet_secs = 1800
+```
+
+Archived repositories, forks and mirrors are skipped by default. An entry with a name is a
+repository that is served and has its own settings; an entry with a pattern serves nothing and
+sets up whatever it matches, and the entry of the same name wins over it. A repository is served
+once, on the first forge that has it (the entries of the file first). A merge queue of the wrong
+kind in a pattern entry is ignored. A listing that fails is one error, counted like a failing
+repository; the other owners are still served. An organization is read first, a user when there is
+no such organization.
+
 ### Authenticating to GitHub
 
 `GITHUB_TOKEN` (or `GH_TOKEN`) serves a single-owner setup. A fine-grained token has one resource
@@ -449,9 +480,9 @@ decides and an executor that runs, a runner interface (local process, container,
 Job), and explicit state for budgets and locks: one repair at a time, per-day caps, shares of a
 subscription's limits. Comments alone are a poor place for that: they cannot be locked or counted atomically.
 
-**Repositories are an explicit list.** Every repository is named in the configuration. For a
-user or an organization that adds repositories often, lineworker should discover them from the
-App's installations or from named owners, with include and exclude patterns.
+**Repositories are discovered from owners only.** `owners` lists a forge's users and
+organizations. Discovery from a GitHub App's installations (so the app's scope is the list) is not
+built yet: an app and `owners` together are refused.
 
 **Defaults come from one setup.** The principle: lineworker depends on no niche tool, and the
 core works fully with neutral defaults (no queue adapter, notifier `none`, empty `review_bots`,

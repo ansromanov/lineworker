@@ -151,6 +151,23 @@ pub struct ForgeSection {
     pub account: Option<String>,
     /// A GitHub App instead of a token (GitHub only).
     pub app: Option<AppSection>,
+    /// Serve every repository of these users or organizations (besides the `[[repository]]`
+    /// entries), except archived repositories, forks and mirrors.
+    #[serde(default)]
+    pub owners: Vec<String>,
+    /// Patterns of `owner/name` (`*` is any text) a discovered repository must match; none
+    /// means all.
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Patterns of discovered repositories to leave out.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub include_archived: bool,
+    #[serde(default)]
+    pub include_forks: bool,
+    #[serde(default)]
+    pub include_mirrors: bool,
 }
 
 /// The merge queue lineworker queues a green pull request into.
@@ -291,7 +308,7 @@ impl File {
                 ));
             }
             let project = project_of(&r.name, r.chappe_project.as_deref());
-            if file.chappe.is_some() && !valid_project(&project) {
+            if file.chappe.is_some() && !r.name.contains('*') && !valid_project(&project) {
                 return Err(format!(
                     "the chappe project of {:?} would be {project:?}; chappe takes lowercase \
                      letters, digits and '-' up to 32 characters: set chappe_project",
@@ -337,6 +354,7 @@ impl File {
                 ));
             };
             if let Some(q) = r.merge_queue
+                && !r.name.contains('*')
                 && !q.fits(kind)
             {
                 return Err(format!(
@@ -417,6 +435,12 @@ impl File {
                     "the forge {name:?} has an empty url, token_file or account"
                 ));
             }
+            let any_blank = |v: &[String]| v.iter().any(|s| s.trim().is_empty());
+            if any_blank(&f.owners) || any_blank(&f.include) || any_blank(&f.exclude) {
+                return Err(format!(
+                    "the forge {name:?} has an empty entry in owners, include or exclude"
+                ));
+            }
             if f.app.is_some() && f.kind != ForgeKind::GitHub {
                 return Err(format!(
                     "the forge {name:?} has an app, which only GitHub has"
@@ -431,15 +455,39 @@ impl File {
         Ok(())
     }
 
+    /// What the file says about `repo`: the entry of that name, else the first entry whose name
+    /// is a pattern (`*`) matching it.
     fn repository(&self, repo: &str) -> Option<&Repository> {
         self.repositories
             .iter()
             .find(|r| r.name.trim().eq_ignore_ascii_case(repo))
+            .or_else(|| {
+                let repo = repo.to_lowercase();
+                self.repositories.iter().find(|r| {
+                    r.name.contains('*')
+                        && crate::mainline::glob(&r.name.trim().to_lowercase(), &repo)
+                })
+            })
     }
 
     /// The configuration of one repository: the defaults with what the file says about it.
     pub fn for_repository(&self, repo: &str) -> Config {
+        let kind = self.repository(repo).map(|r| self.kind_of(r));
+        self.build(repo, kind)
+    }
+
+    /// The configuration of a repository served on the forge named `forge` (a discovered one
+    /// has no entry that says where it lives).
+    pub fn for_repository_on(&self, repo: &str, forge: &str) -> Config {
+        let kind = self.resolve(forge).map_or(ForgeKind::GitHub, |(k, _)| k);
+        self.build(repo, Some(kind))
+    }
+
+    fn build(&self, repo: &str, kind: Option<ForgeKind>) -> Config {
         let mut config = Config::default();
+        if let Some(kind) = kind {
+            config.queue_enabled = MergeQueue::default_for(kind) != MergeQueue::None;
+        }
         if let Some(label) = &self.label {
             config.label = label.clone();
         }
@@ -454,7 +502,10 @@ impl File {
             let project = project_of(repo, named.and_then(|r| r.chappe_project.as_deref()));
             config.notify = valid_project(&project).then(|| NotifyTo {
                 project,
-                repo: named.map_or(repo, |r| r.name.trim()).to_string(),
+                repo: named
+                    .filter(|r| !r.name.contains('*'))
+                    .map_or(repo, |r| r.name.trim())
+                    .to_string(),
             });
             if let Some(secs) = c.wait_secs {
                 config.author_wait_secs = secs;
@@ -479,10 +530,12 @@ impl File {
             if let Some(secs) = r.quiet_secs {
                 config.act_after_secs = secs;
             }
-            config.queue_enabled = r
-                .merge_queue
-                .unwrap_or_else(|| MergeQueue::default_for(self.kind_of(r)))
-                != MergeQueue::None;
+            // A queue of the wrong kind (a pattern entry matching another forge) is ignored.
+            if let Some(q) = r.merge_queue
+                && kind.is_none_or(|k| q.fits(k))
+            {
+                config.queue_enabled = q != MergeQueue::None;
+            }
             let infra = &mut config.infrastructure;
             if let Some(secs) = r.infrastructure_fast_failure_secs {
                 infra.fast_failure_secs = secs;

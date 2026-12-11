@@ -367,3 +367,50 @@ fn a_bad_chappe_section_is_an_error() {
     let lone = "[[repository]]\nname = \"a/b\"\nchappe_project = \"b\"\n";
     assert!(File::parse(lone).unwrap_err().contains("[chappe]"));
 }
+
+#[test]
+fn an_entry_with_a_pattern_sets_up_every_repository_it_matches() {
+    let file = File::parse(
+        r#"
+        [[forge]]
+        name = "org"
+        kind = "gitea"
+        owners = ["acme"]
+
+        [[repository]]
+        name = "acme/special"
+        quiet_secs = 60
+        [[repository]]
+        name = "ACME/*"
+        quiet_secs = 1800
+        review_bots = ["bot"]
+        merge_queue = "gitea-mq"
+        "#,
+    )
+    .unwrap();
+    // The entry of the same name wins over a pattern; a pattern matches without case.
+    assert_eq!(file.for_repository("acme/special").act_after_secs, 60);
+    assert_eq!(file.for_repository("acme/other").act_after_secs, 1800);
+    assert_eq!(file.for_repository("elsewhere/x").act_after_secs, 600);
+    assert!(file.names("acme/anything") && !file.names("elsewhere/x"));
+    // A discovered repository takes the queue default of its forge, and a pattern's queue of the
+    // wrong kind is ignored.
+    let on_gitea = file.for_repository_on("acme/other", "org");
+    assert_eq!(on_gitea.rules.review_bots, vec!["bot"]);
+    assert!(on_gitea.queue_enabled);
+    assert!(!file.for_repository_on("nobody/x", "org").queue_enabled);
+    assert!(file.for_repository_on("nobody/x", "github").queue_enabled);
+    let wrong =
+        File::parse("[[repository]]\nname = \"a/*\"\nmerge_queue = \"gitea-mq\"\n").unwrap();
+    assert!(wrong.for_repository_on("a/b", "github").queue_enabled);
+}
+
+#[test]
+fn owners_and_patterns_in_a_forge_section_are_checked() {
+    let blank = "[[forge]]\nname = \"h\"\nkind = \"gitea\"\nowners = [\"\"]\n";
+    assert!(File::parse(blank).unwrap_err().contains("owners"));
+    let blank = "[[forge]]\nname = \"h\"\nkind = \"gitea\"\nexclude = [\" \"]\n";
+    assert!(File::parse(blank).unwrap_err().contains("exclude"));
+    // A configuration of owners only has no repository entry, and that is fine.
+    assert!(File::parse("[[forge]]\nname = \"h\"\nkind = \"gitea\"\nowners = [\"a\"]\n").is_ok());
+}

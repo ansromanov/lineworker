@@ -5,8 +5,9 @@ use lineworker::act::Writer;
 use lineworker::app::{AppTokens, RsaSigner};
 use lineworker::app_http::UreqApp;
 use lineworker::chappe::{Chappe, Ureq, read_token};
-use lineworker::config::{File, ForgeKind, Repository};
+use lineworker::config::{File, ForgeKind, ForgeSection};
 use lineworker::decide::Config;
+use lineworker::discover::{Lister, Target};
 use lineworker::forge::Forge;
 use lineworker::gitea::Gitea;
 use lineworker::github::GitHub;
@@ -123,7 +124,7 @@ fn app_from(section: &lineworker::config::AppSection, url: Option<&str>) -> Resu
 /// is the app of `[github.app]`, `apps` those of `[[forge]]` sections by lowercase name.
 fn adapter_for(
     file: &File,
-    repo: &Repository,
+    repo: &Target,
     legacy_app: Option<&App>,
     apps: &HashMap<String, App>,
 ) -> Result<Option<Box<dyn Adapter>>, String> {
@@ -177,6 +178,40 @@ fn adapter_for(
     }
 }
 
+/// The lister of a forge section's owners.
+fn lister_for(section: &ForgeSection) -> Result<Box<dyn Lister>, String> {
+    if section.app.is_some() {
+        return Err("owners are not listed through a GitHub App yet".into());
+    }
+    let from_file = |env: &[&str]| -> Result<Option<String>, String> {
+        match &section.token_file {
+            Some(path) => read_token(path).map(Some),
+            None => Ok(env.iter().find_map(|v| std::env::var(v).ok())),
+        }
+    };
+    Ok(match section.kind {
+        ForgeKind::GitHub => {
+            let api = section
+                .url
+                .clone()
+                .or_else(|| std::env::var("GITHUB_API_URL").ok());
+            Box::new(GitHub::new(
+                api.as_deref(),
+                from_file(&["GITHUB_TOKEN", "GH_TOKEN"])?,
+            ))
+        }
+        ForgeKind::Gitea => {
+            let url = match &section.url {
+                Some(url) => url.clone(),
+                None => {
+                    std::env::var("GITEA_URL").map_err(|_| "no url and GITEA_URL is not set")?
+                }
+            };
+            Box::new(Gitea::new(&url, from_file(&["GITEA_TOKEN"])?))
+        }
+    })
+}
+
 /// A GitHub adapter that signs in as the app installed on `repo`.
 fn with_app(app: &App, api: Option<&str>, repo: &str) -> Result<Option<Box<dyn Adapter>>, String> {
     let env_api = std::env::var("GITHUB_API_URL").ok();
@@ -223,8 +258,8 @@ fn run(path: &str, apply: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if file.repositories.is_empty() {
-        eprintln!("lineworker: {path} names no repository");
+    if file.repositories.is_empty() && !file.forges.iter().any(|f| !f.owners.is_empty()) {
+        eprintln!("lineworker: {path} names no repository and no forge with owners");
         return ExitCode::from(2);
     }
     // The notifier is `none` without a [chappe] section.
@@ -270,9 +305,13 @@ fn run(path: &str, apply: bool) -> ExitCode {
             }
         }
     }
-    let mut failed = 0usize;
-    for repo in &file.repositories {
-        let config = file.for_repository(&repo.name);
+    let (targets, listing_errors) = lineworker::discover::targets(&file, &lister_for);
+    for e in &listing_errors {
+        eprintln!("lineworker: {e}");
+    }
+    let mut failed = listing_errors.len();
+    for repo in &targets {
+        let config = file.for_repository_on(&repo.name, &repo.forge);
         let a = match adapter_for(&file, repo, app.as_ref(), &apps) {
             Ok(Some(a)) => a,
             Ok(None) => {
@@ -316,7 +355,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
             }
         }
     }
-    if let Some(line) = lineworker::exit::summary(failed, file.repositories.len()) {
+    if let Some(line) = lineworker::exit::summary(failed, targets.len() + listing_errors.len()) {
         eprintln!("lineworker: {line}");
     }
     if lineworker::exit::fails(failed, file.fail_on_repository_error.unwrap_or(true)) {
