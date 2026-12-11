@@ -344,3 +344,59 @@ fn a_hold_or_a_leave_chappe_refuses_is_an_error() {
         json!("steward-10")
     );
 }
+
+/// What chappe counts against its limit: the text of the notice and the address.
+fn counted(body: &Value) -> usize {
+    ["what", "why", "to", "link"]
+        .iter()
+        .map(|k| body[k].as_str().map_or(0, |s| s.chars().count()))
+        .sum()
+}
+
+#[test]
+fn a_notice_for_a_long_branch_name_fits_chappes_limit_and_keeps_the_link() {
+    let branch = format!("dependabot/github_actions/{}", "a".repeat(200));
+    let mut long = notice(To::Branch(branch.clone()));
+    long.what = format!(
+        "the pull request from {branch} needs a person: the required check `test` failed and nobody answered for a while"
+    );
+    long.why = format!(
+        "you work on {branch}, or nobody does and you are the owner; lineworker will not act on it before somebody looks. {}",
+        "more words ".repeat(20)
+    );
+    let fake = Fake::answering(&[
+        registered("steward-1a2b"),
+        (201, json!({"id": 1, "receivers": [], "route": "owner"})),
+    ]);
+    let chappe = Chappe::new(&fake);
+    assert_eq!(chappe.notice(&long), Ok(Sent::Owner));
+    let body = fake.requests.borrow()[1].2.clone().unwrap();
+    assert!(
+        counted(&body) <= NOTICE_LIMIT,
+        "{} characters",
+        counted(&body)
+    );
+    assert_eq!(body["link"], json!("https://github.com/acme/shop/pull/7"));
+    assert!(
+        body["what"].as_str().unwrap().ends_with('…')
+            || body["why"].as_str().unwrap().ends_with('…')
+    );
+}
+
+#[test]
+fn a_notice_exactly_at_the_limit_is_sent_unchanged() {
+    let mut exact = notice(To::Session("dev-2".into()));
+    let spent = counted(&json!({"to": "dev-2", "link": exact.link, "what": exact.what}));
+    exact.why = "w".repeat(NOTICE_LIMIT - spent);
+    let fake = Fake::answering(&[
+        registered("steward-1a2b"),
+        (
+            201,
+            json!({"id": 1, "receivers": [{"handle": "dev-2"}], "route": null}),
+        ),
+    ]);
+    Chappe::new(&fake).notice(&exact).unwrap();
+    let body = fake.requests.borrow()[1].2.clone().unwrap();
+    assert_eq!(counted(&body), NOTICE_LIMIT);
+    assert_eq!(body["why"].as_str().unwrap(), exact.why);
+}
