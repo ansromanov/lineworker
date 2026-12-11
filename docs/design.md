@@ -346,6 +346,37 @@ any repository failed, so a scheduler (a Kubernetes Job, a systemd unit) notices
 where a standing failure of one repository should not mark every run as failed (a Kubernetes
 Job in the `Failed` state). An unusable configuration is exit code `2` either way.
 
+### Forge servers
+
+A repository names its forge with `forge = "<name>"`. Without a `[[forge]]` section `github` and
+`gitea` are the environment's: GitHub with `GITHUB_TOKEN` (or the `[github]` section), Gitea at
+`GITEA_URL` with `GITEA_TOKEN`. A `[[forge]]` names one more server, so one run can serve several:
+
+```toml
+[[forge]]
+name = "home"                          # what a repository's `forge` says
+kind = "gitea"                         # or "github"
+url = "https://git.example.com"        # Gitea's address, or GitHub Enterprise's API address
+token_file = "/etc/lineworker/home-token"  # never an argument
+account = "lineworker"                 # the account the token acts as; only its markers are trusted
+
+[[forge]]
+name = "ghe"
+kind = "github"
+url = "https://ghe.example.com/api/v3"
+[forge.app]                            # a GitHub App instead of a token_file
+app_id = 7
+private_key_file = "/etc/lineworker/ghe-key.pem"
+
+[[repository]]
+name = "team/service"
+forge = "home"
+```
+
+A name is unique and cannot be `github` or `gitea` for the other kind. Without `url` a Gitea
+server uses `GITEA_URL`, and without `token_file` the environment's token is used. An app is
+GitHub only and excludes `token_file`. `lineworker scan` still reads the environment only.
+
 ### Authenticating to GitHub
 
 `GITHUB_TOKEN` (or `GH_TOKEN`) serves a single-owner setup. A fine-grained token has one resource
@@ -421,10 +452,6 @@ subscription's limits. Comments alone are a poor place for that: they cannot be 
 **Repositories are an explicit list.** Every repository is named in the configuration. For a
 user or an organization that adds repositories often, lineworker should discover them from the
 App's installations or from named owners, with include and exclude patterns.
-
-**Gitea is one server.** `GITEA_URL` and an environment token serve a single instance. Several
-forges need `[[forge]]` sections, each with a URL and a `token_file`, and a repository naming
-its forge.
 
 **Defaults come from one setup.** The principle: lineworker depends on no niche tool, and the
 core works fully with neutral defaults (no queue adapter, notifier `none`, empty `review_bots`,

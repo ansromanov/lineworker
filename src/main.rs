@@ -5,11 +5,12 @@ use lineworker::act::Writer;
 use lineworker::app::{AppTokens, RsaSigner};
 use lineworker::app_http::UreqApp;
 use lineworker::chappe::{Chappe, Ureq, read_token};
-use lineworker::config::{File, ForgeKind};
+use lineworker::config::{File, ForgeKind, Repository};
 use lineworker::decide::Config;
 use lineworker::forge::Forge;
 use lineworker::gitea::Gitea;
 use lineworker::github::GitHub;
+use std::collections::HashMap;
 
 const USAGE: &str = "usage: lineworker scan (--github | --gitea) OWNER/REPO [--config FILE]
        lineworker run --config FILE [--apply]
@@ -100,14 +101,17 @@ fn main() -> ExitCode {
 type App = AppTokens<UreqApp, RsaSigner>;
 
 /// Reads the app's key and sets up its tokens.
-fn app_from(section: &lineworker::config::AppSection) -> Result<App, String> {
+fn app_from(section: &lineworker::config::AppSection, url: Option<&str>) -> Result<App, String> {
     let pem = std::fs::read_to_string(&section.private_key_file).map_err(|e| {
         format!(
             "cannot read the app's key {}: {e}",
             section.private_key_file
         )
     })?;
-    let api = std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into());
+    let api = url
+        .map(str::to_string)
+        .or_else(|| std::env::var("GITHUB_API_URL").ok())
+        .unwrap_or_else(|| "https://api.github.com".into());
     Ok(AppTokens::new(
         section.app_id,
         UreqApp::new(&api),
@@ -115,23 +119,71 @@ fn app_from(section: &lineworker::config::AppSection) -> Result<App, String> {
     ))
 }
 
-/// The adapter of `repo`; `None` when the GitHub App is not installed there.
+/// The adapter of a repository; `None` when the GitHub App is not installed there. `legacy_app`
+/// is the app of `[github.app]`, `apps` those of `[[forge]]` sections by lowercase name.
 fn adapter_for(
-    kind: ForgeKind,
-    repo: &str,
-    app: Option<&App>,
     file: &File,
+    repo: &Repository,
+    legacy_app: Option<&App>,
+    apps: &HashMap<String, App>,
 ) -> Result<Option<Box<dyn Adapter>>, String> {
-    match (kind, app) {
-        (ForgeKind::GitHub, Some(app)) => {
-            let api = std::env::var("GITHUB_API_URL").ok();
-            Ok(app.for_repo(repo.trim(), now())?.map(|auth| {
-                Box::new(GitHub::new(api.as_deref(), Some(auth.token)).with_login(auth.login))
-                    as Box<dyn Adapter>
-            }))
+    let (kind, section) = file
+        .resolve(&repo.forge)
+        .ok_or_else(|| format!("unknown forge {:?}", repo.forge))?;
+    let Some(section) = section else {
+        // The default GitHub or Gitea of the environment.
+        return match (kind, legacy_app) {
+            (ForgeKind::GitHub, Some(app)) => with_app(app, None, &repo.name),
+            _ => adapter(kind, file).map(Some),
+        };
+    };
+    match kind {
+        ForgeKind::GitHub => {
+            let api = section
+                .url
+                .clone()
+                .or_else(|| std::env::var("GITHUB_API_URL").ok());
+            if let Some(app) = apps.get(&section.name.trim().to_ascii_lowercase()) {
+                return with_app(app, api.as_deref(), &repo.name);
+            }
+            let token = match &section.token_file {
+                Some(path) => Some(read_token(path)?),
+                None => std::env::var("GITHUB_TOKEN")
+                    .ok()
+                    .or_else(|| std::env::var("GH_TOKEN").ok()),
+            };
+            Ok(Some(Box::new(
+                GitHub::new(api.as_deref(), token).with_account(section.account.clone()),
+            )))
         }
-        _ => adapter(kind, file).map(Some),
+        ForgeKind::Gitea => {
+            let url = match &section.url {
+                Some(url) => url.clone(),
+                None => std::env::var("GITEA_URL").map_err(|_| {
+                    format!(
+                        "the forge {:?} has no url and GITEA_URL is not set",
+                        section.name
+                    )
+                })?,
+            };
+            let token = match &section.token_file {
+                Some(path) => Some(read_token(path)?),
+                None => std::env::var("GITEA_TOKEN").ok(),
+            };
+            Ok(Some(Box::new(
+                Gitea::new(&url, token).with_account(section.account.clone()),
+            )))
+        }
     }
+}
+
+/// A GitHub adapter that signs in as the app installed on `repo`.
+fn with_app(app: &App, api: Option<&str>, repo: &str) -> Result<Option<Box<dyn Adapter>>, String> {
+    let env_api = std::env::var("GITHUB_API_URL").ok();
+    let api = api.or(env_api.as_deref());
+    Ok(app.for_repo(repo.trim(), now())?.map(|auth| {
+        Box::new(GitHub::new(api, Some(auth.token)).with_login(auth.login)) as Box<dyn Adapter>
+    }))
 }
 
 fn adapter(kind: ForgeKind, file: &File) -> Result<Box<dyn Adapter>, String> {
@@ -194,7 +246,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
         .github
         .as_ref()
         .and_then(|g| g.app.as_ref())
-        .map(app_from)
+        .map(|a| app_from(a, None))
     {
         None => None,
         Some(Ok(app)) => Some(app),
@@ -203,10 +255,25 @@ fn run(path: &str, apply: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The apps of [[forge]] sections.
+    let mut apps = HashMap::new();
+    for section in &file.forges {
+        if let Some(section_app) = &section.app {
+            match app_from(section_app, section.url.as_deref()) {
+                Ok(a) => {
+                    apps.insert(section.name.trim().to_ascii_lowercase(), a);
+                }
+                Err(e) => {
+                    eprintln!("lineworker: forge {}: github app: {e}", section.name);
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    }
     let mut failed = 0usize;
     for repo in &file.repositories {
         let config = file.for_repository(&repo.name);
-        let a = match adapter_for(repo.forge, &repo.name, app.as_ref(), &file) {
+        let a = match adapter_for(&file, repo, app.as_ref(), &apps) {
             Ok(Some(a)) => a,
             Ok(None) => {
                 eprintln!(

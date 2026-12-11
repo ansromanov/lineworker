@@ -70,6 +70,10 @@ pub struct File {
     pub review_bots: Option<Vec<String>>,
     #[serde(default, rename = "repository")]
     pub repositories: Vec<Repository>,
+    /// Forge servers repositories can name; without any, `github` and `gitea` are the
+    /// environment's.
+    #[serde(default, rename = "forge")]
+    pub forges: Vec<ForgeSection>,
     /// The chappe notifier; `None` is the notifier `none`.
     pub chappe: Option<ChappeSection>,
     /// How lineworker authenticates to GitHub when the environment's token is not enough.
@@ -118,6 +122,10 @@ pub struct ChappeSection {
     pub wait_secs: Option<i64>,
 }
 
+fn default_forge() -> String {
+    "github".into()
+}
+
 /// Where a repository lives.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -125,6 +133,24 @@ pub enum ForgeKind {
     #[default]
     GitHub,
     Gitea,
+}
+
+/// A forge server: where its API is, how lineworker signs in, which account it acts as. A
+/// repository names it with `forge = "<name>"`; `github` and `gitea` still mean the default
+/// GitHub and Gitea of the environment (`GITHUB_TOKEN`, `GITEA_URL`, `GITEA_TOKEN`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ForgeSection {
+    pub name: String,
+    pub kind: ForgeKind,
+    /// The server's address: the Gitea URL, or the API URL of GitHub Enterprise.
+    pub url: Option<String>,
+    /// A file with the token, so it never appears in an argument.
+    pub token_file: Option<String>,
+    /// The account the token acts as; see `[github] account`.
+    pub account: Option<String>,
+    /// A GitHub App instead of a token (GitHub only).
+    pub app: Option<AppSection>,
 }
 
 /// The merge queue lineworker queues a green pull request into.
@@ -165,8 +191,9 @@ impl MergeQueue {
 pub struct Repository {
     /// `owner/name`, compared without case.
     pub name: String,
-    #[serde(default)]
-    pub forge: ForgeKind,
+    /// The name of a `[[forge]]`, or `github` / `gitea` for the default of that kind.
+    #[serde(default = "default_forge")]
+    pub forge: String,
     /// The queue to queue into: `none`, `forge` (GitHub's auto-merge or merge queue; the
     /// default for GitHub) or `gitea-mq` (Gitea only; Gitea's default is `none`).
     pub merge_queue: Option<MergeQueue>,
@@ -227,6 +254,7 @@ impl File {
         {
             return Err("the configuration has an empty entry in review_bots".into());
         }
+        file.check_forges()?;
         let methods = std::iter::once(&file.merge_method)
             .chain(file.repositories.iter().map(|r| &r.merge_method))
             .flatten();
@@ -302,12 +330,18 @@ impl File {
                     r.name
                 ));
             }
+            let Some((kind, _)) = file.resolve(&r.forge) else {
+                return Err(format!(
+                    "{:?} names the forge {:?}, which is neither `github`, `gitea` nor a [[forge]]",
+                    r.name, r.forge
+                ));
+            };
             if let Some(q) = r.merge_queue
-                && !q.fits(r.forge)
+                && !q.fits(kind)
             {
                 return Err(format!(
-                    "the merge_queue of {:?} does not fit its forge ({:?}): use `forge` on GitHub and `gitea-mq` on Gitea, or `none`",
-                    r.name, r.forge
+                    "the merge_queue of {:?} does not fit its forge ({kind:?}): use `forge` on GitHub and `gitea-mq` on Gitea, or `none`",
+                    r.name
                 ));
             }
             if r.quiet_secs.is_some_and(|s| s < 0) {
@@ -329,6 +363,72 @@ impl File {
     /// Whether the file says anything about `repo`.
     pub fn names(&self, repo: &str) -> bool {
         self.repository(repo).is_some()
+    }
+
+    /// The kind and the section of the forge a repository names: a `[[forge]]` of that name, or
+    /// the default GitHub or Gitea (no section).
+    pub fn resolve(&self, forge: &str) -> Option<(ForgeKind, Option<&ForgeSection>)> {
+        let forge = forge.trim();
+        if let Some(s) = self
+            .forges
+            .iter()
+            .find(|s| s.name.trim().eq_ignore_ascii_case(forge))
+        {
+            return Some((s.kind, Some(s)));
+        }
+        match forge.to_ascii_lowercase().as_str() {
+            "github" => Some((ForgeKind::GitHub, None)),
+            "gitea" => Some((ForgeKind::Gitea, None)),
+            _ => None,
+        }
+    }
+
+    /// The kind of a repository's forge (valid once the file is parsed).
+    pub fn kind_of(&self, r: &Repository) -> ForgeKind {
+        self.resolve(&r.forge).map_or(ForgeKind::GitHub, |(k, _)| k)
+    }
+
+    fn check_forges(&self) -> Result<(), String> {
+        for (i, f) in self.forges.iter().enumerate() {
+            let name = f.name.trim();
+            if name.is_empty() {
+                return Err("a [[forge]] has an empty name".into());
+            }
+            if self.forges[..i]
+                .iter()
+                .any(|o| o.name.trim().eq_ignore_ascii_case(name))
+            {
+                return Err(format!("the configuration names the forge {name:?} twice"));
+            }
+            let own_kind = match name.to_ascii_lowercase().as_str() {
+                "github" => Some(ForgeKind::GitHub),
+                "gitea" => Some(ForgeKind::Gitea),
+                _ => None,
+            };
+            if own_kind.is_some_and(|k| k != f.kind) {
+                return Err(format!(
+                    "the forge {name:?} is of kind {:?}: that name belongs to the other kind",
+                    f.kind
+                ));
+            }
+            let blank = |v: &Option<String>| v.as_deref().is_some_and(|s| s.trim().is_empty());
+            if blank(&f.url) || blank(&f.token_file) || blank(&f.account) {
+                return Err(format!(
+                    "the forge {name:?} has an empty url, token_file or account"
+                ));
+            }
+            if f.app.is_some() && f.kind != ForgeKind::GitHub {
+                return Err(format!(
+                    "the forge {name:?} has an app, which only GitHub has"
+                ));
+            }
+            if f.app.is_some() && f.token_file.is_some() {
+                return Err(format!(
+                    "the forge {name:?} has both an app and a token_file"
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn repository(&self, repo: &str) -> Option<&Repository> {
@@ -381,7 +481,7 @@ impl File {
             }
             config.queue_enabled = r
                 .merge_queue
-                .unwrap_or_else(|| MergeQueue::default_for(r.forge))
+                .unwrap_or_else(|| MergeQueue::default_for(self.kind_of(r)))
                 != MergeQueue::None;
             let infra = &mut config.infrastructure;
             if let Some(secs) = r.infrastructure_fast_failure_secs {
@@ -510,7 +610,7 @@ mod tests {
             Vec::<String>::new()
         );
         assert!(File::parse("[[repository]]\nname = \"a/b\"\nreview_marker = \" \"\n").is_err());
-        let forges: Vec<_> = file.repositories.iter().map(|r| r.forge).collect();
+        let forges: Vec<_> = file.repositories.iter().map(|r| file.kind_of(r)).collect();
         assert_eq!(forges, vec![ForgeKind::Gitea, ForgeKind::GitHub]);
         assert_eq!(Config::default().label, "lineworker: needs a person");
         assert!(File::parse("merge_method = \"fast\"\n").is_err());
@@ -531,6 +631,78 @@ mod tests {
         assert!(File::parse(blank).unwrap_err().contains("empty"));
         let negative = "[[repository]]\nname = \"a/b\"\ninfrastructure_fast_failure_secs = -1\n";
         assert!(File::parse(negative).unwrap_err().contains("negative"));
+    }
+
+    #[test]
+    fn repositories_name_the_forge_server_they_live_on() {
+        let file = File::parse(
+            r#"
+            [[forge]]
+            name = "home"
+            kind = "gitea"
+            url = "https://git.example.com"
+            token_file = "/etc/lineworker/home-token"
+            account = "lineworker"
+            [[forge]]
+            name = "work"
+            kind = "gitea"
+            url = "https://git.work.example"
+            [[forge]]
+            name = "ghe"
+            kind = "github"
+            url = "https://ghe.example/api/v3"
+            [forge.app]
+            app_id = 7
+            private_key_file = "/k.pem"
+
+            [[repository]]
+            name = "a/b"
+            forge = "home"
+            [[repository]]
+            name = "a/c"
+            forge = "work"
+            [[repository]]
+            name = "a/d"
+            forge = "ghe"
+            [[repository]]
+            name = "a/e"
+            [[repository]]
+            name = "a/f"
+            forge = "gitea"
+            "#,
+        )
+        .unwrap();
+        let kinds: Vec<_> = file.repositories.iter().map(|r| file.kind_of(r)).collect();
+        use ForgeKind::*;
+        assert_eq!(kinds, vec![Gitea, Gitea, GitHub, GitHub, Gitea]);
+        let (_, home) = file.resolve("HOME").unwrap();
+        assert_eq!(home.unwrap().account.as_deref(), Some("lineworker"));
+        // `github` and `gitea` without a section are the environment's.
+        assert!(file.resolve("gitea").unwrap().1.is_none());
+        assert!(file.resolve("nowhere").is_none());
+        // The queue default follows the kind of the named server.
+        assert!(!file.for_repository("a/b").queue_enabled);
+        assert!(file.for_repository("a/d").queue_enabled);
+    }
+
+    #[test]
+    fn a_forge_section_is_checked() {
+        let repo = "[[repository]]\nname = \"a/b\"\nforge = \"nowhere\"\n";
+        assert!(File::parse(repo).unwrap_err().contains("nowhere"));
+        let twice = "[[forge]]\nname = \"h\"\nkind = \"gitea\"\n[[forge]]\nname = \"H\"\nkind = \"gitea\"\n";
+        assert!(File::parse(twice).unwrap_err().contains("twice"));
+        let steals = "[[forge]]\nname = \"gitea\"\nkind = \"github\"\n";
+        assert!(File::parse(steals).unwrap_err().contains("other kind"));
+        let app = "[[forge]]\nname = \"h\"\nkind = \"gitea\"\n[forge.app]\napp_id = 1\nprivate_key_file = \"k\"\n";
+        assert!(File::parse(app).unwrap_err().contains("only GitHub"));
+        let both = "[[forge]]\nname = \"h\"\nkind = \"github\"\ntoken_file = \"t\"\n[forge.app]\napp_id = 1\nprivate_key_file = \"k\"\n";
+        assert!(File::parse(both).unwrap_err().contains("both"));
+        let blank = "[[forge]]\nname = \"h\"\nkind = \"gitea\"\nurl = \" \"\n";
+        assert!(File::parse(blank).unwrap_err().contains("empty"));
+        assert!(File::parse("[[forge]]\nname = \"h\"\nkind = \"gitea\"\ntoken = \"x\"\n").is_err());
+        // A named merge queue must fit the kind of the named server.
+        let queue = "[[forge]]\nname = \"h\"\nkind = \"gitea\"\n[[repository]]\nname = \"a/b\"\nforge = \"h\"\nmerge_queue = \"forge\"\n";
+        assert!(File::parse(queue).unwrap_err().contains("merge_queue"));
     }
 
     #[test]
