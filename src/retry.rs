@@ -131,6 +131,8 @@ pub fn limits_of<B>(res: &ureq::http::Response<B>) -> Limits {
 /// A read through `op`, repeated on connection errors and, with the real clock, while rate
 /// limited. A failure is the message `GET {path}: ...`.
 pub fn get<B>(
+    forge: &str,
+    etag_sent: bool,
     path: &str,
     mut op: impl FnMut() -> Result<ureq::http::Response<B>, ureq::Error>,
 ) -> Result<ureq::http::Response<B>, String> {
@@ -140,7 +142,17 @@ pub fn get<B>(
             .map_or(0, |d| d.as_secs() as i64)
     };
     paced(now, std::thread::sleep, || {
-        let res = read(&mut op).map_err(|e| format!("GET {path}: {e}"))?;
+        let res = read(&mut op).map_err(|e| {
+            crate::metrics::failed_request(forge);
+            format!("GET {path}: {e}")
+        })?;
+        // Every answer is counted, a rate-limited one that is waited out too.
+        let status = res.status().as_u16();
+        crate::metrics::request(
+            forge,
+            status,
+            crate::metrics::Conditional::of(etag_sent, status),
+        );
         let limits = limits_of(&res);
         Ok((res, limits))
     })

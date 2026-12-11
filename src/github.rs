@@ -166,7 +166,7 @@ impl GitHub {
 
     fn get_text(&self, path: &str) -> Result<String, String> {
         let send = |etag: Option<&str>| -> Result<crate::cache::Reply, String> {
-            let mut res = crate::retry::get(path, || {
+            let mut res = crate::retry::get("github", etag.is_some(), path, || {
                 let mut req = self.request(path);
                 if let Some(e) = etag {
                     req = req.header("If-None-Match", e);
@@ -174,11 +174,6 @@ impl GitHub {
                 req.call()
             })?;
             let status = res.status().as_u16();
-            crate::metrics::request(
-                "github",
-                status,
-                crate::metrics::Conditional::of(etag.is_some(), status),
-            );
             Ok(crate::cache::Reply {
                 status,
                 etag: crate::cache::etag_of(&res),
@@ -344,6 +339,11 @@ impl Forge for GitHub {
         let id = check.log_ref.as_deref()?;
         let path = format!("/repos/{repo}/actions/jobs/{id}/logs");
         let mut res = self.request(&path).call().ok()?;
+        crate::metrics::request(
+            "github",
+            res.status().as_u16(),
+            crate::metrics::Conditional::None,
+        );
         if !res.status().is_success() {
             return None;
         }

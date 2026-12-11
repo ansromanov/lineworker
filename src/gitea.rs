@@ -59,7 +59,7 @@ impl Gitea {
 
     pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
         let send = |etag: Option<&str>| -> Result<crate::cache::Reply, String> {
-            let mut res = crate::retry::get(path, || {
+            let mut res = crate::retry::get("gitea", etag.is_some(), path, || {
                 let mut req = self
                     .agent
                     .get(format!("{}{path}", self.api))
@@ -74,11 +74,6 @@ impl Gitea {
                 req.call()
             })?;
             let status = res.status().as_u16();
-            crate::metrics::request(
-                "gitea",
-                status,
-                crate::metrics::Conditional::of(etag.is_some(), status),
-            );
             Ok(crate::cache::Reply {
                 status,
                 etag: crate::cache::etag_of(&res),

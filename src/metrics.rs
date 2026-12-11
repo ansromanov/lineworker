@@ -52,11 +52,13 @@ impl Registry {
     }
 
     fn family(&mut self, name: &'static str, kind: Kind, help: &'static str) -> &mut Family {
-        self.families.entry(name).or_insert_with(|| Family {
+        let family = self.families.entry(name).or_insert_with(|| Family {
             kind,
             help,
             series: BTreeMap::new(),
-        })
+        });
+        debug_assert_eq!(family.kind, kind, "{name} is used as two kinds of metric");
+        family
     }
 
     /// Adds `by` to a counter.
@@ -173,6 +175,20 @@ pub fn request(forge: &str, status: u16, conditional: Conditional) {
             ("forge", forge),
             ("status", &status.to_string()),
             ("conditional", conditional.label()),
+        ],
+        1.0,
+    );
+}
+
+/// Records a request that got no answer at all (refused, reset, timed out): `status="error"`.
+pub fn failed_request(forge: &str) {
+    add(
+        FORGE_REQUESTS,
+        FORGE_REQUESTS_HELP,
+        &[
+            ("forge", forge),
+            ("status", "error"),
+            ("conditional", "none"),
         ],
         1.0,
     );

@@ -64,3 +64,32 @@ fn the_summary_counts_hits_of_conditional_reads_and_all_requests() {
         "cache: 0 of 0 conditional reads were 304; requests used: 0"
     );
 }
+
+#[test]
+#[should_panic(expected = "two kinds of metric")]
+fn a_name_cannot_be_two_kinds_of_metric() {
+    let mut r = Registry::new();
+    r.add("lineworker_k", "K.", &[], 1.0);
+    r.set("lineworker_k", "K.", &[], 1.0);
+}
+
+#[test]
+fn every_answer_and_every_failure_is_counted_by_the_read_path() {
+    // A rate-limited answer that is waited out and the one after it are two requests.
+    let calls = std::cell::Cell::new(0);
+    let res = crate::retry::get("testforge", true, "/x", || {
+        calls.set(calls.get() + 1);
+        let status = if calls.get() == 1 { 429 } else { 304 };
+        Ok(ureq::http::Response::builder()
+            .status(status)
+            .header("retry-after", "0")
+            .body(())
+            .unwrap())
+    })
+    .unwrap();
+    assert_eq!(res.status(), 304);
+    let seen = |s: &str| global().sum(FORGE_REQUESTS, &[("forge", "testforge"), ("status", s)]);
+    assert_eq!((seen("429"), seen("304")), (1.0, 1.0));
+    failed_request("testforge");
+    assert_eq!(seen("error"), 1.0);
+}
