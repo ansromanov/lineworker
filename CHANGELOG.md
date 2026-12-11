@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.8.0 (2026-12-11)
+
+### Documentation
+- ADR 0001, planner, executor and state store (#105)
+- Deployment examples, a kustomize base and a systemd timer (#108)
+- Make lineworker friendly to newcomers and contributors (#118)
+- An mdBook site, built in CI and deployed to GitHub Pages (#122)
+
+### Features
+- [model] section, API key by default and subscription only as an explicit personal mode (#107)
+- Reads wait for a rate limit instead of failing (#109)
+- A generic webhook notifier (#110)
+
 ## v0.7.0 (2026-12-11)
 
 ### Bug fixes
