@@ -87,6 +87,10 @@ impl Cache {
     }
 
     /// Writes what this run used to the file (atomically); `Ok` and nothing for a memory cache.
+    /// What was used then becomes the baseline and the next pass starts with nothing used, so in
+    /// a long-running process an entry nobody reads any more is dropped at the next save.
+    /// What was used then becomes the baseline and the next pass starts with nothing used, so in
+    /// a long-running process an entry nobody reads any more is dropped at the next save.
     pub fn save(&self) -> Result<(), String> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -100,6 +104,8 @@ impl Cache {
             }
             entries.insert(k.clone(), e.clone());
         }
+        // The next pass starts from what this one used.
+        *lock(&self.loaded) = std::mem::take(&mut *lock(&self.used));
         let text =
             serde_json::to_string(&Stored { v: 1, entries }).map_err(|e| format!("cache: {e}"))?;
         let tmp = path.with_extension("tmp");

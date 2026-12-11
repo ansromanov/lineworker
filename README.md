@@ -200,6 +200,12 @@ ConfigMap, an egress `NetworkPolicy`) and [`deploy/systemd`](deploy/systemd) a s
 both are checked in CI. Egress it needs: `api.github.com` on 443, your Gitea, and a notifier if
 configured.
 
+To watch it, `lineworker serve --config FILE` runs the same pass every `--interval` (default 5m)
+and serves Prometheus metrics on `/metrics` and `/healthz` (default `127.0.0.1:9464`; another
+address needs `--allow-remote`, the page has no authentication). In batch,
+`lineworker run --metrics-file PATH` writes the metrics for node-exporter's textfile collector.
+See [Metrics and serve](docs/design.md#metrics-and-serve).
+
 ## Status
 
 Early (0.x) and honest about it. Today lineworker detects and classifies, queues green pull

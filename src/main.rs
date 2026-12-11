@@ -11,10 +11,12 @@ use lineworker::discover::{Lister, Target};
 use lineworker::forge::Forge;
 use lineworker::gitea::Gitea;
 use lineworker::github::GitHub;
+use lineworker::serve::Flags;
 use std::collections::HashMap;
 
 const USAGE: &str = "usage: lineworker scan (--github | --gitea) OWNER/REPO [--config FILE]
-       lineworker run --config FILE [--apply]
+       lineworker run --config FILE [--apply] [--metrics-file PATH]
+       lineworker serve --config FILE [--apply] [--interval 5m] [--listen ADDR] [--allow-remote]
        lineworker [--version | --help]
 
 scan    What lineworker would do about each open pull request of a repository: which are
@@ -35,7 +37,13 @@ run     For every repository of the configuration: the report of scan, then what
         With a [chappe] section in the configuration it first asks chappe who works on
         the pull request's branch, tells a working session and waits (see docs/design.md);
         the token is read from the section's token_file. Without --apply nothing is
-        written, to the forge or to chappe.";
+        written, to the forge or to chappe. --metrics-file writes the metrics of the run in
+        Prometheus text format (for node-exporter's textfile collector) after it.
+
+serve   The same pass every --interval (default 5m; the configuration is read again each
+        time) and, on --listen (default 127.0.0.1:9464), /metrics (Prometheus), /healthz and
+        a page. A non-loopback address needs --allow-remote: the page has no authentication
+        of its own. See docs/adr/0002-observability-and-serve-mode.md.";
 
 /// A forge lineworker reads from and writes to.
 trait Adapter: Forge + Writer {}
@@ -53,8 +61,25 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
-        ["run", "--config", path, rest @ ..] if matches!(rest, [] | ["--apply"]) => {
-            run(path, !rest.is_empty())
+        [command @ ("run" | "serve"), "--config", path, rest @ ..] => {
+            let flags = Flags::parse(rest).and_then(|f| {
+                let serve_only = f.interval.is_some() || f.listen.is_some() || f.allow_remote;
+                if *command == "run" && serve_only {
+                    Err("--interval, --listen and --allow-remote belong to serve".to_string())
+                } else if *command == "serve" && f.metrics_file.is_some() {
+                    Err("--metrics-file belongs to run (serve has /metrics)".to_string())
+                } else {
+                    Ok(f)
+                }
+            });
+            match flags {
+                Ok(f) if *command == "run" => run(path, &f),
+                Ok(f) => serve(path, &f),
+                Err(e) => {
+                    eprintln!("lineworker: {e}\n\n{USAGE}");
+                    ExitCode::from(2)
+                }
+            }
         }
         ["scan", forge, repo, rest @ ..] if matches!(*forge, "--github" | "--gitea") => {
             let setup = (|| {
@@ -262,7 +287,17 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-fn run(path: &str, apply: bool) -> ExitCode {
+/// What a pass over every repository came to.
+struct Pass {
+    failed: usize,
+    repositories: usize,
+    cache_on: bool,
+    fail_on_error: bool,
+}
+
+/// One pass over every repository of the configuration; `Err` when the configuration or the
+/// setup is unusable (already printed).
+fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     let file = match std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {path}: {e}"))
         .and_then(|text| File::parse(&text))
@@ -270,7 +305,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
         Ok(file) => file,
         Err(e) => {
             eprintln!("lineworker: {e}");
-            return ExitCode::from(2);
+            return Err(());
         }
     };
     if file.repositories.is_empty()
@@ -280,7 +315,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
             .any(|f| !f.owners.is_empty() || f.discover.is_some())
     {
         eprintln!("lineworker: {path} names no repository and no forge with owners");
-        return ExitCode::from(2);
+        return Err(());
     }
     // The notifier is `none` without a [chappe] section.
     let chappe = match &file.chappe {
@@ -289,7 +324,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
             Ok(token) => Some(Chappe::new(Ureq::new(&c.url, token))),
             Err(e) => {
                 eprintln!("lineworker: chappe: {e}");
-                return ExitCode::from(2);
+                return Err(());
             }
         },
     };
@@ -301,7 +336,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
             )),
             Err(e) => {
                 eprintln!("lineworker: webhook: {e}");
-                return ExitCode::from(2);
+                return Err(());
             }
         },
     };
@@ -330,7 +365,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
         Some(Ok(app)) => Some(app),
         Some(Err(e)) => {
             eprintln!("lineworker: github app: {e}");
-            return ExitCode::from(2);
+            return Err(());
         }
     };
     // The apps of [[forge]] sections.
@@ -343,7 +378,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("lineworker: forge {}: github app: {e}", section.name);
-                    return ExitCode::from(2);
+                    return Err(());
                 }
             }
         }
@@ -407,17 +442,102 @@ fn run(path: &str, apply: bool) -> ExitCode {
     if let Some(Err(e)) = lineworker::cache::global().map(|c| c.save()) {
         eprintln!("lineworker: {e}");
     }
-    if let Some(line) = lineworker::exit::summary(failed, targets.len() + listing_errors.len()) {
+    Ok(Pass {
+        failed,
+        repositories: targets.len() + listing_errors.len(),
+        cache_on: file.cache_file.is_some(),
+        fail_on_error: file.fail_on_repository_error.unwrap_or(true),
+    })
+}
+
+/// Prints the summary of a pass, records it in the metrics and says whether it failed.
+fn finish(p: &Pass, seconds: f64) -> bool {
+    if let Some(line) = lineworker::exit::summary(p.failed, p.repositories) {
         eprintln!("lineworker: {line}");
     }
     eprintln!(
         "lineworker: {}",
-        lineworker::metrics::process_summary(file.cache_file.is_some())
+        lineworker::metrics::process_summary(p.cache_on)
     );
-    if lineworker::exit::fails(failed, file.fail_on_repository_error.unwrap_or(true)) {
+    lineworker::metrics::pass_finished(p.failed == 0, seconds, p.failed, now());
+    lineworker::metrics::publish_pull_requests();
+    lineworker::exit::fails(p.failed, p.fail_on_error)
+}
+
+/// `lineworker run`: one pass.
+fn run(path: &str, flags: &Flags) -> ExitCode {
+    lineworker::metrics::build_info(lineworker::version(), "run");
+    let started = std::time::Instant::now();
+    lineworker::serve::pass_started(now());
+    let Ok(p) = pass(path, flags.apply) else {
+        return ExitCode::from(2);
+    };
+    let failed = finish(&p, started.elapsed().as_secs_f64());
+    if let Some(file) = &flags.metrics_file
+        && let Err(e) = lineworker::serve::write_metrics_file(file, &lineworker::metrics::render())
+    {
+        eprintln!("lineworker: {e}");
+    }
+    if failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// `lineworker serve`: the same pass on a timer, and `/metrics`, `/healthz` and `/` over HTTP.
+fn serve(path: &str, flags: &Flags) -> ExitCode {
+    let setup = (|| {
+        let interval = lineworker::serve::parse_interval(
+            flags
+                .interval
+                .as_deref()
+                .unwrap_or(lineworker::serve::DEFAULT_INTERVAL),
+        )?;
+        let addr = lineworker::serve::check_listen(
+            flags
+                .listen
+                .as_deref()
+                .unwrap_or(lineworker::serve::DEFAULT_LISTEN),
+            flags.allow_remote,
+        )?;
+        let listener = std::net::TcpListener::bind(addr)
+            .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+        Ok::<_, String>((interval, addr, listener))
+    })();
+    let (interval, addr, listener) = match setup {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("lineworker: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    lineworker::metrics::build_info(lineworker::version(), "serve");
+    eprintln!(
+        "lineworker: serving on http://{addr} every {} s",
+        interval.as_secs()
+    );
+    std::thread::spawn(move || {
+        lineworker::http::serve(
+            listener,
+            std::sync::Arc::new(move |p: &str| lineworker::serve::route(p, now(), interval)),
+        )
+    });
+    let mut first = true;
+    loop {
+        let started = std::time::Instant::now();
+        lineworker::serve::pass_started(now());
+        match pass(path, flags.apply) {
+            Ok(p) => {
+                finish(&p, started.elapsed().as_secs_f64());
+            }
+            // A bad configuration at start is fatal; later (the file is read every pass) it is a
+            // failed pass, and the server keeps the last good picture until it is fixed.
+            Err(()) if first => return ExitCode::from(2),
+            Err(()) => lineworker::metrics::pass_setup_failed(started.elapsed().as_secs_f64()),
+        }
+        first = false;
+        std::thread::sleep(interval);
     }
 }
 
