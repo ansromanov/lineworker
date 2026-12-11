@@ -14,7 +14,16 @@
 
 When AI agents open pull requests, the agent that opened one is often gone by the time it breaks.
 The pull request then sits red, in conflict, or out of the merge queue until someone looks.
-lineworker is the one who looks, on a timer. It works with **GitHub** and **Gitea**.
+lineworker is the one who looks, on a timer. It works with **GitHub** (first) and **Gitea**.
+
+- **Who it is for:** anyone who runs AI agents (or a busy team) that open pull requests on GitHub
+  or Gitea and wants the stuck ones noticed without watching them: maintainers of one repository
+  and people running a fleet of them.
+- **What it never does:** merge, approve, resolve a review thread, force-push or change branch
+  protection. It queues a green pull request, reruns an infrastructure failure once, and hands the
+  rest to a person with one label and one comment.
+- **Status:** 0.x. Detection, queueing, reruns and hand-overs work; repairing a conflict or a
+  failing check (with or without a model) is not built yet. See the [roadmap](ROADMAP.md).
 
 ## What it does
 
@@ -68,12 +77,23 @@ cargo install --git https://github.com/ansromanov/lineworker
 
 ## Quick start
 
-1. See what it would do for one repository. This only reads:
+Five minutes, on a repository of your own or someone else's, GitHub first.
+
+1. Look first, with no token and nothing written. A public repository can be read without one
+   (60 requests an hour):
 
    ```bash
-   GITHUB_TOKEN=... lineworker scan --github owner/repo
+   lineworker scan --github owner/repo
+   ```
+
+   With a token (`GITHUB_TOKEN` or `GH_TOKEN`, read access to pull requests and checks) the limit
+   is far higher and private repositories work. For Gitea:
+
+   ```bash
    GITEA_URL=https://gitea.example.com GITEA_TOKEN=... lineworker scan --gitea owner/repo
    ```
+
+   The output looks like this (an example):
 
    ```text
    acme/shop · default branch main: green
@@ -85,7 +105,9 @@ cargo install --git https://github.com/ansromanov/lineworker
      skipped: not ready (title)
    ```
 
-2. Write a configuration for every repository you want watched (`lineworker.toml`):
+2. Write a configuration for every repository you want watched (`lineworker.toml`); the
+   [Authentication](#authentication) section says how to run as a GitHub App instead of with a
+   personal token:
 
    ```toml
    [[repository]]
@@ -103,8 +125,10 @@ cargo install --git https://github.com/ansromanov/lineworker
    lineworker run --config lineworker.toml --apply   # writes: queue, rerun, label, comment
    ```
 
-   Without `--apply` nothing is written, to a forge or to chappe. Schedule the second command
-   (every five minutes is a good start); a run is one pass and exits.
+   Without `--apply` nothing is written, to a forge or to a notifier. Read a dry run for a few
+   days before adding `--apply`. Schedule the second command (every five minutes is a good
+   start; a run is one pass and exits): ready-made examples for Kubernetes and systemd are in
+   [`deploy/`](deploy).
 
 Every option of the configuration is documented in
 [docs/design.md](docs/design.md#configuration): per-repository merge method, which review bots'
@@ -168,65 +192,45 @@ token_file = "/etc/lineworker/chappe-token"
 
 See [Telling the author](docs/design.md#telling-the-author-chappe).
 
-## Run in Kubernetes
+## Run on a schedule
 
-Ready-made examples are in [`deploy/kubernetes`](deploy/kubernetes) (a kustomize base) and
-[`deploy/systemd`](deploy/systemd) (a service and timer), both dry runs.
-
-A `CronJob` with `concurrencyPolicy: Forbid` fits, because a run is one stateless pass:
-
-```yaml
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: lineworker
-spec:
-  schedule: "*/5 * * * *"
-  concurrencyPolicy: Forbid
-  jobTemplate:
-    spec:
-      backoffLimit: 0
-      activeDeadlineSeconds: 240
-      template:
-        spec:
-          restartPolicy: Never
-          containers:
-            - name: lineworker
-              image: ghcr.io/ansromanov/lineworker:<version>
-              args: ["run", "--config", "/config/lineworker.toml"]   # add --apply to let it act
-              envFrom: [{ secretRef: { name: lineworker } }]          # GITHUB_TOKEN, GITEA_URL, GITEA_TOKEN
-              volumeMounts: [{ name: config, mountPath: /config }]    # a ConfigMap with lineworker.toml
-              securityContext:
-                allowPrivilegeEscalation: false
-                readOnlyRootFilesystem: true
-                capabilities: { drop: [ALL] }
-          volumes:
-            - name: config
-              configMap: { name: lineworker-config }
-```
-
-Egress it needs: `api.github.com` on 443, your Gitea, and chappe if configured.
+A run is one stateless pass (state lives in marked pull request comments), so a timer is all it
+needs. [`deploy/kubernetes`](deploy/kubernetes) is a kustomize base (a dry-run `CronJob`, a
+ConfigMap, an egress `NetworkPolicy`) and [`deploy/systemd`](deploy/systemd) a service and timer;
+both are checked in CI. Egress it needs: `api.github.com` on 443, your Gitea, and a notifier if
+configured.
 
 ## Status
 
-Early, and honest about it. Today lineworker detects and classifies, queues green pull requests,
-reruns infrastructure failures, hands over what it cannot do, and tells the author's session through
-chappe. Planned next: conflict repair without a model (lock files, generated files), then a repair
-with Claude Code in a clean workspace, with budgets and usage accounting. The design and the
-reasoning behind it are in [docs/design.md](docs/design.md). Without a notifier the only guard against
-acting on a branch someone is working on is the quiet time; see
-[Running without a notifier](docs/design.md#running-without-a-notifier). What is still missing for other
-setups (several Gitea servers, discovery of repositories, neutral defaults) is in
-[Known gaps](docs/design.md#known-gaps).
+Early (0.x) and honest about it. Today lineworker detects and classifies, queues green pull
+requests, reruns infrastructure failures, hands over what it cannot do, discovers repositories
+from owners or a GitHub App's installations, serves several forge servers, and can tell the
+author's session through chappe or post hand-overs to a webhook. Not built yet: conflict repair
+without a model, repair with Claude Code, a review step, conditional requests across runs. The
+plan is in [ROADMAP.md](ROADMAP.md); the design and the reasoning are in
+[docs/design.md](docs/design.md) (see [Known gaps](docs/design.md#known-gaps) for what a public
+tool still lacks). Without a notifier the only guard against acting on a branch someone is
+working on is the quiet time; see
+[Running without a notifier](docs/design.md#running-without-a-notifier).
+
+GitHub is supported first and Gitea second: a feature is built and tested on GitHub, then on
+Gitea, and where Gitea cannot do something (rerunning a check has no API) the docs say so.
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report
-security problems privately ([SECURITY.md](SECURITY.md)).
+Bug reports, ideas and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately
+([SECURITY.md](SECURITY.md)).
 
 ```bash
 just check   # fmt, clippy, tests: the same gate as CI
 ```
+
+## Related projects
+
+- [mantis](https://github.com/ansromanov/mantis): a terminal file tree viewer for reviewing what
+  agents change.
+- [chappe](https://github.com/ansromanov/chappe): a coordination chat for AI agents.
 
 ## License
 
