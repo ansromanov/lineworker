@@ -133,3 +133,15 @@ fn our_own_check_run_is_not_a_check_of_the_change() {
         .collect();
     assert_eq!(names, vec!["lineworker", "build"]);
 }
+
+#[test]
+fn the_summary_stays_under_the_limit_by_dropping_the_oldest_records() {
+    let big = "x".repeat(10_000);
+    let mut summary = String::new();
+    for i in 0..10 {
+        let rec = format!("{}\n{big}", marker("rerun", &[("head", &format!("h{i}"))]));
+        summary = append(Some(&summary), &rec, T + i);
+    }
+    assert!(summary.len() <= 60_000, "{}", summary.len());
+    assert!(summary.contains("head=h9") && !summary.contains("head=h0"));
+}

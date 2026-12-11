@@ -32,15 +32,26 @@ pub fn enabled() -> bool {
 pub const NAME: &str = "lineworker";
 /// Between two records in the summary.
 const SEP: &str = "\n\n---\n\n";
+/// Below GitHub's 65535-character limit of a check run summary.
+const MAX_SUMMARY: usize = 60_000;
 const AT: &str = "<!-- lineworker-at:";
 
 /// Appends a record, stamped with the time it was written, to the summary so far.
 pub fn append(existing: Option<&str>, body: &str, at: Time) -> String {
     let record = format!("{}\n{AT} {at} -->", body.trim_end());
-    match existing.map(str::trim).filter(|e| !e.is_empty()) {
-        Some(e) => format!("{e}{SEP}{record}"),
-        None => record,
+    let mut blocks: Vec<&str> = existing
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(|e| e.split(SEP).collect())
+        .unwrap_or_default();
+    blocks.push(&record);
+    // GitHub refuses a longer summary: the oldest records go first.
+    while blocks.len() > 1
+        && blocks.iter().map(|b| b.len() + SEP.len()).sum::<usize>() > MAX_SUMMARY
+    {
+        blocks.remove(0);
     }
+    blocks.join(SEP)
 }
 
 /// The records of a check-run listing written by the app `slug`: `(record, time)`.
