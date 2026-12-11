@@ -154,10 +154,10 @@ fn count_batch(writes: &[Write], result: &Result<Done, Refused<'_>>) {
 }
 
 /// How a line of the report ended, for the page.
-fn outcome_of(apply: bool, line: &str) -> &'static str {
+fn outcome_of(apply: bool, line: &str, failed: bool) -> &'static str {
     if !apply {
         "would"
-    } else if line.starts_with("did ") {
+    } else if line.starts_with("did ") && !failed {
         "did"
     } else {
         "failed"
@@ -186,6 +186,7 @@ pub fn run(
     let mut failures = 0;
     let mut lines = String::new();
     for item in &planned.items {
+        let failures_before = failures;
         match item {
             Item::MainRed { branch, notice } => {
                 if notice.is_ok() {
@@ -213,12 +214,20 @@ pub fn run(
                     number: 0,
                     url: String::new(),
                     what: what.clone(),
-                    outcome: outcome_of(apply, &line).into(),
+                    outcome: outcome_of(apply, &line, failures > failures_before).into(),
                 });
                 lines.push_str(&format!("{branch}: {line}\n"));
             }
             Item::Skipped { number, why } => {
                 crate::metrics::action("leave_alone", "skipped", 1);
+                crate::stats::global().action(crate::stats::ActionRecord {
+                    at: now,
+                    repo: planned.repo.clone(),
+                    number: *number,
+                    url: String::new(),
+                    what: format!("left alone: {why}"),
+                    outcome: "skipped".into(),
+                });
                 failures += 1;
                 lines.push_str(&format!("#{number}: left alone: {why}\n"));
             }
@@ -271,7 +280,7 @@ pub fn run(
                     number: pr.number,
                     url: pr.url.clone(),
                     what: what(writes),
-                    outcome: outcome_of(apply, &line).into(),
+                    outcome: outcome_of(apply, &line, failures > failures_before).into(),
                 });
                 lines.push_str(&format!("#{}: {line}\n", pr.number));
             }

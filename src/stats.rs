@@ -74,6 +74,7 @@ impl Stats {
 
     pub fn pass(&mut self, mut record: PassRecord) {
         record.errors.truncate(MAX_ERRORS);
+        record.errors = record.errors.iter().map(|e| short(e, 300)).collect();
         push(&mut self.passes, record, MAX_PASSES);
     }
 
@@ -85,7 +86,10 @@ impl Stats {
     }
 
     pub fn repo_failed(&mut self, repo: &str, error: &str, now: Time) {
-        self.repos.entry(repo.to_string()).or_default().last_error = Some((now, error.to_string()));
+        let r = self.repos.entry(repo.to_string()).or_default();
+        // The metrics drop a failed repository; the page does not keep its old counts either.
+        r.classes.clear();
+        r.last_error = Some((now, short(error, 300)));
     }
 
     pub fn action(&mut self, record: ActionRecord) {
