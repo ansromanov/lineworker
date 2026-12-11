@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.0 (2026-12-11)
+
+### Features
+- Authenticate as a GitHub App across owners (#74)
+
 ## v0.5.0 (2026-12-11)
 
 ### Features
