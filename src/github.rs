@@ -139,6 +139,7 @@ impl GitHub {
             .run(req)
             .map_err(|e| format!("{method} {url}: {e}"))?;
         let status = res.status().as_u16();
+        crate::metrics::request("github", status, crate::metrics::Conditional::None);
         let text = res.body_mut().read_to_string().unwrap_or_default();
         let answer = serde_json::from_str(&text).unwrap_or(Value::Null);
         if !(200..300).contains(&status) {
@@ -172,8 +173,14 @@ impl GitHub {
                 }
                 req.call()
             })?;
+            let status = res.status().as_u16();
+            crate::metrics::request(
+                "github",
+                status,
+                crate::metrics::Conditional::of(etag.is_some(), status),
+            );
             Ok(crate::cache::Reply {
-                status: res.status().as_u16(),
+                status,
                 etag: crate::cache::etag_of(&res),
                 body: res.body_mut().read_to_string().unwrap_or_default(),
             })

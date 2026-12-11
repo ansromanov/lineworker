@@ -29,6 +29,7 @@ pub mod github_write;
 pub mod infra;
 pub mod mainline;
 pub mod markers;
+pub mod metrics;
 pub mod model;
 pub mod model_access;
 pub mod notify;

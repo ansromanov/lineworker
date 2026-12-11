@@ -402,6 +402,10 @@ fn run(path: &str, apply: bool) -> ExitCode {
     if let Some(line) = lineworker::exit::summary(failed, targets.len() + listing_errors.len()) {
         eprintln!("lineworker: {line}");
     }
+    eprintln!(
+        "lineworker: {}",
+        lineworker::metrics::process_summary(file.cache_file.is_some())
+    );
     if lineworker::exit::fails(failed, file.fail_on_repository_error.unwrap_or(true)) {
         ExitCode::FAILURE
     } else {

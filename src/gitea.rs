@@ -73,8 +73,14 @@ impl Gitea {
                 }
                 req.call()
             })?;
+            let status = res.status().as_u16();
+            crate::metrics::request(
+                "gitea",
+                status,
+                crate::metrics::Conditional::of(etag.is_some(), status),
+            );
             Ok(crate::cache::Reply {
-                status: res.status().as_u16(),
+                status,
                 etag: crate::cache::etag_of(&res),
                 body: res.body_mut().read_to_string().unwrap_or_default(),
             })
@@ -115,6 +121,7 @@ impl Gitea {
             .send(body.to_string())
             .map_err(|e| format!("POST {path}: {e}"))?;
         let status = res.status().as_u16();
+        crate::metrics::request("gitea", status, crate::metrics::Conditional::None);
         let text = res.body_mut().read_to_string().unwrap_or_default();
         let answer = serde_json::from_str(&text).unwrap_or(Value::Null);
         if !(200..300).contains(&status) {
