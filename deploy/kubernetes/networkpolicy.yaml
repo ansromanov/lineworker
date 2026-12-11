@@ -1,0 +1,23 @@
+# Egress only to DNS and to the forge over HTTPS. Narrow the second rule to your forge's
+# addresses if your network policy engine can (a CIDR or, for a Gitea in the cluster, a
+# namespace selector). Note that some engines (kube-router) apply a policy a second after
+# the pod starts; lineworker retries reads that fail to connect for that reason.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lineworker
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lineworker
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - ports:
+        - {protocol: TCP, port: 443}

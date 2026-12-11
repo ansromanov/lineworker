@@ -129,10 +129,24 @@ jobs:
           command: check bans licenses sources
 
   # One check for branch protection to require.
+  deploy:
+    name: deployment examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Kustomize base builds
+        run: kubectl kustomize deploy/kubernetes > /dev/null
+      - name: systemd units verify
+        run: |
+          sudo install -m 0755 /bin/true /usr/local/bin/lineworker
+          mkdir -p "$HOME/.config/lineworker"
+          touch "$HOME/.config/lineworker/env" "$HOME/.config/lineworker/lineworker.toml"
+          systemd-analyze verify --user deploy/systemd/lineworker.service deploy/systemd/lineworker.timer
+
   ok:
     name: CI passed
     if: always()
-    needs: [rust, msrv, docker, secrets, tests-changed, issue-linked, deny]
+    needs: [rust, msrv, docker, secrets, tests-changed, issue-linked, deny, deploy]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

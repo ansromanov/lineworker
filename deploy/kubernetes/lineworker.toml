@@ -1,0 +1,5 @@
+# Example configuration; see docs/design.md#configuration. Edit the repositories.
+label = "lineworker: needs a person"
+
+[[repository]]
+name = "acme/shop"

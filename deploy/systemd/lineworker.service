@@ -1,0 +1,15 @@
+[Unit]
+Description=lineworker pull request steward (dry run)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# GITHUB_TOKEN (and GITEA_URL, GITEA_TOKEN) go in this file, mode 0600, owned by the user.
+EnvironmentFile=%h/.config/lineworker/env
+# Remove nothing from the arguments to stay a dry run; add --apply to write.
+ExecStart=/usr/local/bin/lineworker run --config %h/.config/lineworker/lineworker.toml
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true

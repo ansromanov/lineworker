@@ -532,9 +532,6 @@ homelab and unwelcome in a project that others read. On GitHub the state could b
 per pull request (this needs the Checks write permission), with comments kept for hand-overs. On
 Gitea, which has no check runs, comments stay.
 
-**No deployment example in the repository.** The README shows a CronJob. A kustomize base with
-the CronJob, the config and a NetworkPolicy should live in `deploy/`.
-
 ## Deliberately not built
 
 - No merging, approving, or changing branch protection.

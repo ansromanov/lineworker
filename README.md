@@ -170,6 +170,9 @@ See [Telling the author](docs/design.md#telling-the-author-chappe).
 
 ## Run in Kubernetes
 
+Ready-made examples are in [`deploy/kubernetes`](deploy/kubernetes) (a kustomize base) and
+[`deploy/systemd`](deploy/systemd) (a service and timer), both dry runs.
+
 A `CronJob` with `concurrencyPolicy: Forbid` fits, because a run is one stateless pass:
 
 ```yaml
