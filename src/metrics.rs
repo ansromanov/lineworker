@@ -161,6 +161,11 @@ pub fn set(name: &'static str, help: &'static str, l: &[(&str, &str)], v: f64) {
     global().set(name, help, l, v);
 }
 
+/// The sum of the series of `name` in this process whose labels include all of `want`.
+pub fn global_sum(name: &str, want: &[(&str, &str)]) -> f64 {
+    global().sum(name, want)
+}
+
 /// The metrics of this process in text format.
 pub fn render() -> String {
     global().render()
@@ -176,6 +181,73 @@ pub fn request(forge: &str, status: u16, conditional: Conditional) {
             ("status", &status.to_string()),
             ("conditional", conditional.label()),
         ],
+        1.0,
+    );
+}
+
+/// The values of the `class` label of `lineworker_pull_requests`.
+pub const CLASSES: [&str; 8] = [
+    "healthy",
+    "skipped",
+    "conflict",
+    "removed",
+    "red",
+    "not-queued",
+    "threads",
+    "not-reviewed",
+];
+
+/// Sets `lineworker_pull_requests{repo,class}` for every class (zero for the absent ones, so a
+/// class that emptied does not keep its old value).
+pub fn pull_requests(repo: &str, counts: &BTreeMap<&str, usize>) {
+    for class in CLASSES {
+        set(
+            "lineworker_pull_requests",
+            "Open pull requests by class, as of the last pass of the repository",
+            &[("repo", repo), ("class", class)],
+            counts.get(class).copied().unwrap_or(0) as f64,
+        );
+    }
+}
+
+/// Counts an action of lineworker: `outcome` is planned, done, failed, refused or skipped.
+pub fn action(action: &str, outcome: &str, n: usize) {
+    if n > 0 {
+        add(
+            "lineworker_actions_total",
+            "Actions of lineworker by kind and outcome (planned: decided in a pass, also in a dry run)",
+            &[("action", action), ("outcome", outcome)],
+            n as f64,
+        );
+    }
+}
+
+/// Counts a notice delivery to `notifier` (chappe or webhook) with its outcome.
+pub fn notification(notifier: &str, outcome: &str) {
+    add(
+        "lineworker_notifications_total",
+        "Notices sent through a notifier, by outcome",
+        &[("notifier", notifier), ("outcome", outcome)],
+        1.0,
+    );
+}
+
+/// The requests a forge says remain in the current rate-limit window, for `owner`'s installation.
+pub fn rate_limit_remaining(forge: &str, owner: &str, remaining: f64) {
+    set(
+        "lineworker_rate_limit_remaining",
+        "Requests left in the current rate-limit window, as the forge last said",
+        &[("forge", forge), ("owner", owner)],
+        remaining,
+    );
+}
+
+/// A read that waited for a rate limit (`waited`) or gave up on it (`gave_up`).
+pub fn rate_limit_wait(forge: &str, outcome: &str) {
+    add(
+        "lineworker_rate_limit_waits_total",
+        "Reads that waited for a rate limit or gave up on it",
+        &[("forge", forge), ("outcome", outcome)],
         1.0,
     );
 }

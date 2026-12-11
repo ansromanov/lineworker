@@ -125,6 +125,39 @@ pub trait Notifier {
     }
 }
 
+/// A notifier that counts the notices it sends (`lineworker_notifications_total`).
+pub struct Counted<'a> {
+    pub inner: &'a dyn Notifier,
+    pub name: &'static str,
+}
+
+impl Notifier for Counted<'_> {
+    fn working_session(&self, project: &str, branch: &str) -> Result<Option<String>, String> {
+        self.inner.working_session(project, branch)
+    }
+
+    fn notice(&self, notice: &Notice) -> Result<Sent, String> {
+        let sent = self.inner.notice(notice);
+        let outcome = match &sent {
+            Ok(Sent::Session) => "session",
+            Ok(Sent::Owner) => "owner",
+            Ok(Sent::AlreadyTold) => "already_told",
+            Ok(Sent::Nobody) => "nobody",
+            Err(_) => "failed",
+        };
+        crate::metrics::notification(self.name, outcome);
+        sent
+    }
+
+    fn hold(&self, project: &str, branch: &str, issue: &str, name: &str) -> Result<String, String> {
+        self.inner.hold(project, branch, issue, name)
+    }
+
+    fn leave(&self, handle: &str) -> Result<(), String> {
+        self.inner.leave(handle)
+    }
+}
+
 /// The notice about a red default branch: about the merge it went red after (the commit the
 /// branch was at when it turned red, and the pull request its subject names, `(#N)`), to
 /// whoever works on the default branch, which is normally nobody, so the owner. chappe takes

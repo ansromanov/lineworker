@@ -141,7 +141,11 @@ pub fn get<B>(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64)
     };
-    paced(now, std::thread::sleep, || {
+    let sleep = |d| {
+        crate::metrics::rate_limit_wait(forge, "waited");
+        std::thread::sleep(d)
+    };
+    paced(now, sleep, || {
         let res = read(&mut op).map_err(|e| {
             crate::metrics::failed_request(forge);
             format!("GET {path}: {e}")
@@ -154,15 +158,33 @@ pub fn get<B>(
             crate::metrics::Conditional::of(etag_sent, status),
         );
         let limits = limits_of(&res);
+        if let Some(remaining) = limits
+            .remaining
+            .as_deref()
+            .and_then(|r| r.parse::<f64>().ok())
+        {
+            crate::metrics::rate_limit_remaining(forge, owner_of(path), remaining);
+        }
         Ok((res, limits))
     })
     .map_err(|e| {
+        if e.starts_with("rate limited for") || e.starts_with("still rate limited") {
+            crate::metrics::rate_limit_wait(forge, "gave_up");
+        }
         if e.starts_with("GET ") {
             e
         } else {
             format!("GET {path}: {e}")
         }
     })
+}
+
+/// The owner in `/repos/{owner}/{repo}/...`, else `-`: a GitHub App has one limit per installation.
+fn owner_of(path: &str) -> &str {
+    path.strip_prefix("/repos/")
+        .and_then(|p| p.split('/').next())
+        .filter(|o| !o.is_empty())
+        .unwrap_or("-")
 }
 
 /// Runs `op` until it is not rate limited: waits (through `sleep`) as [`pace`] says, at most
@@ -193,6 +215,13 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     const D: [Duration; 3] = DELAYS;
+
+    #[test]
+    fn the_owner_of_a_request_is_in_its_path() {
+        assert_eq!(owner_of("/repos/acme/shop/pulls?state=open"), "acme");
+        assert_eq!(owner_of("/user"), "-");
+        assert_eq!(owner_of("/repos//x"), "-");
+    }
 
     #[test]
     fn a_failing_connection_is_repeated_with_backoff_until_it_works() {

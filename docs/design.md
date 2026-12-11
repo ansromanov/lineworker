@@ -469,6 +469,20 @@ feature, by the forge priority (GitHub first, Gitea second): the Gitea adapter i
 Not verified against GitHub itself: the create/update requests are covered by tests of their
 bodies and of reading back, not by a real App (none of Checks: write was available).
 
+### Metrics (in progress)
+
+lineworker keeps counters in a small registry in the process ([ADR
+0002](adr/0002-observability-and-serve-mode.md)): `lineworker_forge_requests_total{forge,status,
+conditional}`, `lineworker_pull_requests{repo,class}` (the classes are `healthy`, `skipped`,
+`conflict`, `removed`, `red`, `not-queued`, `threads`, `not-reviewed`),
+`lineworker_actions_total{action,outcome}` (`planned` in every pass, `done`, `failed`, `refused`
+or `skipped` when applying), `lineworker_notifications_total{notifier,outcome}`,
+`lineworker_rate_limit_remaining{forge,owner}` and `lineworker_rate_limit_waits_total{forge,
+outcome}`. They are not exposed yet: the `serve` mode and `/metrics` come in the next steps of
+[#127](https://github.com/ansromanov/lineworker/issues/127); a `run` prints only the cache
+summary line. Labels are bounded (names from the configuration and fixed sets), never pull
+request numbers, users or branches.
+
 ### Conditional requests
 
 ```toml

@@ -119,6 +119,26 @@ pub enum Decision {
     },
 }
 
+impl Decision {
+    /// The class of the pull request for metrics: the class that made it stuck, `healthy` when
+    /// nothing is wrong, `skipped` when lineworker stays away from it.
+    pub fn class_label(&self) -> &'static str {
+        match self {
+            Decision::Skip(_) => "skipped",
+            Decision::Nothing => "healthy",
+            Decision::Wait { class, .. } | Decision::HandToOwner { class, .. } => class.slug(),
+            Decision::Act(a) => match a {
+                Action::NotifyAuthor { class, .. } | Action::RepairFailure { class } => {
+                    class.slug()
+                }
+                Action::Queue => Class::NotQueued.slug(),
+                Action::RerunInfrastructure { .. } => Class::Red.slug(),
+                Action::RepairConflict => Class::Conflict.slug(),
+            },
+        }
+    }
+}
+
 pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) -> Decision {
     let (class, since) = match classify(pr, &config.rules) {
         State::Skip(reason) => return Decision::Skip(reason),
