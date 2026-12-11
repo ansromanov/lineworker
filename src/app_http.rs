@@ -37,11 +37,12 @@ impl UreqApp {
             .header("Authorization", format!("Bearer {jwt}"))
             .body(String::new())
             .map_err(|e| format!("{method} {path}: {e}"))?;
-        let mut res = self
-            .agent
-            .run(req)
-            .map_err(|e| format!("{method} {path}: {e}"))?;
+        let mut res = self.agent.run(req).map_err(|e| {
+            crate::metrics::failed_request("github");
+            format!("{method} {path}: {e}")
+        })?;
         let status = res.status().as_u16();
+        crate::metrics::request("github", status, crate::metrics::Conditional::None);
         let text = res.body_mut().read_to_string().unwrap_or_default();
         Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }

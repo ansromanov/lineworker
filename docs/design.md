@@ -480,7 +480,13 @@ With `cache_file`, lineworker remembers the `ETag` and body of each read in that
 `304` does not count against the primary rate limit, so a second run over unchanged repositories
 costs mostly 304s (measured on two small public repositories with a token: 22 requests for the
 first run, 5 for the second; the rest are GraphQL reads, which GitHub does not answer with an
-ETag). The file keeps only the entries a run used, holds at most 32 MiB, and a missing or damaged
+ETag). Every run ends with a line that shows the saving: `lineworker: cache: 29 of 30 conditional reads
+were 304; requests used: 32` (from `lineworker_forge_requests_total`, see [ADR
+0002](adr/0002-observability-and-serve-mode.md); every answer counts, a rate-limited one that is
+waited out too, and a request that got no answer is `status="error"`; `cache: off` is printed without
+`cache_file`).
+
+The file keeps only the entries a run used, holds at most 32 MiB, and a missing or damaged
 file is an empty cache. The key includes a hash of the token, so two tokens never share an answer.
 Nothing is cached without the key, so an ordinary run is unchanged.
 
