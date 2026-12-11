@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::*;
 
@@ -67,4 +68,20 @@ fn a_huge_head_is_cut_instead_of_read_forever() {
     let _ = s.read_to_string(&mut out);
     assert!(out.is_empty() || out.starts_with("HTTP/1.1 200"), "{out}");
     assert!(ask(addr, "GET /hello HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 200"));
+}
+
+#[test]
+fn a_client_that_drips_bytes_does_not_hold_a_connection_past_the_deadline() {
+    let addr = start();
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.write_all(b"GET /hello HTTP/1.1\r\n").unwrap();
+    let started = std::time::Instant::now();
+    // Never finishes the head: the server gives up after its deadline and closes.
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
 }

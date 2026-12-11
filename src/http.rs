@@ -82,6 +82,7 @@ fn handle(mut stream: TcpStream, handler: &Handler) {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
     let mut head = String::new();
+    let deadline = std::time::Instant::now() + READ_TIMEOUT;
     {
         let mut reader = BufReader::new((&stream).take(MAX_HEAD));
         // The request line; the rest of the head is read and ignored up to the blank line.
@@ -90,6 +91,12 @@ fn handle(mut stream: TcpStream, handler: &Handler) {
         }
         let mut line = String::new();
         loop {
+            // The whole head has one deadline, so a client that drips bytes cannot hold a slot.
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            let _ = stream.set_read_timeout(Some(left));
             line.clear();
             match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => break,

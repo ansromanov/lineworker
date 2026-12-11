@@ -96,23 +96,25 @@ fn every_answer_and_every_failure_is_counted_by_the_read_path() {
 }
 
 #[test]
-fn pull_request_classes_are_all_written_with_zeros() {
+fn a_pass_publishes_every_class_of_the_repositories_it_read_and_nothing_else() {
+    let mut staging = Staging::new();
+    let mut r = Registry::new();
     let mut counts = BTreeMap::new();
     counts.insert("red", 2);
-    pull_requests("metrics-test/zeros", &counts);
-    let text = render();
-    assert!(
-        text.contains("lineworker_pull_requests{class=\"red\",repo=\"metrics-test/zeros\"} 2\n")
-    );
-    assert!(
-        text.contains(
-            "lineworker_pull_requests{class=\"healthy\",repo=\"metrics-test/zeros\"} 0\n"
-        )
-    );
-    assert_eq!(
-        text.matches("repo=\"metrics-test/zeros\"").count(),
-        CLASSES.len()
-    );
+    staging.stage("a/one", &counts);
+    staging.stage("a/two", &BTreeMap::new());
+    staging.publish(&mut r);
+    let text = r.render();
+    assert!(text.contains("lineworker_pull_requests{class=\"red\",repo=\"a/one\"} 2\n"));
+    assert!(text.contains("lineworker_pull_requests{class=\"healthy\",repo=\"a/one\"} 0\n"));
+    assert_eq!(text.matches("repo=\"a/one\"").count(), CLASSES.len());
+    assert_eq!(text.matches("repo=\"a/two\"").count(), CLASSES.len());
+    // The next pass reads only a/two (a/one failed or was removed): a/one has no series left.
+    staging.stage("a/two", &counts);
+    staging.publish(&mut r);
+    let text = r.render();
+    assert!(!text.contains("a/one"), "{text}");
+    assert!(text.contains("lineworker_pull_requests{class=\"red\",repo=\"a/two\"} 2\n"));
 }
 
 #[test]

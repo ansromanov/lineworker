@@ -460,6 +460,7 @@ fn finish(p: &Pass, seconds: f64) -> bool {
         lineworker::metrics::process_summary(p.cache_on)
     );
     lineworker::metrics::pass_finished(p.failed == 0, seconds, p.failed, now());
+    lineworker::metrics::publish_pull_requests();
     lineworker::exit::fails(p.failed, p.fail_on_error)
 }
 
@@ -533,9 +534,7 @@ fn serve(path: &str, flags: &Flags) -> ExitCode {
             // A bad configuration at start is fatal; later (the file is read every pass) it is a
             // failed pass, and the server keeps the last good picture until it is fixed.
             Err(()) if first => return ExitCode::from(2),
-            Err(()) => {
-                lineworker::metrics::pass_finished(false, started.elapsed().as_secs_f64(), 0, now())
-            }
+            Err(()) => lineworker::metrics::pass_setup_failed(started.elapsed().as_secs_f64()),
         }
         first = false;
         std::thread::sleep(interval);

@@ -486,8 +486,8 @@ The metrics: `lineworker_build_info{version,mode}`, `lineworker_passes_total{out
 pass with no failed repository), `lineworker_pass_duration_seconds` (histogram),
 `lineworker_last_pass_success_timestamp_seconds`, `lineworker_repositories_failed`,
 `lineworker_pull_requests{repo,class}` (the classes are `healthy`, `skipped`, `conflict`,
-`removed`, `red`, `not-queued`, `threads`, `not-reviewed`; a repository that fails keeps its last
-values), `lineworker_actions_total{action,outcome}` (`planned` in every pass, `done`, `failed`,
+`removed`, `red`, `not-queued`, `threads`, `not-reviewed`; a repository that fails, or is
+removed from the configuration, has no series until it is read again), `lineworker_actions_total{action,outcome}` (`planned` in every pass, `done`, `failed`,
 `refused` or `skipped` when applying), `lineworker_forge_requests_total{forge,status,conditional}`,
 `lineworker_notifications_total{notifier,outcome}`, `lineworker_rate_limit_remaining{forge,owner}`
 and `lineworker_rate_limit_waits_total{forge,outcome}`. Labels are bounded (names from the

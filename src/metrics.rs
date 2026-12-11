@@ -116,6 +116,13 @@ impl Registry {
         h.sum += v;
     }
 
+    /// Drops every series of `name`.
+    pub fn clear(&mut self, name: &str) {
+        if let Some(f) = self.families.get_mut(name) {
+            f.series.clear();
+        }
+    }
+
     /// The sum of the series of `name` whose labels include all of `want`.
     pub fn sum(&self, name: &str, want: &[(&str, &str)]) -> f64 {
         self.families.get(name).map_or(0.0, |f| {
@@ -258,6 +265,25 @@ pub fn pass_finished(ok: bool, seconds: f64, repositories_failed: usize, now: i6
     }
 }
 
+/// A pass that could not start (the configuration is unusable): counted as failed, and the
+/// gauges of the last pass stay as they were.
+pub fn pass_setup_failed(seconds: f64) {
+    let mut g = global();
+    g.add(
+        "lineworker_passes_total",
+        "Passes over every repository, by outcome (ok: none failed)",
+        &[("outcome", "failed")],
+        1.0,
+    );
+    g.observe(
+        "lineworker_pass_duration_seconds",
+        "How long a pass over every repository took",
+        &DURATION_BUCKETS,
+        &[],
+        seconds,
+    );
+}
+
 /// `lineworker_build_info`: the version and the mode (`run` or `serve`).
 pub fn build_info(version: &str, mode: &str) {
     set(
@@ -304,17 +330,71 @@ pub const CLASSES: [&str; 8] = [
     "not-reviewed",
 ];
 
-/// Sets `lineworker_pull_requests{repo,class}` for every class (zero for the absent ones, so a
-/// class that emptied does not keep its old value).
-pub fn pull_requests(repo: &str, counts: &BTreeMap<&str, usize>) {
-    for class in CLASSES {
-        set(
-            "lineworker_pull_requests",
-            "Open pull requests by class, as of the last pass of the repository",
-            &[("repo", repo), ("class", class)],
-            counts.get(class).copied().unwrap_or(0) as f64,
-        );
+const PULL_REQUESTS: &str = "lineworker_pull_requests";
+
+/// The class counts of the repositories read in the pass in progress. They replace the published
+/// gauges when the pass finishes, so a repository that failed, or was removed from the
+/// configuration, has no series instead of its last values, and a scrape never sees half a pass.
+#[derive(Default)]
+pub struct Staging {
+    repos: BTreeMap<String, BTreeMap<&'static str, usize>>,
+}
+
+impl Staging {
+    pub const fn new() -> Staging {
+        Staging {
+            repos: BTreeMap::new(),
+        }
     }
+
+    pub fn stage(&mut self, repo: &str, counts: &BTreeMap<&'static str, usize>) {
+        self.repos.insert(repo.to_string(), counts.clone());
+    }
+
+    /// The staged count of `class` in `repo`.
+    pub fn get(&self, repo: &str, class: &str) -> Option<usize> {
+        self.repos
+            .get(repo)
+            .map(|c| c.get(class).copied().unwrap_or(0))
+    }
+
+    /// Replaces the published `lineworker_pull_requests` with what was staged (every class of
+    /// every staged repository, zeros included) and empties the staging.
+    pub fn publish(&mut self, r: &mut Registry) {
+        r.clear(PULL_REQUESTS);
+        for (repo, counts) in std::mem::take(&mut self.repos) {
+            for class in CLASSES {
+                r.set(
+                    PULL_REQUESTS,
+                    "Open pull requests by class, as of the last pass that read the repository",
+                    &[("repo", &repo), ("class", class)],
+                    counts.get(class).copied().unwrap_or(0) as f64,
+                );
+            }
+        }
+    }
+}
+
+static STAGING: Mutex<Staging> = Mutex::new(Staging::new());
+
+fn staging() -> MutexGuard<'static, Staging> {
+    STAGING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Stages the class counts of `repo` for the pass in progress ([`publish_pull_requests`]).
+pub fn pull_requests(repo: &str, counts: &BTreeMap<&'static str, usize>) {
+    staging().stage(repo, counts);
+}
+
+/// The staged count of `class` in `repo` (for tests).
+pub fn staged_pull_requests(repo: &str, class: &str) -> Option<usize> {
+    staging().get(repo, class)
+}
+
+/// Publishes what the pass in progress staged; called when a pass finishes.
+pub fn publish_pull_requests() {
+    let mut staged = std::mem::take(&mut *staging());
+    staged.publish(&mut global());
 }
 
 /// Counts an action of lineworker: `outcome` is planned, done, failed, refused or skipped.

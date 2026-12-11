@@ -200,19 +200,10 @@ fn a_pass_counts_pull_requests_by_class_and_the_actions_it_plans_and_does() {
         &Config::default(),
     )
     .unwrap();
-    let text = crate::metrics::render();
-    // One green pull request is stuck as not-queued, the other is healthy; zeros are written too.
-    assert!(
-        text.contains(
-            "lineworker_pull_requests{class=\"not-queued\",repo=\"metrics-test/classes\"} 1"
-        ),
-        "{text}"
-    );
-    assert!(
-        text.contains(
-            "lineworker_pull_requests{class=\"conflict\",repo=\"metrics-test/classes\"} 0"
-        )
-    );
+    // One green pull request is stuck as not-queued, the other is healthy; zeros are staged too.
+    let staged = |class| crate::metrics::staged_pull_requests("metrics-test/classes", class);
+    assert_eq!(staged("not-queued"), Some(1));
+    assert_eq!(staged("conflict"), Some(0));
     assert!(before("planned") > planned0);
     assert!(before("done") > done0);
 }

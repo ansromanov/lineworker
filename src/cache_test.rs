@@ -117,3 +117,24 @@ fn the_key_follows_the_account_when_the_token_changes_every_run() {
     assert!(!key(None, Some("secret-token"), url).contains("secret-token"));
     assert_ne!(key(Some("a"), None, url), key(Some("b"), None, url));
 }
+
+#[test]
+fn in_one_process_an_entry_nobody_reads_any_more_is_dropped_at_the_next_save() {
+    let dir = std::env::temp_dir().join(format!("lineworker-cache-pass-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cache.json");
+    let cache = Cache::file(path.to_str().unwrap());
+    cached_get(&cache, "a", |_| Ok(ok("\"a\"", "A"))).unwrap();
+    cached_get(&cache, "b", |_| Ok(ok("\"b\"", "B"))).unwrap();
+    cache.save().unwrap();
+    // The second pass of the same process reads only "a" (a 304) and saves.
+    cached_get(&cache, "a", |inm| {
+        assert_eq!(inm, Some("\"a\""));
+        Ok(not_modified())
+    })
+    .unwrap();
+    cache.save().unwrap();
+    let reopened = Cache::file(path.to_str().unwrap());
+    assert!(reopened.lookup("a").is_some() && reopened.lookup("b").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
