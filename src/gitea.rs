@@ -58,15 +58,18 @@ impl Gitea {
     }
 
     pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
-        let mut req = self
-            .agent
-            .get(format!("{}{path}", self.api))
-            .header("Accept", "application/json")
-            .header("User-Agent", "lineworker");
-        if let Some(t) = &self.token {
-            req = req.header("Authorization", format!("token {t}"));
-        }
-        let mut res = req.call().map_err(|e| format!("GET {path}: {e}"))?;
+        let mut res = crate::retry::read(|| {
+            let mut req = self
+                .agent
+                .get(format!("{}{path}", self.api))
+                .header("Accept", "application/json")
+                .header("User-Agent", "lineworker");
+            if let Some(t) = &self.token {
+                req = req.header("Authorization", format!("token {t}"));
+            }
+            req.call()
+        })
+        .map_err(|e| format!("GET {path}: {e}"))?;
         let status = res.status().as_u16();
         let body = res.body_mut().read_to_string().unwrap_or_default();
         if !(200..300).contains(&status) {

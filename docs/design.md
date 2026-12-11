@@ -419,7 +419,7 @@ interfaces, and each default becomes configurable. Tracked in
 [#79](https://github.com/ansromanov/lineworker/issues/79). Until it lands, this document
 describes the target in the sections above.
 
-**Polling only.** Every run reads everything again. There are no conditional requests (ETag),
+**Polling only.** A read that fails to connect (refused, reset, aborted) is repeated up to three times, after 0.5, 1 and 2 seconds: a pod that has just started can be refused for a second or two until its NetworkPolicy is programmed. Writes are never repeated. Every run reads everything again. There are no conditional requests (ETag),
 and no backoff on the rate limit. A long list of repositories costs the API budget of the whole
 installation.
 

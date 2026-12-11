@@ -25,6 +25,7 @@ pub mod mainline;
 pub mod markers;
 pub mod model;
 pub mod notify;
+pub mod retry;
 pub mod scan;
 pub mod time;
 
