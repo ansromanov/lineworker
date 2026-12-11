@@ -30,6 +30,9 @@
 //! # those of release pull requests.
 //! skip_title_prefixes = ["deploy:"]
 //! merge_method = "merge"   # this repository only
+//! # The queue lineworker queues into: `none`, `forge` (GitHub's own; the default on GitHub)
+//! # or `gitea-mq` (Gitea only; the default on Gitea is `none`).
+//! merge_queue = "forge"
 //! # Review bots whose unresolved threads block a pull request (default none: set it here for
 //! # every repository, or per repository), and the
 //! # text an author's comment holds once it reviewed its pull request (not checked by default).
@@ -124,6 +127,38 @@ pub enum ForgeKind {
     Gitea,
 }
 
+/// The merge queue lineworker queues a green pull request into.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MergeQueue {
+    /// Never queue: a pull request nobody queued goes to a person.
+    None,
+    /// The forge's own: GitHub auto-merge or merge queue. GitHub only.
+    Forge,
+    /// `gitea-mq`, a queue that picks up a scheduled merge. Gitea only.
+    GiteaMq,
+}
+
+impl MergeQueue {
+    /// The queue of a forge when the configuration names none: GitHub has its own, Gitea has
+    /// no queue lineworker can assume.
+    pub fn default_for(forge: ForgeKind) -> MergeQueue {
+        match forge {
+            ForgeKind::GitHub => MergeQueue::Forge,
+            ForgeKind::Gitea => MergeQueue::None,
+        }
+    }
+
+    fn fits(self, forge: ForgeKind) -> bool {
+        matches!(
+            (self, forge),
+            (MergeQueue::None, _)
+                | (MergeQueue::Forge, ForgeKind::GitHub)
+                | (MergeQueue::GiteaMq, ForgeKind::Gitea)
+        )
+    }
+}
+
 /// What one repository changes from the defaults.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -132,6 +167,9 @@ pub struct Repository {
     pub name: String,
     #[serde(default)]
     pub forge: ForgeKind,
+    /// The queue to queue into: `none`, `forge` (GitHub's auto-merge or merge queue; the
+    /// default for GitHub) or `gitea-mq` (Gitea only; Gitea's default is `none`).
+    pub merge_queue: Option<MergeQueue>,
     #[serde(default)]
     pub direct_push_authors: Vec<String>,
     #[serde(default)]
@@ -264,6 +302,14 @@ impl File {
                     r.name
                 ));
             }
+            if let Some(q) = r.merge_queue
+                && !q.fits(r.forge)
+            {
+                return Err(format!(
+                    "the merge_queue of {:?} does not fit its forge ({:?}): use `forge` on GitHub and `gitea-mq` on Gitea, or `none`",
+                    r.name, r.forge
+                ));
+            }
             if r.quiet_secs.is_some_and(|s| s < 0) {
                 return Err(format!(
                     "the configuration of {:?} has a negative quiet_secs",
@@ -333,6 +379,10 @@ impl File {
             if let Some(secs) = r.quiet_secs {
                 config.act_after_secs = secs;
             }
+            config.queue_enabled = r
+                .merge_queue
+                .unwrap_or_else(|| MergeQueue::default_for(r.forge))
+                != MergeQueue::None;
             let infra = &mut config.infrastructure;
             if let Some(secs) = r.infrastructure_fast_failure_secs {
                 infra.fast_failure_secs = secs;
@@ -481,6 +531,42 @@ mod tests {
         assert!(File::parse(blank).unwrap_err().contains("empty"));
         let negative = "[[repository]]\nname = \"a/b\"\ninfrastructure_fast_failure_secs = -1\n";
         assert!(File::parse(negative).unwrap_err().contains("negative"));
+    }
+
+    #[test]
+    fn the_merge_queue_is_forge_native_on_github_and_none_on_gitea_unless_named() {
+        let file = File::parse(
+            r#"
+            [[repository]]
+            name = "a/gh"
+            [[repository]]
+            name = "a/gh-off"
+            merge_queue = "none"
+            [[repository]]
+            name = "a/gt"
+            forge = "gitea"
+            [[repository]]
+            name = "a/gt-mq"
+            forge = "gitea"
+            merge_queue = "gitea-mq"
+            "#,
+        )
+        .unwrap();
+        let on = |r: &str| file.for_repository(r).queue_enabled;
+        assert!(on("a/gh") && !on("a/gh-off") && !on("a/gt") && on("a/gt-mq"));
+        // A repository the file does not name keeps the defaults (a scan without a file).
+        assert!(Config::default().queue_enabled);
+    }
+
+    #[test]
+    fn a_queue_of_another_forge_is_an_error() {
+        let gh = "[[repository]]\nname = \"a/b\"\nmerge_queue = \"gitea-mq\"\n";
+        assert!(File::parse(gh).unwrap_err().contains("merge_queue"));
+        let gt = "[[repository]]\nname = \"a/b\"\nforge = \"gitea\"\nmerge_queue = \"forge\"\n";
+        assert!(File::parse(gt).unwrap_err().contains("merge_queue"));
+        assert!(
+            File::parse("[[repository]]\nname = \"a/b\"\nmerge_queue = \"mystery\"\n").is_err()
+        );
     }
 
     #[test]

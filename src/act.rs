@@ -116,7 +116,7 @@ pub fn plan(
         Decision::Act(Action::Queue) if pr.merge_ready => {
             hand(Class::NotQueued, Handoff::MergeReady)
         }
-        Decision::Act(Action::Queue) if can.queue => vec![Write::Queue {
+        Decision::Act(Action::Queue) if can.queue && config.queue_enabled => vec![Write::Queue {
             number,
             head: pr.head.clone(),
             method: config.merge_method.clone(),

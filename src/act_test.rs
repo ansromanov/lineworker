@@ -789,3 +789,25 @@ fn a_failed_hand_over_message_says_whom_it_was_for() {
         out.report
     );
 }
+
+#[test]
+fn without_a_merge_queue_a_green_pull_request_nobody_queued_goes_to_a_person() {
+    let pr = not_queued();
+    let mut config = Config::default();
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    assert!(matches!(
+        plan(&pr, &decision, ALL, &config, LATER).as_slice(),
+        [Write::Queue { .. }]
+    ));
+    config.queue_enabled = false;
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    let writes = plan(&pr, &decision, ALL, &config, LATER);
+    assert!(
+        !writes.iter().any(|w| matches!(w, Write::Queue { .. })),
+        "{writes:?}"
+    );
+    assert!(
+        comment_of(&writes).contains("class=not-queued"),
+        "{writes:?}"
+    );
+}

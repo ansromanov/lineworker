@@ -33,6 +33,9 @@ pub struct Config {
     /// How the merge queue merges a pull request lineworker queues: `squash`, `merge` or
     /// `rebase`.
     pub merge_method: String,
+    /// Whether lineworker may queue a green pull request at all (see `merge_queue` in the
+    /// configuration); when not, a pull request nobody queued is handed to a person.
+    pub queue_enabled: bool,
 }
 
 impl Default for Config {
@@ -47,6 +50,7 @@ impl Default for Config {
             max_repairs_per_day: 3,
             label: "lineworker: needs a person".into(),
             merge_method: "squash".into(),
+            queue_enabled: true,
         }
     }
 }

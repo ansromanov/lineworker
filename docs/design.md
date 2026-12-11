@@ -121,7 +121,9 @@ scheduled run says nothing about the default branch.
 What lineworker writes is planned from the decision without the network and performed through
 one writer interface; by default it is only printed. The writes are:
 
-- **Queue** a green pull request that nobody queued: GitHub auto-merge (only where the
+- **Queue** a green pull request that nobody queued, into the repository's `merge_queue` (`forge`
+  on GitHub, `gitea-mq` on Gitea only when named, `none` otherwise: then the pull request goes to a
+  person): GitHub auto-merge (only where the
   repository allows it; a pull request GitHub would merge as it is, without a merge queue, is
   handed to a person instead, since lineworker does not merge), or, with the `gitea-mq` adapter (an example of a queue that reacts to a
   scheduled merge), a scheduled merge it picks up (only where `gitea-mq` is a required check, so Gitea cannot merge at once,
@@ -305,6 +307,7 @@ name = "acme/deploy"
 forge = "github"                       # or "gitea" (GITEA_URL)
 skip_title_prefixes = ["deploy:"]      # added to WIP:, Draft: and release titles
 merge_method = "merge"                 # this repository only
+merge_queue = "forge"                  # none | forge (GitHub's own, the default there) | gitea-mq (Gitea only; Gitea's default is none)
 review_bots = ["review-bot"]           # whose unresolved threads block; none by default
 review_marker = "<!-- code-review: done -->" # an author's comment once reviewed; off by default
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
@@ -424,8 +427,7 @@ its forge.
 
 **Defaults come from one setup.** The principle: lineworker depends on no niche tool, and the
 core works fully with neutral defaults (no queue adapter, notifier `none`, empty `review_bots`,
-a neutral claim marker). `review_bots` is now empty by default. Still built in: `gitea-mq` is the only
-Gitea queue, chappe is the only notifier and defines the claim format, and the patterns of release
+a neutral claim marker). `review_bots` is now empty by default. `gitea-mq` is now an explicit `merge_queue` (the default on Gitea is `none`). Still built in: chappe is the only notifier and defines the claim format, and the patterns of release
 titles are built in. Merge queue, notifier and review bots become adapters behind small
 interfaces, and each default becomes configurable. Tracked in
 [#79](https://github.com/ansromanov/lineworker/issues/79). Until it lands, this document
