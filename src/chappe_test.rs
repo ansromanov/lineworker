@@ -344,3 +344,75 @@ fn a_hold_or_a_leave_chappe_refuses_is_an_error() {
         json!("steward-10")
     );
 }
+
+/// What chappe counts: the text it composes from the fields (labels and newlines included,
+/// see `compose` in chappe's agent-bus) and the address.
+fn counted(body: &Value) -> usize {
+    let text = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    let composed = format!(
+        "Изменилось: {}\nКому важно: {}\nСсылка: {}",
+        text("what"),
+        text("why"),
+        text("link")
+    );
+    composed.chars().count() + text("to").chars().count()
+}
+
+#[test]
+fn a_notice_for_a_long_branch_name_fits_chappes_limit_and_keeps_the_link() {
+    let branch = format!("dependabot/github_actions/{}", "a".repeat(200));
+    let mut long = notice(To::Branch(branch.clone()));
+    long.what = format!(
+        "the pull request from {branch} needs a person: the required check `test` failed and nobody answered for a while"
+    );
+    long.why = format!(
+        "you work on {branch}, or nobody does and you are the owner; lineworker will not act on it before somebody looks. {}",
+        "more words ".repeat(20)
+    );
+    let fake = Fake::answering(&[
+        registered("steward-1a2b"),
+        (201, json!({"id": 1, "receivers": [], "route": "owner"})),
+    ]);
+    let chappe = Chappe::new(&fake);
+    assert_eq!(chappe.notice(&long), Ok(Sent::Owner));
+    let body = fake.requests.borrow()[1].2.clone().unwrap();
+    assert!(
+        counted(&body) <= NOTICE_LIMIT,
+        "{} characters",
+        counted(&body)
+    );
+    assert_eq!(body["link"], json!("https://github.com/acme/shop/pull/7"));
+    assert!(
+        body["what"].as_str().unwrap().ends_with('…')
+            || body["why"].as_str().unwrap().ends_with('…')
+    );
+}
+
+#[test]
+fn a_notice_exactly_at_the_budget_is_sent_unchanged() {
+    let mut exact = notice(To::Session("dev-2".into()));
+    let spent = exact.what.chars().count() + "dev-2".len() + exact.link.as_ref().unwrap().len();
+    exact.why = "w".repeat(NOTICE_LIMIT - NOTICE_OVERHEAD - spent);
+    let fake = Fake::answering(&[
+        registered("steward-1a2b"),
+        (
+            201,
+            json!({"id": 1, "receivers": [{"handle": "dev-2"}], "route": null}),
+        ),
+    ]);
+    Chappe::new(&fake).notice(&exact).unwrap();
+    let body = fake.requests.borrow()[1].2.clone().unwrap();
+    assert!(counted(&body) <= NOTICE_LIMIT);
+    assert_eq!(body["why"].as_str().unwrap(), exact.why);
+}
+
+#[test]
+fn a_long_what_keeps_the_room_a_short_why_does_not_need() {
+    let (what, why) = fit(&"x".repeat(400), "short", 300);
+    assert_eq!(why, "short");
+    assert_eq!(
+        what.chars().count(),
+        NOTICE_LIMIT - NOTICE_OVERHEAD - 300 - 5
+    );
+    assert!(what.ends_with('…'));
+}

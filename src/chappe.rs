@@ -117,6 +117,42 @@ struct Steward {
     handle: String,
 }
 
+/// Chappe refuses a notice longer than this many characters, the address (`to`) included.
+/// The details live in the forge comment; the notice is a short summary and the link.
+pub const NOTICE_LIMIT: usize = 600;
+
+/// What chappe adds to the text it counts: the labels ("Изменилось: ", "Кому важно: ",
+/// "Ссылка: ") and two newlines are 34 characters; the rest is slack for the address.
+const NOTICE_OVERHEAD: usize = 60;
+
+/// Cuts `text` to `max` characters, ending with an ellipsis when it was cut.
+fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    if max > 0 {
+        cut.push('…');
+    }
+    cut
+}
+
+/// `what` and `why` cut so that with the address and the link they fit `NOTICE_LIMIT`:
+/// `why` gives way first, then `what`; the link is kept whole.
+fn fit(what: &str, why: &str, spent: usize) -> (String, String) {
+    let room = NOTICE_LIMIT.saturating_sub(NOTICE_OVERHEAD + spent);
+    let what_len = what.chars().count();
+    let why_len = why.chars().count();
+    if what_len + why_len <= room {
+        return (what.to_string(), why.to_string());
+    }
+    // `why` is cut first, but keeps up to a quarter of the room.
+    let what_room = what_len.min(room - why_len.min(room / 4));
+    let what = shorten(what, what_room);
+    let why = shorten(why, room.saturating_sub(what.chars().count()));
+    (what, why)
+}
+
 /// The chappe notifier.
 pub struct Chappe<H> {
     http: H,
@@ -192,12 +228,14 @@ impl<H: Http> Notifier for Chappe<H> {
             To::Session(handle) => handle.clone(),
             To::Branch(branch) => format!("branch:{}/{branch}", notice.project),
         };
+        let spent = to.chars().count() + notice.link.as_ref().map_or(0, |l| l.chars().count());
+        let (what, why) = fit(&notice.what, &notice.why, spent);
         let mut body = json!({
             "handle": handle,
             "kind": "notice",
             "to": to,
-            "what": notice.what,
-            "why": notice.why,
+            "what": what,
+            "why": why,
             "pull": notice.pull,
             "head": notice.head,
             "reason": notice.reason.as_str(),
