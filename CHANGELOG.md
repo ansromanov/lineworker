@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.0 (2026-12-11)
+
+### Bug fixes
+- **security:** Trust markers only from lineworker's own account, fail closed (#91)
+- Repeat a read that fails to connect, with a short backoff (#96)
+
+### Features
+- Quiet_secs, the quiet time per repository (#94)
+- Fail_on_repository_error, so one failing repository need not fail the run (#97)
+
 ## v0.6.1 (2026-12-11)
 
 ### Documentation
