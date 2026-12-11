@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.1 (2026-12-11)
+
+### Bug fixes
+- **chappe:** Fit notices to the 600-character limit (#136)
+
 ## v0.9.0 (2026-12-11)
 
 ### Bug fixes
