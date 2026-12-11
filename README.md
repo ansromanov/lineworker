@@ -204,7 +204,7 @@ To watch it, `lineworker serve --config FILE` runs the same pass every `--interv
 and serves Prometheus metrics on `/metrics` and `/healthz` (default `127.0.0.1:9464`; another
 address needs `--allow-remote`, the page has no authentication). In batch,
 `lineworker run --metrics-file PATH` writes the metrics for node-exporter's textfile collector.
-See [Metrics and serve](docs/design.md#metrics-and-serve).
+The metrics, the stats page and a Grafana dashboard ([`docs/grafana/lineworker.json`](docs/grafana/lineworker.json)) are in [Observability](docs/src/observability.md).
 
 ## Status
 

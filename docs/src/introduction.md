@@ -13,6 +13,7 @@ or a failing check is not built yet (see the [roadmap](roadmap.md)).
 
 - New here? [Getting started](getting-started.md) takes five minutes and writes nothing.
 - Running it on a schedule: [Deployment](deployment.md).
+- Watching it (Prometheus metrics, a stats page, a Grafana dashboard): [Observability](observability.md).
 - Every option: [Configuration reference](configuration.md).
 - Why it is built this way: [Design](design.md).
 - Questions: [FAQ](faq.md). Code and issues: <https://github.com/ansromanov/lineworker>.

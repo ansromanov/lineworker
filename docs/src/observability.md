@@ -1,0 +1,113 @@
+# Observability
+
+lineworker is one stateless pass, so by default there is nothing to watch but its log. Two ways
+to see more, both read-only:
+
+- `lineworker serve` runs the same pass on a timer and serves **Prometheus metrics**, a **health
+  check** and a **stats page**.
+- `lineworker run --metrics-file PATH` writes the metrics of one run in the text format, for
+  node-exporter's textfile collector or a batch job's artifact.
+
+```sh
+lineworker serve --config lineworker.toml --interval 5m --listen 127.0.0.1:9464
+```
+
+| Path | What |
+| --- | --- |
+| `/metrics` | Prometheus text format, version 0.0.4 |
+| `/healthz` | `200` until the first pass starts and while the last pass started at most three intervals ago, else `503` |
+| `/` | the stats page (below) |
+
+`serve` takes `--apply` like `run` (without it nothing is written to a forge), re-reads the
+configuration every pass, and refuses a `--listen` address that is not loopback unless you add
+`--allow-remote`: the page and `/metrics` have no authentication, so put them behind a proxy that
+has one (the stats page shows repository names, pull request links and file names from the
+configuration). It speaks plain HTTP/1.1 (`GET` and `HEAD`, 16 connections, timeouts) with no
+dependency; it is not meant to face the internet.
+
+A broken configuration at start exits with status 2; later it makes the pass fail and the last
+picture stays until the file is fixed. The ETag cache (`cache_file`) is kept across passes, and an
+entry nobody read in a pass is dropped at its save.
+
+## Metrics
+
+All names start with `lineworker_`. Labels are bounded: forge kind, repository names and owners
+from the configuration, and fixed sets. Pull request numbers, users and branches are never
+labels. Counters count from the process start; a `run` has them for its one pass.
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `lineworker_build_info` | gauge | `version`, `mode` | `1`; `mode` is `run` or `serve` |
+| `lineworker_passes_total` | counter | `outcome` | passes over every repository; `ok` is a pass with no failed repository, `failed` otherwise (including a configuration that could not be used) |
+| `lineworker_pass_duration_seconds` | histogram | | how long a pass took (0.5 s to 10 min) |
+| `lineworker_last_pass_success_timestamp_seconds` | gauge | | Unix time the last `ok` pass ended; absent until there is one |
+| `lineworker_repositories_failed` | gauge | | repositories that failed in the last pass |
+| `lineworker_pull_requests` | gauge | `repo`, `class` | open pull requests by class as of the last pass that read the repository; a repository that failed or left the configuration has no series |
+| `lineworker_actions_total` | counter | `action`, `outcome` | what lineworker planned or did |
+| `lineworker_forge_requests_total` | counter | `forge`, `status`, `conditional` | API requests by HTTP status (`error` when there was no answer) |
+| `lineworker_notifications_total` | counter | `notifier`, `outcome` | hand-over notices (`chappe`, `webhook`) |
+| `lineworker_rate_limit_remaining` | gauge | `forge`, `owner` | requests left, as the forge last said (`owner` is `-` when the request is not for an owner) |
+| `lineworker_rate_limit_waits_total` | counter | `forge`, `outcome` | waits for a rate limit: `waited`, or `gave_up` |
+
+The classes of `lineworker_pull_requests` are `healthy`, `skipped`, `conflict`, `removed`, `red`,
+`not-queued`, `threads` and `not-reviewed`, and every class is present (with `0`) for a repository
+that was read. The `action` values are `queue`, `rerun`, `label`, `notice`, `comment`,
+`record_<kind>` and `notify_main_red`; `leave_alone` is a pull request left alone. The `outcome` of
+an action is `planned` in every pass, then `done`, `failed` or `refused` when applying (and `skipped`
+for `leave_alone`). `conditional` is `hit` for a read sent with an ETag that the forge answered
+with `304`, `miss` when it answered in full, and `none` for a read sent without one: with
+`cache_file` set, `hit` over all conditional reads is the cache's hit rate, and a `304` is cheap
+in rate limit.
+
+### Alerts worth having
+
+```yaml
+- alert: LineworkerStopped
+  expr: time() - lineworker_last_pass_success_timestamp_seconds > 3 * 300
+  for: 5m
+- alert: LineworkerRepositoryFailing
+  expr: lineworker_repositories_failed > 0
+  for: 15m
+- alert: LineworkerRateLimitLow
+  expr: lineworker_rate_limit_remaining < 500
+  for: 10m
+- alert: LineworkerRedPullRequests
+  expr: sum by (repo) (lineworker_pull_requests{class="red"}) > 0
+  for: 1h
+```
+
+Use your own interval in the first one, and add `absent(lineworker_build_info)` when the target
+may vanish.
+
+## The stats page
+
+`/` is server-rendered HTML with no script (it refreshes itself every 30 seconds) and shows:
+
+- **Recent passes**: when each of the last 50 started, how long it took, how many repositories
+  failed and why.
+- **Repositories**: one row each, with its pull requests by class, its last action and its last
+  error.
+- **Recent actions**: the last 200 things lineworker would do or did (`would` on a dry run, `did`,
+  `failed`, `skipped`), with a link to the pull request.
+- **API requests** and **rate limits**: the same numbers as the metrics.
+- **Configuration**: the effective settings. A token, a key or a webhook URL is shown as the name
+  of the file it is read from; the contents are never read for the page.
+
+It keeps its memory in the process: a restart empties it, and the metrics and the repositories'
+own comments remain the record.
+
+## Grafana
+
+[`docs/grafana/lineworker.json`](https://github.com/ansromanov/lineworker/blob/main/docs/grafana/lineworker.json)
+is a dashboard for these metrics: pass health and duration, pull requests by class and repository,
+actions by outcome, API requests and the cache hit rate, rate limits, and notices. Import it in
+Grafana and pick the Prometheus data source that scrapes `lineworker serve`.
+
+A scrape job:
+
+```yaml
+scrape_configs:
+  - job_name: lineworker
+    static_configs:
+      - targets: ["lineworker.internal:9464"]
+```
