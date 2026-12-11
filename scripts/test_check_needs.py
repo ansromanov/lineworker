@@ -11,7 +11,7 @@ cn = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cn)
 bad = cn.bad_jobs
 
-SKIPPABLE = {"tests-changed", "issue-linked", "review-bot"}
+SKIPPABLE = {"tests-changed", "issue-linked"}
 
 
 def needs(**results):
@@ -35,7 +35,7 @@ class CheckNeedsTests(unittest.TestCase):
         self.assertEqual(bad(needs(**{"tests-changed": "skipped"}), SKIPPABLE), [])
 
     def test_allowed_job_still_fails_on_failure(self):
-        self.assertEqual(bad(needs(**{"review-bot": "failure"}), SKIPPABLE), ["review-bot"])
+        self.assertEqual(bad(needs(**{"issue-linked": "failure"}), SKIPPABLE), ["issue-linked"])
 
     def test_pull_request_event_allows_no_skips(self):
         self.assertEqual(

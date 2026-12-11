@@ -58,8 +58,8 @@ something cannot be tested.
   `gh pr checks --watch`. Never merge by hand or with `--admin`. Small tasks of one subsystem go into one pull
   request (`Closes #A`, `Closes #B`). Dependabot's pull requests get auto-merge from
   `dependabot-automerge.yml`; the same workflow arms a marked pull request as the owner (`RELEASE_TOKEN`).
-- The required check `review bot finished` waits up to 45 minutes for the Kilo review; Dependabot and release
-  pull requests pass at once.
+- The review is the author's own `/code-review` and the marker comment above; there is no review-bot check in
+  CI (the Kilo bot is not installed for this owner).
 - Commit messages and pull request titles are [Conventional Commits](https://www.conventionalcommits.org)
   (`feat:`, `fix:`, `docs:`, `refactor:`, `ci:`, `chore:`); the changelog and versions come from them.
 - Files stay at or below 800 production lines (`scripts/check-file-size.py`). Split the module; never raise
