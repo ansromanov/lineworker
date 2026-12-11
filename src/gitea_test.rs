@@ -29,7 +29,7 @@ fn a_pull_request_is_read_with_its_history() {
         {"user": {"login": "cat"}, "state": "COMMENT", "dismissed": false}
     ]);
     let pr = pull_request(PullData {
-        me: None,
+        me: Some("agent"),
         detail: &detail(),
         head_commit: &head_commit,
         checks: vec![],

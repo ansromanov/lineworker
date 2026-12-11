@@ -57,6 +57,8 @@ pub struct File {
     pub chappe: Option<ChappeSection>,
     /// How lineworker authenticates to GitHub when the environment's token is not enough.
     pub github: Option<GithubSection>,
+    /// The Gitea server's settings (its URL and token come from the environment).
+    pub gitea: Option<GiteaSection>,
 }
 
 /// The `[github]` section.
@@ -65,6 +67,17 @@ pub struct File {
 pub struct GithubSection {
     /// Act as a GitHub App; it wins over `GITHUB_TOKEN` when both are set.
     pub app: Option<AppSection>,
+    /// The account the token acts as, for a token that cannot read `/user`: only its markers
+    /// are trusted. Without it and without a readable account a repository is refused.
+    pub account: Option<String>,
+}
+
+/// The `[gitea]` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GiteaSection {
+    /// The account the token acts as; see [`GithubSection::account`].
+    pub account: Option<String>,
 }
 
 /// A GitHub App installed on every owner whose repositories lineworker serves.
@@ -318,6 +331,15 @@ mod tests {
         assert_eq!(app.app_id, 123456);
         assert_eq!(app.private_key_file, "/secrets/key.pem");
         assert_eq!(File::parse("").unwrap().github, None);
+    }
+
+    #[test]
+    fn the_account_of_each_forge_is_named_in_its_section() {
+        let file = File::parse("[github]\naccount = \"bot\"\n[gitea]\naccount = \"lineworker\"\n")
+            .unwrap();
+        assert_eq!(file.github.unwrap().account.as_deref(), Some("bot"));
+        assert_eq!(file.gitea.unwrap().account.as_deref(), Some("lineworker"));
+        assert!(File::parse("[gitea]\nacount = \"x\"\n").is_err());
     }
 
     #[test]

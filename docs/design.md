@@ -136,8 +136,10 @@ one writer interface; by default it is only printed. The writes are:
 
 `lineworker run --config FILE` goes through every repository of the configuration and prints
 the plan; `--apply` writes it. Markers are trusted only from lineworker's own account (the
-token's; when it cannot be read, every account's), so another commenter cannot stop a hand-off
-or a rerun by posting one. Release pull
+token's, or the one named by `account` in `[github]` or `[gitea]`), so another commenter cannot
+stop a hand-off or a rerun by posting one. When the account is neither named nor readable from the
+forge, the repository is refused with an error naming the setting: no marker is ever trusted from
+an unknown author. Release pull
 requests (titles `chore(release)…`, `chore: release`, `chore(main): release`, or the label
 `autorelease: pending`) are never touched: publishing is the owner's decision. Gitea has no
 API to rerun a job: there a rerun goes to a person.
@@ -316,6 +318,13 @@ url = "https://chappe.example.com"
 token_file = "/etc/lineworker/chappe-token" # the steward's token, never an argument
 wait_secs = 600                        # how long a told working session gets (default 600)
 
+[github]
+account = "lineworker-bot"             # the account the token acts as; only needed when the
+                                       # token cannot read /user (an app's login is known)
+
+[gitea]
+account = "lineworker"                 # likewise for Gitea
+
 [github.app]                           # optional; wins over GITHUB_TOKEN when both are set
 app_id = 123456
 private_key_file = "/etc/lineworker/github-app/private-key.pem" # never an argument
@@ -409,11 +418,6 @@ titles are built in. Merge queue, notifier and review bots become adapters behin
 interfaces, and each default becomes configurable. Tracked in
 [#79](https://github.com/ansromanov/lineworker/issues/79). Until it lands, this document
 describes the target in the sections above.
-
-**Markers are trusted from every account when lineworker cannot read its own.** Only the
-marker's author may count, so a commenter could otherwise stop a hand-over or a rerun. When the
-account cannot be read, lineworker must fail closed: the configuration names the account, or the
-run refuses to act.
 
 **Polling only.** Every run reads everything again. There are no conditional requests (ETag),
 and no backoff on the rate limit. A long list of repositories costs the API budget of the whole

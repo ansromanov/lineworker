@@ -71,11 +71,14 @@ fn main() -> ExitCode {
                     }
                     _ => return Err(format!("unknown arguments {rest:?}\n\n{USAGE}")),
                 };
-                let forge = adapter(if *forge == "--github" {
-                    ForgeKind::GitHub
-                } else {
-                    ForgeKind::Gitea
-                })?;
+                let forge = adapter(
+                    if *forge == "--github" {
+                        ForgeKind::GitHub
+                    } else {
+                        ForgeKind::Gitea
+                    },
+                    &config,
+                )?;
                 Ok((forge, config.for_repository(repo)))
             })();
             match setup {
@@ -117,6 +120,7 @@ fn adapter_for(
     kind: ForgeKind,
     repo: &str,
     app: Option<&App>,
+    file: &File,
 ) -> Result<Option<Box<dyn Adapter>>, String> {
     match (kind, app) {
         (ForgeKind::GitHub, Some(app)) => {
@@ -126,23 +130,25 @@ fn adapter_for(
                     as Box<dyn Adapter>
             }))
         }
-        _ => adapter(kind).map(Some),
+        _ => adapter(kind, file).map(Some),
     }
 }
 
-fn adapter(kind: ForgeKind) -> Result<Box<dyn Adapter>, String> {
+fn adapter(kind: ForgeKind, file: &File) -> Result<Box<dyn Adapter>, String> {
     Ok(match kind {
         ForgeKind::GitHub => {
             let token = std::env::var("GITHUB_TOKEN")
                 .ok()
                 .or_else(|| std::env::var("GH_TOKEN").ok());
             let api = std::env::var("GITHUB_API_URL").ok();
-            Box::new(GitHub::new(api.as_deref(), token))
+            let account = file.github.as_ref().and_then(|g| g.account.clone());
+            Box::new(GitHub::new(api.as_deref(), token).with_account(account))
         }
         ForgeKind::Gitea => {
             let url =
                 std::env::var("GITEA_URL").map_err(|_| "Gitea needs GITEA_URL".to_string())?;
-            Box::new(Gitea::new(&url, std::env::var("GITEA_TOKEN").ok()))
+            let account = file.gitea.as_ref().and_then(|g| g.account.clone());
+            Box::new(Gitea::new(&url, std::env::var("GITEA_TOKEN").ok()).with_account(account))
         }
     })
 }
@@ -200,7 +206,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
     let mut code = ExitCode::SUCCESS;
     for repo in &file.repositories {
         let config = file.for_repository(&repo.name);
-        let a = match adapter_for(repo.forge, &repo.name, app.as_ref()) {
+        let a = match adapter_for(repo.forge, &repo.name, app.as_ref(), &file) {
             Ok(Some(a)) => a,
             Ok(None) => {
                 eprintln!(

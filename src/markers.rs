@@ -65,15 +65,41 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
 
 /// The comments whose markers can be trusted: `(author, body, created_at)` written by `me`,
 /// lineworker's own account, so that nobody else can stop a hand-off or a rerun by posting a
-/// marker. When the account is not known (no token), every comment counts.
+/// marker. When the account is not known, no comment counts: a marker is never trusted from an
+/// unknown author (see [`own_account`], which makes an unknown account an error before this).
 pub fn trusted<'a>(
     comments: &'a [(&'a str, &'a str, Time)],
     me: Option<&'a str>,
 ) -> impl Iterator<Item = (&'a str, Time)> + 'a {
     comments
         .iter()
-        .filter(move |(author, _, _)| me.is_none_or(|m| m.eq_ignore_ascii_case(author)))
+        .filter(move |(author, _, _)| {
+            me.is_some_and(|m| !m.is_empty() && m.eq_ignore_ascii_case(author))
+        })
         .map(|(_, body, at)| (*body, *at))
+}
+
+/// The account lineworker acts as, whose markers are trusted: the app's login, else the account
+/// named in the configuration, else the one the forge says the token belongs to. When none is
+/// known the repository is refused: trusting every commenter would let anyone stop a hand-off or
+/// a rerun by posting a marker.
+pub fn own_account(
+    app_login: Option<&str>,
+    configured: Option<&str>,
+    from_forge: impl FnOnce() -> Option<String>,
+    setting: &str,
+) -> Result<String, String> {
+    let known = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
+    app_login
+        .and_then(known)
+        .or_else(|| configured.and_then(known))
+        .or_else(|| from_forge().as_deref().and_then(known))
+        .ok_or_else(|| {
+            format!(
+                "cannot tell which account lineworker acts as (the token cannot read it): \
+                 name it with `{setting}` in the configuration, or give the forge a token that can"
+            )
+        })
 }
 
 /// Whether a comment was written by lineworker.
@@ -137,7 +163,28 @@ mod tests {
         ];
         let h = history(trusted(&comments, Some("linebot")));
         assert_eq!((h.handed.len(), h.reruns.len()), (0, 1));
+        // An unknown account trusts nobody, and an empty one matches no author.
         let h = history(trusted(&comments, None));
-        assert_eq!((h.handed.len(), h.reruns.len()), (1, 1));
+        assert_eq!((h.handed.len(), h.reruns.len()), (0, 0));
+        let nameless = [("", "<!-- lineworker: handed head=abc -->", 10)];
+        assert_eq!(history(trusted(&nameless, Some(""))).handed.len(), 0);
+    }
+
+    #[test]
+    fn the_own_account_comes_from_the_app_then_the_configuration_then_the_forge() {
+        let forge = || Some("fromforge".to_string());
+        let own = |app, conf, forge: fn() -> Option<String>| own_account(app, conf, forge, "x");
+        assert_eq!(own(Some("app[bot]"), Some("c"), forge).unwrap(), "app[bot]");
+        assert_eq!(own(None, Some(" conf "), forge).unwrap(), "conf");
+        assert_eq!(own(None, None, forge).unwrap(), "fromforge");
+        // Blank names do not count.
+        assert_eq!(own(Some(" "), Some(""), forge).unwrap(), "fromforge");
+    }
+
+    #[test]
+    fn an_unknown_own_account_is_an_error_naming_the_setting() {
+        let e = own_account(None, None, || None, "[github] account").unwrap_err();
+        assert!(e.contains("`[github] account`"), "{e}");
+        assert!(own_account(None, Some(""), || Some("  ".into()), "x").is_err());
     }
 }

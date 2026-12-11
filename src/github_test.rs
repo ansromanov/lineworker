@@ -86,10 +86,10 @@ fn a_pull_request_is_read_with_its_history() {
     let comments = json!([
         {"user": {"login": "agent"}, "body": "rebased", "created_at": "2026-11-19T05:10:00Z"},
         {"user": {"login": "agent"}, "body": "<!-- lineworker: notified -->\nThe PR conflicts.", "created_at": "2026-11-19T05:20:00Z"},
-        {"user": {"login": "other"}, "body": "<!-- lineworker: repair from=abc pushed=none -->", "created_at": "2026-11-19T05:30:00Z"}
+        {"user": {"login": "agent"}, "body": "<!-- lineworker: repair from=abc pushed=none -->", "created_at": "2026-11-19T05:30:00Z"}
     ]);
     let pr = pull_request(PullData {
-        me: None,
+        me: Some("agent"),
         review_threads: vec![],
         merge_queue: false,
         detail: &detail,

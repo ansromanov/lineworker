@@ -29,6 +29,8 @@ pub struct GitHub {
     token: Option<String>,
     /// The account of the token when `/user` cannot say (a GitHub App's installation token).
     login: Option<String>,
+    /// The account named in the configuration, for a token that cannot read `/user`.
+    account: Option<String>,
     agent: ureq::Agent,
 }
 
@@ -45,6 +47,7 @@ impl GitHub {
             api: api.unwrap_or(API).trim_end_matches('/').to_string(),
             token: token.filter(|t| !t.trim().is_empty()),
             login: None,
+            account: None,
             agent,
         }
     }
@@ -53,6 +56,13 @@ impl GitHub {
     /// trusts only the markers of its own account.
     pub fn with_login(mut self, login: String) -> GitHub {
         self.login = Some(login);
+        self
+    }
+
+    /// The account named in the configuration (`[github] account`), used when the token cannot
+    /// read `/user`.
+    pub fn with_account(mut self, account: Option<String>) -> GitHub {
+        self.account = account;
         self
     }
 
@@ -195,12 +205,18 @@ impl Forge for GitHub {
             .and_then(|v| scheduled_run(&v));
 
         // lineworker's own account: only its markers are trusted.
-        let me = self.login.clone().or_else(|| {
-            self.token
-                .as_ref()
-                .and_then(|_| self.get("/user").ok())
-                .and_then(|u| u["login"].as_str().map(str::to_string))
-        });
+        let me = markers::own_account(
+            self.login.as_deref(),
+            self.account.as_deref(),
+            || {
+                self.token
+                    .as_ref()
+                    .and_then(|_| self.get("/user").ok())
+                    .and_then(|u| u["login"].as_str().map(str::to_string))
+            },
+            "[github] account",
+        )
+        .map_err(|e| format!("{repo}: {e}"))?;
         // The checks of the newest commit of the default branch, to report a red one.
         let head_checks = match commits[0]["sha"].as_str() {
             Some(sha) => {
@@ -245,7 +261,7 @@ impl Forge for GitHub {
             };
             pulls.push(pull_request(PullData {
                 review_threads,
-                me: me.as_deref(),
+                me: Some(me.as_str()),
                 merge_queue,
                 detail: &detail,
                 head_commit: &head_commit,

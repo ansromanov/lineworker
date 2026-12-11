@@ -29,6 +29,8 @@ const PAGE: usize = 50;
 pub struct Gitea {
     api: String,
     token: Option<String>,
+    /// The account named in the configuration, for a token that cannot read `/user`.
+    account: Option<String>,
     agent: ureq::Agent,
 }
 
@@ -43,8 +45,16 @@ impl Gitea {
         Gitea {
             api: format!("{}/api/v1", url.trim_end_matches('/')),
             token: token.filter(|t| !t.trim().is_empty()),
+            account: None,
             agent,
         }
+    }
+
+    /// The account named in the configuration (`[gitea] account`), used when the token cannot
+    /// read `/user`.
+    pub fn with_account(mut self, account: Option<String>) -> Gitea {
+        self.account = account;
+        self
     }
 
     pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
@@ -128,11 +138,18 @@ impl Forge for Gitea {
         let base_moved_at = commit_time(&commits[0]);
 
         // lineworker's own account: only its markers are trusted.
-        let me = self
-            .token
-            .as_ref()
-            .and_then(|_| self.get("/user").ok())
-            .and_then(|u| u["login"].as_str().map(str::to_string));
+        let me = markers::own_account(
+            None,
+            self.account.as_deref(),
+            || {
+                self.token
+                    .as_ref()
+                    .and_then(|_| self.get("/user").ok())
+                    .and_then(|u| u["login"].as_str().map(str::to_string))
+            },
+            "[gitea] account",
+        )
+        .map_err(|e| format!("{repo}: {e}"))?;
         // The checks of the newest commit of the default branch, to report a red one.
         let head_checks = commits[0]["sha"]
             .as_str()
@@ -152,7 +169,7 @@ impl Forge for Gitea {
             let timeline = Value::Array(self.get_all(&format!("{r}/issues/{number}/timeline?"))?);
             let head_at = commit_time(&head_commit);
             pulls.push(pull_request(PullData {
-                me: me.as_deref(),
+                me: Some(me.as_str()),
                 detail: &detail,
                 head_commit: &head_commit,
                 queue: queue_state(&status, &comments, &timeline, head, head_at),
