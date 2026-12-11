@@ -150,12 +150,20 @@ pub fn cached_get(
     Ok(reply)
 }
 
-/// The key of a read: who reads (a hash of the token, never the token) and what.
-pub fn key(token: Option<&str>, url: &str) -> String {
+/// The key of a read: who reads and what. `login` is a stable account (a GitHub App's bot,
+/// whose installation token changes every run); without one a hash of the token stands for the
+/// reader, never the token itself.
+pub fn key(login: Option<&str>, token: Option<&str>, url: &str) -> String {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    token.hash(&mut h);
-    format!("{:016x} {url}", h.finish())
+    let who = match login {
+        Some(login) => format!("login:{login}"),
+        None => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            token.hash(&mut h);
+            format!("token:{:016x}", h.finish())
+        }
+    };
+    format!("{who} {url}")
 }
 
 /// The `ETag` header of a response.

@@ -81,7 +81,8 @@ impl Gitea {
         };
         let reply = match crate::cache::global() {
             Some(cache) => {
-                let key = crate::cache::key(self.token.as_deref(), &format!("{}{path}", self.api));
+                let key =
+                    crate::cache::key(None, self.token.as_deref(), &format!("{}{path}", self.api));
                 crate::cache::cached_get(cache, &key, send)?
             }
             None => send(None)?,

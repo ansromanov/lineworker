@@ -103,3 +103,17 @@ fn the_file_keeps_only_what_a_run_used_and_survives_a_damaged_file() {
     assert!(Cache::file(path).lookup("a").is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_key_follows_the_account_when_the_token_changes_every_run() {
+    let url = "https://api.github.com/repos/a/b/pulls";
+    // An App's installation token is new on every run; its bot login is not.
+    assert_eq!(
+        key(Some("app[bot]"), Some("ghs_1"), url),
+        key(Some("app[bot]"), Some("ghs_2"), url)
+    );
+    // Without a login the token tells readers apart, and is never part of the key.
+    assert_ne!(key(None, Some("t1"), url), key(None, Some("t2"), url));
+    assert!(!key(None, Some("secret-token"), url).contains("secret-token"));
+    assert_ne!(key(Some("a"), None, url), key(Some("b"), None, url));
+}
