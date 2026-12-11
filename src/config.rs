@@ -182,6 +182,13 @@ impl File {
         if file.label.as_deref().is_some_and(|l| l.trim().is_empty()) {
             return Err("the configuration has an empty label".into());
         }
+        if file
+            .review_bots
+            .as_deref()
+            .is_some_and(|b| b.iter().any(|n| n.trim().is_empty()))
+        {
+            return Err("the configuration has an empty entry in review_bots".into());
+        }
         let methods = std::iter::once(&file.merge_method)
             .chain(file.repositories.iter().map(|r| &r.merge_method))
             .flatten();
@@ -480,6 +487,11 @@ mod tests {
     fn no_review_bot_is_assumed_and_one_default_can_be_set_for_all() {
         let none = File::parse("[[repository]]\nname = \"a/b\"\n").unwrap();
         assert!(none.for_repository("a/b").rules.review_bots.is_empty());
+        assert!(
+            File::parse("review_bots = [\"\"]\n")
+                .unwrap_err()
+                .contains("review_bots")
+        );
         assert!(Config::default().rules.review_bots.is_empty());
         let file = File::parse(
             "review_bots = [\"bot-a\"]\n[[repository]]\nname = \"a/b\"\n[[repository]]\nname = \"a/c\"\nreview_bots = []\n[[repository]]\nname = \"a/d\"\nreview_bots = [\"bot-d\"]\n",
