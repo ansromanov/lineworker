@@ -13,6 +13,8 @@ a `[model]` access section, a generic webhook, rate-limit backoff, conditional r
 
 In progress:
 
+- Observability: Prometheus metrics, a `serve` mode and a stats UI
+  ([#127](https://github.com/ansromanov/lineworker/issues/127), [ADR 0002](https://github.com/ansromanov/lineworker/blob/main/docs/adr/0002-observability-and-serve-mode.md)).
 - Newcomer and contributor documentation ([#111](https://github.com/ansromanov/lineworker/issues/111)).
 - CI on Windows ([#112](https://github.com/ansromanov/lineworker/issues/112)), fuzzing the parsers
   ([#113](https://github.com/ansromanov/lineworker/issues/113)), a docs site
