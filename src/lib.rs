@@ -28,6 +28,7 @@ pub mod infra;
 pub mod mainline;
 pub mod markers;
 pub mod model;
+pub mod model_access;
 pub mod notify;
 pub mod pass;
 pub mod retry;

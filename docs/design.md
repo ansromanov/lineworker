@@ -484,6 +484,24 @@ a subscription is meant for individual use, and routing other people's requests 
 allowed. An API key is supported as a first-class option, and nothing else depends on which one is
 used.
 
+```toml
+[model]
+auth = "api_key"                  # the default: ANTHROPIC_API_KEY, or the key in api_key_file
+# api_key_file = "/secrets/anthropic-key"
+
+# A subscription is an explicit personal mode, for your own pull requests only:
+# auth = "subscription"
+# personal_use = true             # required: you state it is individual use
+# subscription_authors = ["me"]   # required: only these authors' pull requests use it
+```
+
+The configuration is checked at start: `subscription` without `personal_use = true` or without
+`subscription_authors` is refused, and so are subscription settings next to an API key. A model
+step asks `ModelSection::permits(author)` and leaves a pull request by anyone else alone. No model
+step exists yet; this is the decision it will ask, so a deployment cannot route other people's
+pull requests through a subscription by mistake. Check [Anthropic's terms](https://www.anthropic.com/legal/consumer-terms)
+for your plan.
+
 ## Known gaps
 
 What a public tool needs and lineworker does not have yet. Each is a direction, not a promise.
@@ -513,10 +531,6 @@ installation.
 homelab and unwelcome in a project that others read. On GitHub the state could be one check run
 per pull request (this needs the Checks write permission), with comments kept for hand-overs. On
 Gitea, which has no check runs, comments stay.
-
-**Model access.** The direction: for unattended runs an API key is the default. A subscription token is an
-explicit mode for personal use, with the shares and the terms described in
-[Model access](#model-access).
 
 **No deployment example in the repository.** The README shows a CronJob. A kustomize base with
 the CronJob, the config and a NetworkPolicy should live in `deploy/`.

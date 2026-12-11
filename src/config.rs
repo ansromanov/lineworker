@@ -80,6 +80,8 @@ pub struct File {
     pub github: Option<GithubSection>,
     /// The Gitea server's settings (its URL and token come from the environment).
     pub gitea: Option<GiteaSection>,
+    /// How a model step is paid for and whose pull requests may use it.
+    pub model: Option<crate::model_access::ModelSection>,
 }
 
 /// The `[github]` section.
@@ -281,6 +283,9 @@ impl File {
             return Err("the configuration has an empty entry in review_bots".into());
         }
         file.check_forges()?;
+        if let Some(model) = &file.model {
+            model.check()?;
+        }
         let methods = std::iter::once(&file.merge_method)
             .chain(file.repositories.iter().map(|r| &r.merge_method))
             .flatten();
