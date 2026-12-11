@@ -13,7 +13,7 @@ minutes, a ConfigMap generated from `lineworker.toml`, and an egress `NetworkPol
 
    (Use `--from-file=token=...` instead of `--from-literal` to keep the token out of your
    shell history.) For a GitHub App or Gitea see
-   [docs/design.md](../../docs/design.md#authenticating-to-github).
+   [docs/design.md](https://github.com/ansromanov/lineworker/blob/main/docs/design.md#authenticating-to-github).
 3. `kubectl apply -k .`, then read a run: `kubectl -n lineworker logs job/<name>`.
 4. When the dry run says what you want, add `--apply` to the CronJob's `args`.
 
