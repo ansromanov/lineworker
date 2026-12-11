@@ -56,7 +56,7 @@ comments on the pull requests and read back. For every open pull request it deci
 | Removed from queue | The merge queue removed the current head. |
 | Conflict | The forge says the pull request cannot be merged cleanly. |
 | Not queued | All required checks are green and nothing scheduled a merge after the last push. |
-| Unresolved threads | Green, but review threads of a review bot named in `review_bots` (empty by default, so the class does not exist until a repository names its bots) are unresolved; they block auto-merge where the rules require resolved threads, so this holds even for a queued pull request (GitHub). |
+| Unresolved threads | Green, but review threads of a review bot named in `review_bots` (the target default is empty, so the class does not exist until a repository names its bots; until [#79](https://github.com/ansromanov/lineworker/issues/79) the built-in default is `kilo-code-bot`) are unresolved; they block auto-merge where the rules require resolved threads, so this holds even for a queued pull request (GitHub). |
 | Not reviewed | Green, but no comment of its author holds the configured code review marker (checked only when a repository configures one). |
 
 lineworker cannot fix the last two itself yet: act mode hands them to a person (one comment,
@@ -267,7 +267,7 @@ Everything specific to one setup is an adapter chosen in configuration:
 | Review bots | none (default); a repository names the bots whose threads block, for example Kilo Code Review |
 | Merge queue | none (default), GitHub merge queue or auto-merge; examples of others: a queue that reacts to a scheduled merge or a comment (such as `gitea-mq`) |
 | Runner of a repair | a local process, a container, a Kubernetes Job |
-| Notifier | none (default); examples: chappe, a generic webhook |
+| Notifier | none (default); examples: chappe, a generic webhook (planned) |
 | Model access | a Claude subscription token or an API key; the model is configuration |
 
 ## Running without a notifier
@@ -302,7 +302,7 @@ name = "acme/deploy"
 forge = "github"                       # or "gitea" (GITEA_URL)
 skip_title_prefixes = ["deploy:"]      # added to WIP:, Draft: and release titles
 merge_method = "merge"                 # this repository only
-review_bots = ["review-bot"]           # whose unresolved threads block; empty by default (see Known gaps)
+review_bots = ["review-bot"]           # whose unresolved threads block; target default empty (see Known gaps)
 review_marker = "<!-- code-review: done -->" # an author's comment once reviewed; off by default
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
