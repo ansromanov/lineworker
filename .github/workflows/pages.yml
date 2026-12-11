@@ -1,0 +1,64 @@
+name: Docs site
+
+# The mdBook site (docs/). Built on every pull request that touches the docs, so a broken book
+# is caught before merge; deployed to GitHub Pages from main (Pages must be enabled in the
+# repository settings, source "GitHub Actions").
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "README.md"
+      - "ROADMAP.md"
+      - "deploy/**/README.md"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "ROADMAP.md"
+      - "deploy/**/README.md"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build the book
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install mdBook
+        run: |
+          curl -fsSL -o /tmp/mdbook.tgz \
+            https://github.com/rust-lang/mdBook/releases/download/v0.5.3/mdbook-v0.5.3-x86_64-unknown-linux-musl.tar.gz
+          echo "dfb86d8e20a3fed91bf549aa450b9d7f46a275b700292e050cdfd3171732e7fd  /tmp/mdbook.tgz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar xz -C "$HOME/.local/bin" -f /tmp/mdbook.tgz
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: mdbook build docs
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: github.event_name != 'pull_request'
+        with:
+          path: docs/book
+
+  deploy:
+    name: deploy to GitHub Pages
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

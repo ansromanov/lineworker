@@ -2,3 +2,4 @@ target
 __pycache__/
 fuzz/corpus/
 fuzz/artifacts/
+docs/book/

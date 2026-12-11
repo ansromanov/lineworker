@@ -1,0 +1,14 @@
+[book]
+title = "lineworker"
+authors = ["Andrei Romanov"]
+description = "Keeps your pull requests moving: finds the stuck ones, repairs what it safely can, never merges."
+language = "en"
+src = "src"
+
+[output.html]
+site-url = "/lineworker/"
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/ansromanov/lineworker"
+edit-url-template = "https://github.com/ansromanov/lineworker/edit/main/docs/{path}"
+no-section-label = true

@@ -1,0 +1,71 @@
+# Configuration reference
+
+One TOML file, given with `--config FILE`. A misspelt key is an error, not a silent default.
+Secrets (tokens, keys, URLs that hold a secret) are read from **files** named in the
+configuration or from the environment, never from arguments. The reasoning and longer examples
+are in the [design](design.md#configuration).
+
+## Top level
+
+| Key | Default | Meaning |
+|---|---|---|
+| `label` | `lineworker: needs a person` | The label of a hand-over. |
+| `merge_method` | `squash` | How a queued pull request is merged. |
+| `fail_on_repository_error` | `true` | `false`: a repository that cannot be read is reported with a summary line and the run still succeeds. |
+| `review_bots` | none | Logins of review bots whose unresolved threads block a pull request, for every repository that does not name its own. |
+
+## `[[repository]]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | `owner/name`, compared without case. With a `*` it is a **pattern**: settings for every repository it matches, serving nothing itself. The entry of the same name wins over a pattern. |
+| `forge` | `github` | `github`, `gitea`, or the `name` of a `[[forge]]`. |
+| `merge_queue` | GitHub `forge`, Gitea `none` | `none`, `forge` (GitHub auto-merge or merge queue) or `gitea-mq` (Gitea only). A queue of the wrong forge is an error. |
+| `merge_method` | the top level | Overrides it for this repository. |
+| `quiet_secs` | `600` | How long a pull request stays in one class, with no push or comment of its author, before lineworker acts. |
+| `review_bots` | the top level | Replaces the default review bots. |
+| `review_marker` | off | A comment of the author that marks the pull request as reviewed. |
+| `skip_title_prefixes` | none | Added to `WIP:`, `Draft:` and release titles. |
+| `direct_push_authors` | none | Accounts, commit author names or e-mails whose direct pushes to the default branch are expected. |
+| `direct_push_subjects` | none | Commit subjects (`*` is any text) of expected direct pushes. |
+| `infrastructure_fast_failure_secs` | `2` | A check that failed faster than this did not reach the repository's own commands; `0` is off. |
+| `infrastructure_jobs` | none | Check names (`*` is any text) that only prepare a runner. |
+| `infrastructure_log_patterns` | built-in | Texts, added to the built-in ones, that mark an infrastructure failure in a log. |
+| `chappe_project` | the name in lowercase | The chappe project, with `[chappe]`. |
+
+## `[[forge]]`
+
+Describes a server a repository can name with `forge = "<name>"`. Without any, `github` and
+`gitea` are the environment's (`GITHUB_TOKEN`, `GITEA_URL`, `GITEA_TOKEN`).
+
+| Key | Meaning |
+|---|---|
+| `name`, `kind` | A unique name; `github` or `gitea`. |
+| `url` | The Gitea URL, or the API URL of GitHub Enterprise. |
+| `token_file` | A file with the token. |
+| `account` | The account the token acts as, for a token that cannot read `/user`. |
+| `app` | `{app_id, private_key_file}`: a GitHub App instead of a token (GitHub only). |
+| `owners` | Serve every repository of these users or organizations. |
+| `discover` | `"installations"`: serve every repository the app is installed on (needs `app`, not `owners`). |
+| `include`, `exclude` | Patterns of `owner/name` (`*` is any text, no case) to keep and to drop. |
+| `include_archived`, `include_forks`, `include_mirrors` | Off by default: archived repositories, forks and mirrors are skipped. |
+
+## Notifiers (choose one)
+
+`[chappe]`: `url`, `token_file`, optional `wait_secs` (how long a told session gets, default 600).
+
+`[webhook]`: `url_file` (the URL, read from a file), optional `wait_secs`. Hand-overs only; see
+[A generic webhook](design.md#a-generic-webhook).
+
+## Authentication
+
+`[github] app = {app_id, private_key_file}` and `account`; `[gitea] account`. See
+[Authenticating to GitHub](design.md#authenticating-to-github).
+
+## `[model]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `auth` | `api_key` | `api_key` or `subscription`. |
+| `api_key_file` | environment | A file with the API key (`api_key` only). |
+| `personal_use`, `subscription_authors` | off | Required for `subscription`: you state it is individual use and name the authors whose pull requests may use it. |
