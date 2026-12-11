@@ -133,6 +133,19 @@ fn without_chappe_the_claim_is_the_forge_comment_alone() {
     assert_eq!(held.session, None);
     release(&forge, None, held, "gave up", T + 60).unwrap();
     assert_eq!(forge.comments().len(), 2);
+    // Neutral markers: chappe's lock format is only for a repository a notifier knows.
+    let comments = forge.comments();
+    assert!(
+        comments[0].starts_with("<!-- lineworker: claimed -->\n"),
+        "{}",
+        comments[0]
+    );
+    assert!(
+        comments[1].starts_with("<!-- lineworker: released -->\n"),
+        "{}",
+        comments[1]
+    );
+    assert!(!comments.iter().any(|c| c.contains("agent-lock")));
     // A chappe without a project for the repository is not asked either.
     let (forge, bus) = (Forge::default(), Bus::default());
     let mut t = target();

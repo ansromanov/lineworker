@@ -1,11 +1,12 @@
 //! Claiming a pull request's branch while lineworker changes it, and releasing it.
 //!
-//! Before lineworker pushes to a branch it posts the standard claim comment on the pull
-//! request (`<!-- agent-lock: claimed -->` with `agent: lineworker@<host>`, the branch and the
-//! UTC time; chappe reads these from the forge, so other agents' briefings say the branch is
-//! taken) and, with chappe configured, registers a short steward session on that branch, so
-//! chappe's board shows who holds it. When it finishes or gives up it posts the release comment
-//! (`<!-- agent-lock: released -->`) and leaves.
+//! Before lineworker pushes to a branch it posts a claim comment on the pull request. By
+//! default it is lineworker's own marker (`<!-- lineworker: claimed -->`); where a notifier
+//! knows the repository (chappe) it is the standard lock comment (`<!-- agent-lock: claimed -->`
+//! with `agent: lineworker@<host>`, the branch and the UTC time), which chappe reads from the
+//! forge so other agents' briefings say the branch is taken. A notifier also registers a short
+//! session on the branch, so its board shows who holds it. When lineworker finishes or gives up
+//! it posts the release comment (`released`) and leaves.
 //!
 //! Nothing in this version changes a branch: the repair (planned for v0.4) is the caller, as
 //! `claim`, the repair, then `release` whatever the repair's outcome.
@@ -46,8 +47,9 @@ pub fn claim(
     now: Time,
 ) -> Result<Held, String> {
     let body = format!(
-        "<!-- agent-lock: claimed -->\n**lineworker** is changing this pull request's branch; \
+        "{}\n**lineworker** is changing this pull request's branch; \
          please leave the branch alone until it releases it.\n\n{}",
+        marker(&target, "claimed"),
         fields(&target, now)
     );
     writer.write(&target.repo, &comment(&target, body))?;
@@ -90,8 +92,9 @@ pub fn release(
 ) -> Result<(), String> {
     let t = &held.target;
     let body = format!(
-        "<!-- agent-lock: released -->\n**lineworker** has finished with this pull request's \
+        "{}\n**lineworker** has finished with this pull request's \
          branch: {outcome}.\n\n{}",
+        marker(t, "released"),
         fields(t, now)
     );
     let mut errors = Vec::new();
@@ -107,6 +110,16 @@ pub fn release(
         Ok(())
     } else {
         Err(errors.join("; "))
+    }
+}
+
+/// The first line of a claim comment: chappe's standard lock where a notifier knows the
+/// repository, lineworker's own marker otherwise.
+fn marker(t: &Target, kind: &str) -> String {
+    if t.project.is_some() {
+        format!("<!-- agent-lock: {kind} -->")
+    } else {
+        format!("<!-- lineworker: {kind} -->")
     }
 }
 

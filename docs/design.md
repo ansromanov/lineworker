@@ -209,15 +209,16 @@ notice to the project's developers" reaches only whoever works on the default br
 
 ### Claiming a branch during a repair
 
-Before a repair changes a branch, lineworker posts the standard claim comment on the pull
-request (`<!-- agent-lock: claimed -->`, then `- agent: lineworker@<host>`, `- branch:` and
-`- time:` in UTC, the form chappe reads from the forge) and, with chappe configured, registers a
-steward session on that branch (`POST /v1/sessions` with the branch, the pull request as the
-issue), so chappe's board shows who holds it and other agents' briefings say it is taken. When
-the repair finishes or gives up, it posts `<!-- agent-lock: released -->` with the outcome and
-leaves (`DELETE /v1/sessions/{handle}`). If chappe refuses the claim, the claim is released at
-once and the branch is not changed. This is built and tested (`src/claim.rs`); the repair that
-calls it comes later.
+Before a repair changes a branch, lineworker posts a claim comment on the pull request. By
+default it is lineworker's own marker: `<!-- lineworker: claimed -->`, then `- agent:
+lineworker@<host>`, `- branch:` and `- time:` in UTC. For a repository a notifier knows (chappe),
+the first line is the standard lock the board reads, `<!-- agent-lock: claimed -->`, with the same
+lines, and lineworker registers a steward session on that branch (`POST /v1/sessions` with the
+branch, the pull request as the issue), so chappe's board shows who holds it and other agents'
+briefings say it is taken. When the repair finishes or gives up, it posts `released` in the same
+form with the outcome and leaves (`DELETE /v1/sessions/{handle}`). If the notifier refuses the
+claim, the claim is released at once and the branch is not changed. This is built and tested
+(`src/claim.rs`); the repair that calls it comes later.
 
 ### Repair
 
@@ -427,7 +428,7 @@ its forge.
 
 **Defaults come from one setup.** The principle: lineworker depends on no niche tool, and the
 core works fully with neutral defaults (no queue adapter, notifier `none`, empty `review_bots`,
-a neutral claim marker). `review_bots` is now empty by default. `gitea-mq` is now an explicit `merge_queue` (the default on Gitea is `none`). Still built in: chappe is the only notifier and defines the claim format, and the patterns of release
+a neutral claim marker, now the default). `review_bots` is now empty by default. `gitea-mq` is now an explicit `merge_queue` (the default on Gitea is `none`). chappe is the only notifier implementation, and the patterns of release
 titles are built in. Merge queue, notifier and review bots become adapters behind small
 interfaces, and each default becomes configurable. Tracked in
 [#79](https://github.com/ansromanov/lineworker/issues/79). Until it lands, this document
