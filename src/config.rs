@@ -76,6 +76,8 @@ pub struct File {
     pub forges: Vec<ForgeSection>,
     /// The chappe notifier; `None` is the notifier `none`.
     pub chappe: Option<ChappeSection>,
+    /// A notifier that POSTs JSON to a URL, instead of chappe.
+    pub webhook: Option<WebhookSection>,
     /// How lineworker authenticates to GitHub when the environment's token is not enough.
     pub github: Option<GithubSection>,
     /// The Gitea server's settings (its URL and token come from the environment).
@@ -121,6 +123,16 @@ pub struct ChappeSection {
     /// A file holding the token, so the token never appears in an argument or this file.
     pub token_file: String,
     /// How long to leave a pull request alone after telling its author's working session.
+    pub wait_secs: Option<i64>,
+}
+
+/// The `[webhook]` section: where hand-overs are POSTed.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookSection {
+    /// A file holding the URL (it often holds a secret, so it is not in this file).
+    pub url_file: String,
+    /// How long to leave a pull request alone after a hand-over notice.
     pub wait_secs: Option<i64>,
 }
 
@@ -294,6 +306,19 @@ impl File {
                 return Err(format!(
                     "a merge_method is squash, merge or rebase, not {m:?}"
                 ));
+            }
+        }
+        if let Some(w) = &file.webhook {
+            if file.chappe.is_some() {
+                return Err(
+                    "there is a [chappe] and a [webhook] section: choose one notifier".into(),
+                );
+            }
+            if w.url_file.trim().is_empty() {
+                return Err("the webhook section has an empty url_file".into());
+            }
+            if w.wait_secs.is_some_and(|s| !(0..=86_400).contains(&s)) {
+                return Err("the webhook section's wait_secs is from 0 to 86400 (a day)".into());
             }
         }
         if let Some(c) = &file.chappe {
@@ -533,6 +558,16 @@ impl File {
                     .to_string(),
             });
             if let Some(secs) = c.wait_secs {
+                config.author_wait_secs = secs;
+            }
+        }
+        if let Some(w) = &self.webhook {
+            // A webhook has no projects: the repository stands for it.
+            config.notify = Some(NotifyTo {
+                project: repo.to_string(),
+                repo: repo.to_string(),
+            });
+            if let Some(secs) = w.wait_secs {
                 config.author_wait_secs = secs;
             }
         }

@@ -292,6 +292,26 @@ section), lineworker writes only to the forge. What changes compared with a noti
   board shows it.
 - **An unreachable notifier cannot fail a run**, because none is asked.
 
+### A generic webhook
+
+`[webhook]` posts JSON to a URL, so any chat or bus can be plugged in without chappe (choose one
+of the two notifiers):
+
+```toml
+[webhook]
+url_file = "/secrets/webhook-url"   # the URL often holds a secret: it is read from a file
+# wait_secs = 600
+```
+
+The body is `{event, repository, pull, head, reason, what, why, link, text}` (`text` is `what` and
+`why` joined, ready for a chat). It sends only **hand-overs**: they already carry one marker
+comment per head, so a repeat on the next run writes nothing. A webhook cannot answer "told
+before" the way chappe does, so **a red default branch is not sent** (it stays in the report), and
+it does not know who works on a branch, so no author is told first and the quiet time applies as
+without a notifier. The same on GitHub and Gitea. Once a state store that survives runs exists
+(ADR 0001), lineworker can deduplicate the red-default-branch notice for every notifier and the
+webhook can carry it.
+
 ## Configuration
 
 One TOML file, given with `--config FILE`, holds what differs per repository; without it every

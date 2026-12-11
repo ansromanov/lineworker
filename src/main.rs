@@ -293,9 +293,24 @@ fn run(path: &str, apply: bool) -> ExitCode {
             }
         },
     };
+    let hook = match &file.webhook {
+        None => None,
+        Some(w) => match read_token(&w.url_file) {
+            Ok(url) => Some(lineworker::webhook::Webhook::new(
+                lineworker::webhook::UreqPost::new(&url),
+            )),
+            Err(e) => {
+                eprintln!("lineworker: webhook: {e}");
+                return ExitCode::from(2);
+            }
+        },
+    };
     let notifier = chappe
         .as_ref()
-        .map(|c| c as &dyn lineworker::notify::Notifier);
+        .map(|c| c as &dyn lineworker::notify::Notifier)
+        .or(hook
+            .as_ref()
+            .map(|h| h as &dyn lineworker::notify::Notifier));
     // A GitHub App wins over GITHUB_TOKEN when both are configured.
     let app = match file
         .github

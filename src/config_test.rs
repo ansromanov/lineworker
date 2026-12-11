@@ -435,3 +435,25 @@ fn discovery_from_installations_needs_an_app_and_no_owners() {
             .contains("installations")
     );
 }
+
+#[test]
+fn a_webhook_is_a_notifier_of_its_own() {
+    let file = File::parse(
+        "[webhook]\nurl_file = \"/u\"\nwait_secs = 60\n[[repository]]\nname = \"a/b\"\n",
+    )
+    .unwrap();
+    let c = file.for_repository("a/b");
+    assert_eq!(c.notify.as_ref().map(|n| n.repo.as_str()), Some("a/b"));
+    assert_eq!(c.author_wait_secs, 60);
+    let both = "[webhook]\nurl_file = \"/u\"\n[chappe]\nurl = \"http://c\"\ntoken_file = \"/t\"\n";
+    assert!(File::parse(both).unwrap_err().contains("choose one"));
+    assert!(File::parse("[webhook]\nurl_file = \" \"\n").is_err());
+    assert!(File::parse("[webhook]\nurl_file = \"/u\"\nwait_secs = -1\n").is_err());
+    assert!(
+        File::parse("")
+            .unwrap()
+            .for_repository("a/b")
+            .notify
+            .is_none()
+    );
+}

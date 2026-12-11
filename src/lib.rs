@@ -35,6 +35,7 @@ pub mod retry;
 pub mod scan;
 pub mod store;
 pub mod time;
+pub mod webhook;
 
 /// The version of this build.
 pub fn version() -> &'static str {
