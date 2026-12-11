@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 #[test]
 fn counters_and_gauges_render_in_the_text_format_sorted() {
@@ -92,4 +93,71 @@ fn every_answer_and_every_failure_is_counted_by_the_read_path() {
     assert_eq!((seen("429"), seen("304")), (1.0, 1.0));
     failed_request("testforge");
     assert_eq!(seen("error"), 1.0);
+}
+
+#[test]
+fn pull_request_classes_are_all_written_with_zeros() {
+    let mut counts = BTreeMap::new();
+    counts.insert("red", 2);
+    pull_requests("metrics-test/zeros", &counts);
+    let text = render();
+    assert!(
+        text.contains("lineworker_pull_requests{class=\"red\",repo=\"metrics-test/zeros\"} 2\n")
+    );
+    assert!(
+        text.contains(
+            "lineworker_pull_requests{class=\"healthy\",repo=\"metrics-test/zeros\"} 0\n"
+        )
+    );
+    assert_eq!(
+        text.matches("repo=\"metrics-test/zeros\"").count(),
+        CLASSES.len()
+    );
+}
+
+#[test]
+fn a_counted_notifier_counts_its_outcomes() {
+    use crate::notify::{Counted, Notice, Notifier, Reason, Sent, To};
+    struct Fake(Result<Sent, String>);
+    impl Notifier for Fake {
+        fn working_session(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn notice(&self, _: &Notice) -> Result<Sent, String> {
+            self.0.clone()
+        }
+    }
+    let notice = Notice {
+        project: "p".into(),
+        to: To::Branch("b".into()),
+        pull: "a/b#1".into(),
+        head: "h".into(),
+        reason: Reason::NotMerging,
+        what: "w".into(),
+        why: "y".into(),
+        link: None,
+    };
+    let count = |outcome: &str| {
+        global().sum(
+            "lineworker_notifications_total",
+            &[("notifier", "metricstest"), ("outcome", outcome)],
+        )
+    };
+    let ok = Fake(Ok(Sent::Session));
+    let bad = Fake(Err("down".into()));
+    Counted {
+        inner: &ok,
+        name: "metricstest",
+    }
+    .notice(&notice)
+    .unwrap();
+    assert!(
+        Counted {
+            inner: &bad,
+            name: "metricstest"
+        }
+        .notice(&notice)
+        .is_err()
+    );
+    assert_eq!((count("session"), count("failed")), (1.0, 1.0));
 }

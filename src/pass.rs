@@ -5,9 +5,9 @@
 //! asking the notifier who works on a branch (a read), touches nothing. [`run`] prints the plan
 //! (a dry run) or hands each item to an [`Executor`], and records what was done in a [`Store`].
 
-use crate::act::{Abilities, Outcome, after_refusal, describe, plan as plan_writes};
+use crate::act::{Abilities, Outcome, Write, after_refusal, describe, plan as plan_writes};
 use crate::decide::{Config, decide};
-use crate::executor::Executor;
+use crate::executor::{Done, Executor, Refused};
 use crate::forge::Forge;
 use crate::mainline::assess;
 use crate::model::{PullRequest, Time};
@@ -57,6 +57,7 @@ pub fn plan(
     let report = scan::report(&snapshot, now, config);
     let main = assess(&snapshot.main, &config.direct_pushes);
     let mut items = Vec::new();
+    let mut classes: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     if let (Some(_), Some(to), Some(_)) = (notifier, &config.notify, &main.red) {
         items.push(Item::MainRed {
             branch: snapshot.default_branch.clone(),
@@ -65,6 +66,7 @@ pub fn plan(
     }
     for pr in &snapshot.pulls {
         let mut decision = decide(pr, &main, now, config);
+        *classes.entry(decision.class_label()).or_insert(0) += 1;
         let mut told = None;
         // Asked only about a pull request lineworker would write about by itself.
         if let (Some(n), Some(to)) = (notifier, &config.notify)
@@ -100,11 +102,54 @@ pub fn plan(
             });
         }
     }
+    crate::metrics::pull_requests(&snapshot.repo, &classes);
     Ok(Planned {
         repo: snapshot.repo.clone(),
         report,
         items,
     })
+}
+
+/// The `action` label of a write for metrics.
+pub fn action_of(write: &Write) -> String {
+    match write {
+        Write::Queue { .. } => "queue".into(),
+        Write::Rerun { .. } => "rerun".into(),
+        Write::Label { .. } => "label".into(),
+        Write::Notice { .. } => "notice".into(),
+        Write::Comment { body, .. } => match crate::markers::kind_of(body) {
+            Some(kind) => format!("record_{kind}"),
+            None => "comment".into(),
+        },
+    }
+}
+
+/// Counts what a batch of `writes` came to: one line in `done` per write attempted, in order
+/// (a notice that failed without stopping the rest says so), or the write the forge refused.
+fn count_batch(writes: &[Write], result: &Result<Done, Refused<'_>>) {
+    match result {
+        Ok((lines, _)) => {
+            for (w, line) in writes.iter().zip(lines) {
+                let outcome = if line.starts_with("failed to ") {
+                    "failed"
+                } else {
+                    "done"
+                };
+                crate::metrics::action(&action_of(w), outcome, 1);
+            }
+        }
+        Err((refused, _)) => {
+            // The writes before the refused one were performed.
+            let at = writes
+                .iter()
+                .position(|w| std::ptr::eq(w, *refused))
+                .unwrap_or(0);
+            for w in &writes[..at] {
+                crate::metrics::action(&action_of(w), "done", 1);
+            }
+            crate::metrics::action(&action_of(refused), "refused", 1);
+        }
+    }
 }
 
 /// A key for the store: one use of `kind` on a pull request.
@@ -131,13 +176,20 @@ pub fn run(
     for item in &planned.items {
         match item {
             Item::MainRed { branch, notice } => {
+                if notice.is_ok() {
+                    crate::metrics::action("notify_main_red", "planned", 1);
+                }
                 let what = format!("tell whoever works on {branch} (or the owner) that it is red");
                 let line = match notice {
                     Err(e) => format!("not told: {e}"),
                     Ok(_) if !apply => format!("would {what}"),
                     Ok(notice) => match executor.notice(notice) {
-                        Ok(sent) => format!("did {what} ({})", sent.describe()),
+                        Ok(sent) => {
+                            crate::metrics::action("notify_main_red", "done", 1);
+                            format!("did {what} ({})", sent.describe())
+                        }
                         Err(e) => {
+                            crate::metrics::action("notify_main_red", "failed", 1);
                             failures += 1;
                             format!("tried to {what} and failed: {e}")
                         }
@@ -146,6 +198,7 @@ pub fn run(
                 lines.push_str(&format!("{branch}: {line}\n"));
             }
             Item::Skipped { number, why } => {
+                crate::metrics::action("leave_alone", "skipped", 1);
                 failures += 1;
                 lines.push_str(&format!("#{number}: left alone: {why}\n"));
             }
@@ -153,10 +206,15 @@ pub fn run(
                 let what = |writes: &[crate::act::Write]| {
                     writes.iter().map(describe).collect::<Vec<_>>().join("; ")
                 };
+                for w in writes {
+                    crate::metrics::action(&action_of(w), "planned", 1);
+                }
                 let line = if !apply {
                     format!("would {}", what(writes))
                 } else {
-                    match executor.run(&planned.repo, writes) {
+                    let result = executor.run(&planned.repo, writes);
+                    count_batch(writes, &result);
+                    match result {
                         Ok((done, failed)) => {
                             failures += failed;
                             store.record(&key(&planned.repo, pr.number, "writes"), now);
@@ -168,7 +226,9 @@ pub fn run(
                             if let Some(fallback) = after_refusal(pr, refused, &e, config, now)
                                 && !fallback.is_empty()
                             {
-                                match executor.run(&planned.repo, &fallback) {
+                                let again = executor.run(&planned.repo, &fallback);
+                                count_batch(&fallback, &again);
+                                match again {
                                     Ok((done, failed)) => {
                                         failures += failed;
                                         line.push_str(&format!("; then did {}", done.join("; ")));

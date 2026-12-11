@@ -305,10 +305,18 @@ fn run(path: &str, apply: bool) -> ExitCode {
             }
         },
     };
-    let notifier = chappe
+    let counted_chappe = chappe.as_ref().map(|c| lineworker::notify::Counted {
+        inner: c,
+        name: "chappe",
+    });
+    let counted_hook = hook.as_ref().map(|h| lineworker::notify::Counted {
+        inner: h,
+        name: "webhook",
+    });
+    let notifier = counted_chappe
         .as_ref()
         .map(|c| c as &dyn lineworker::notify::Notifier)
-        .or(hook
+        .or(counted_hook
             .as_ref()
             .map(|h| h as &dyn lineworker::notify::Notifier));
     // A GitHub App wins over GITHUB_TOKEN when both are configured.

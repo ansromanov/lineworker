@@ -151,3 +151,114 @@ fn a_refusal_is_a_failure_and_is_not_recorded() {
     assert!(out.report.contains("failed: HTTP 500"), "{}", out.report);
     assert_eq!(store.used("acme/shop#7:writes", 0), 0);
 }
+
+#[test]
+fn a_write_is_named_by_its_kind_and_a_record_by_its_marker() {
+    let comment = |body: &str| Write::Comment {
+        number: 7,
+        body: body.into(),
+    };
+    assert_eq!(
+        action_of(&Write::Label {
+            number: 7,
+            label: "x".into()
+        }),
+        "label"
+    );
+    assert_eq!(
+        action_of(&comment("<!-- lineworker: handed head=a class=red -->\nx")),
+        "record_handed"
+    );
+    assert_eq!(
+        action_of(&comment("<!-- lineworker: notified head=a -->")),
+        "record_notified"
+    );
+    assert_eq!(action_of(&comment("hello")), "comment");
+}
+
+#[test]
+fn a_pass_counts_pull_requests_by_class_and_the_actions_it_plans_and_does() {
+    let snapshot = Repo(Snapshot {
+        repo: "metrics-test/classes".into(),
+        ..repo(vec![green(), pull(T)]).0
+    });
+    let before = |outcome: &str| {
+        crate::metrics::global_sum(
+            "lineworker_actions_total",
+            &[("action", "queue"), ("outcome", outcome)],
+        )
+    };
+    let (planned0, done0) = (before("planned"), before("done"));
+    run(
+        &snapshot,
+        &Recording::default(),
+        None,
+        &MemoryStore::default(),
+        true,
+        "metrics-test/classes",
+        LATER,
+        &Config::default(),
+    )
+    .unwrap();
+    let text = crate::metrics::render();
+    // One green pull request is stuck as not-queued, the other is healthy; zeros are written too.
+    assert!(
+        text.contains(
+            "lineworker_pull_requests{class=\"not-queued\",repo=\"metrics-test/classes\"} 1"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "lineworker_pull_requests{class=\"conflict\",repo=\"metrics-test/classes\"} 0"
+        )
+    );
+    assert!(before("planned") > planned0);
+    assert!(before("done") > done0);
+}
+
+#[test]
+fn a_decision_names_its_class_for_metrics() {
+    use crate::classify::{Class, SkipReason};
+    use crate::decide::{Action, Decision};
+    assert_eq!(Decision::Nothing.class_label(), "healthy");
+    assert_eq!(Decision::Skip(SkipReason::Draft).class_label(), "skipped");
+    assert_eq!(Decision::Act(Action::Queue).class_label(), "not-queued");
+    assert_eq!(
+        Decision::Act(Action::RepairConflict).class_label(),
+        "conflict"
+    );
+    assert_eq!(
+        Decision::Act(Action::NotifyAuthor {
+            class: Class::Red,
+            then: Box::new(Decision::Nothing)
+        })
+        .class_label(),
+        "red"
+    );
+}
+
+#[test]
+fn the_writes_before_a_refusal_are_counted_as_done() {
+    let writes = vec![
+        Write::Label {
+            number: 1,
+            label: "partial-test".into(),
+        },
+        Write::Queue {
+            number: 1,
+            head: "h".into(),
+            method: "squash".into(),
+        },
+    ];
+    let sum = |action: &str, outcome: &str| {
+        crate::metrics::global_sum(
+            "lineworker_actions_total",
+            &[("action", action), ("outcome", outcome)],
+        )
+    };
+    let (done0, refused0) = (sum("label", "done"), sum("queue", "refused"));
+    count_batch(&writes, &Err((&writes[1], "HTTP 500".into())));
+    assert!(sum("label", "done") > done0);
+    assert!(sum("queue", "refused") > refused0);
+}

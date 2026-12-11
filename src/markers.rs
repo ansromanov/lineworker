@@ -107,6 +107,11 @@ pub fn is_marked(body: &str) -> bool {
     parse(body).is_some()
 }
 
+/// The kind of a marked comment (`handed`, `notified`, `rerun`, `repair`), if it is one.
+pub fn kind_of(body: &str) -> Option<String> {
+    parse(body).map(|(kind, _)| kind.to_string())
+}
+
 /// The kind and head of a record that is only state (a rerun asked, the author told), which can
 /// live in a check run; `None` for a hand-over or anything else.
 pub fn record_of(body: &str) -> Option<(String, String)> {
