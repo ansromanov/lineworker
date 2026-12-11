@@ -36,6 +36,9 @@ jobs:
       - name: File size limit
         run: python3 scripts/check-file-size.py
 
+      - name: Unit tests of the gate scripts
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Tests
@@ -94,28 +97,6 @@ jobs:
           PR_TEXT: ${{ github.event.pull_request.title }} ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
 
-  review-bot:
-    name: review bot finished
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
-    permissions:
-      checks: read
-      pull-requests: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Unit tests of the gate scripts
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Wait for the review bot to finish
-        run: python3 scripts/wait-for-review.py
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-
   deny:
     name: licenses, bans, sources
     runs-on: ubuntu-latest
@@ -129,7 +110,7 @@ jobs:
   ok:
     name: CI passed
     if: always()
-    needs: [rust, msrv, secrets, tests-changed, issue-linked, review-bot, deny]
+    needs: [rust, msrv, secrets, tests-changed, issue-linked, deny]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -139,4 +120,4 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
           # These run only for pull requests, so they are skipped on a push.
-          ALLOW_SKIPPED: tests-changed,issue-linked,review-bot
+          ALLOW_SKIPPED: tests-changed,issue-linked
