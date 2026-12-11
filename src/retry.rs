@@ -60,7 +60,7 @@ pub const MAX_RATE_WAITS: usize = 3;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     pub status: u16,
-    /// `Retry-After`, in seconds.
+    /// `Retry-After`: seconds, or an HTTP date.
     pub retry_after: Option<String>,
     /// `x-ratelimit-remaining`.
     pub remaining: Option<String>,
@@ -79,6 +79,18 @@ pub enum Pace {
     TooLong(u64),
 }
 
+/// `Retry-After` as a wait in seconds: a number of seconds, or an HTTP date (RFC 9110)
+/// measured from `now`. A date in the past waits one second.
+fn retry_after_secs(v: &Option<String>, now: i64) -> Option<u64> {
+    let s = v.as_deref()?.trim();
+    if let Ok(n) = s.parse::<i64>() {
+        return Some(n.max(0) as u64);
+    }
+    let at = httpdate::parse_http_date(s).ok()?;
+    let at = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    Some((at - now).max(1) as u64)
+}
+
 /// Whether a response is a rate limit and for how long. GitHub answers 403 or 429 with
 /// `Retry-After` (a secondary limit) or with `x-ratelimit-remaining: 0` and a reset time (the
 /// primary limit); Gitea may answer 429 with `Retry-After`.
@@ -88,8 +100,8 @@ pub fn pace(l: &Limits, now: i64) -> Pace {
     if !(l.status == 429 || (l.status == 403 && (exhausted || l.retry_after.is_some()))) {
         return Pace::Go;
     }
-    let wait = match (secs(&l.retry_after), secs(&l.reset)) {
-        (Some(s), _) => s.max(0) as u64,
+    let wait = match (retry_after_secs(&l.retry_after, now), secs(&l.reset)) {
+        (Some(s), _) => s,
         (None, Some(reset)) if exhausted => (reset - now + 1).max(1) as u64,
         _ => 1,
     };
@@ -270,6 +282,33 @@ mod tests {
         );
         assert_eq!(
             pace(&lim(429, None, None, None), 0),
+            Pace::Wait(Duration::from_secs(1))
+        );
+        // `Retry-After` as an HTTP date (RFC 9110), 30 s and 120 s ahead of `now`.
+        assert_eq!(
+            pace(
+                &lim(429, Some("Sun, 06 Nov 1994 08:49:37 GMT"), None, None),
+                784111747
+            ),
+            Pace::Wait(Duration::from_secs(30))
+        );
+        assert_eq!(
+            pace(
+                &lim(429, Some("Sun, 06 Nov 1994 08:49:37 GMT"), None, None),
+                784111657
+            ),
+            Pace::TooLong(120)
+        );
+        // A date in the past waits one second, as does an unparseable value.
+        assert_eq!(
+            pace(
+                &lim(429, Some("Sun, 06 Nov 1994 08:49:37 GMT"), None, None),
+                784111777
+            ),
+            Pace::Wait(Duration::from_secs(1))
+        );
+        assert_eq!(
+            pace(&lim(429, Some("not-a-date"), None, None), 0),
             Pace::Wait(Duration::from_secs(1))
         );
     }

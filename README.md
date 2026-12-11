@@ -209,7 +209,7 @@ author's session through chappe or post hand-overs to a webhook. Not built yet: 
 without a model, repair with Claude Code, a review step, conditional requests across runs. The
 plan is in [ROADMAP.md](ROADMAP.md); the design and the reasoning are in
 [docs/design.md](docs/design.md) (see [Known gaps](docs/design.md#known-gaps) for what a public
-tool still lacks). Without a notifier the only guard against acting on a branch someone is
+tool still lacks). `Retry-After` is accepted as seconds or as an HTTP date (RFC 9110), measured from now; a date already past waits one second. Without a notifier the only guard against acting on a branch someone is
 working on is the quiet time; see
 [Running without a notifier](docs/design.md#running-without-a-notifier).
 
