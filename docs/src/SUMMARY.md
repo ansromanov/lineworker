@@ -6,6 +6,7 @@
 
 - [Getting started](getting-started.md)
 - [Deployment](deployment.md)
+- [Observability](observability.md)
 - [FAQ](faq.md)
 
 # Reference
