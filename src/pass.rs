@@ -103,6 +103,7 @@ pub fn plan(
         }
     }
     crate::metrics::pull_requests(&snapshot.repo, &classes);
+    crate::stats::global().repo_read(&snapshot.repo, &classes, now);
     Ok(Planned {
         repo: snapshot.repo.clone(),
         report,
@@ -152,6 +153,17 @@ fn count_batch(writes: &[Write], result: &Result<Done, Refused<'_>>) {
     }
 }
 
+/// How a line of the report ended, for the page.
+fn outcome_of(apply: bool, line: &str, failed: bool) -> &'static str {
+    if !apply {
+        "would"
+    } else if line.starts_with("did ") && !failed {
+        "did"
+    } else {
+        "failed"
+    }
+}
+
 /// A key for the store: one use of `kind` on a pull request.
 fn key(repo: &str, number: u64, kind: &str) -> String {
     format!("{repo}#{number}:{kind}")
@@ -174,6 +186,7 @@ pub fn run(
     let mut failures = 0;
     let mut lines = String::new();
     for item in &planned.items {
+        let failures_before = failures;
         match item {
             Item::MainRed { branch, notice } => {
                 if notice.is_ok() {
@@ -195,10 +208,26 @@ pub fn run(
                         }
                     },
                 };
+                crate::stats::global().action(crate::stats::ActionRecord {
+                    at: now,
+                    repo: planned.repo.clone(),
+                    number: 0,
+                    url: String::new(),
+                    what: what.clone(),
+                    outcome: outcome_of(apply, &line, failures > failures_before).into(),
+                });
                 lines.push_str(&format!("{branch}: {line}\n"));
             }
             Item::Skipped { number, why } => {
                 crate::metrics::action("leave_alone", "skipped", 1);
+                crate::stats::global().action(crate::stats::ActionRecord {
+                    at: now,
+                    repo: planned.repo.clone(),
+                    number: *number,
+                    url: String::new(),
+                    what: format!("left alone: {why}"),
+                    outcome: "skipped".into(),
+                });
                 failures += 1;
                 lines.push_str(&format!("#{number}: left alone: {why}\n"));
             }
@@ -245,6 +274,14 @@ pub fn run(
                         }
                     }
                 };
+                crate::stats::global().action(crate::stats::ActionRecord {
+                    at: now,
+                    repo: planned.repo.clone(),
+                    number: pr.number,
+                    url: pr.url.clone(),
+                    what: what(writes),
+                    outcome: outcome_of(apply, &line, failures > failures_before).into(),
+                });
                 lines.push_str(&format!("#{}: {line}\n", pr.number));
             }
         }

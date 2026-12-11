@@ -116,6 +116,14 @@ impl Registry {
         h.sum += v;
     }
 
+    /// The series of a counter or gauge: its labels and value, in order.
+    pub fn series(&self, name: &str) -> Vec<(Vec<(String, String)>, f64)> {
+        self.families
+            .get(name)
+            .map(|f| f.series.iter().map(|(l, v)| (l.clone(), *v)).collect())
+            .unwrap_or_default()
+    }
+
     /// Drops every series of `name`.
     pub fn clear(&mut self, name: &str) {
         if let Some(f) = self.families.get_mut(name) {
@@ -297,6 +305,11 @@ pub fn build_info(version: &str, mode: &str) {
 /// The sum of the series of `name` in this process whose labels include all of `want`.
 pub fn global_sum(name: &str, want: &[(&str, &str)]) -> f64 {
     global().sum(name, want)
+}
+
+/// The series of `name` in this process.
+pub fn global_series(name: &str) -> Vec<(Vec<(String, String)>, f64)> {
+    global().series(name)
 }
 
 /// The metrics of this process in text format.

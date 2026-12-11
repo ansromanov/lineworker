@@ -38,6 +38,7 @@ pub mod pass;
 pub mod retry;
 pub mod scan;
 pub mod serve;
+pub mod stats;
 pub mod store;
 pub mod time;
 pub mod webhook;
