@@ -161,3 +161,37 @@ fn a_counted_notifier_counts_its_outcomes() {
     );
     assert_eq!((count("session"), count("failed")), (1.0, 1.0));
 }
+#[test]
+fn a_histogram_renders_cumulative_buckets_sum_and_count() {
+    static BUCKETS: [f64; 3] = [1.0, 5.0, 10.0];
+    let mut r = Registry::new();
+    for v in [0.5, 3.0, 3.0, 20.0] {
+        r.observe("lineworker_t_seconds", "T.", &BUCKETS, &[], v);
+    }
+    assert_eq!(
+        r.render(),
+        "# HELP lineworker_t_seconds T.\n# TYPE lineworker_t_seconds histogram\n\
+         lineworker_t_seconds_bucket{le=\"1\"} 1\nlineworker_t_seconds_bucket{le=\"5\"} 3\n\
+         lineworker_t_seconds_bucket{le=\"10\"} 3\nlineworker_t_seconds_bucket{le=\"+Inf\"} 4\n\
+         lineworker_t_seconds_sum 26.5\nlineworker_t_seconds_count 4\n"
+    );
+}
+
+#[test]
+fn a_finished_pass_moves_the_success_timestamp_only_when_it_is_ok() {
+    pass_finished(false, 3.0, 2, 1000);
+    let text = render();
+    assert!(text.contains("lineworker_passes_total{outcome=\"failed\"}"));
+    assert!(text.contains("lineworker_pass_duration_seconds_count"));
+    let before = global().sum("lineworker_last_pass_success_timestamp_seconds", &[]);
+    pass_finished(false, 1.0, 1, before as i64 + 500);
+    assert_eq!(
+        global().sum("lineworker_last_pass_success_timestamp_seconds", &[]),
+        before
+    );
+    pass_finished(true, 1.0, 0, 2_000_000_000);
+    assert_eq!(
+        global().sum("lineworker_last_pass_success_timestamp_seconds", &[]),
+        2_000_000_000.0
+    );
+}

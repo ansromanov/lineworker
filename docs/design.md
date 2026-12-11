@@ -469,19 +469,30 @@ feature, by the forge priority (GitHub first, Gitea second): the Gitea adapter i
 Not verified against GitHub itself: the create/update requests are covered by tests of their
 bodies and of reading back, not by a real App (none of Checks: write was available).
 
-### Metrics (in progress)
+### Metrics and `serve`
 
-lineworker keeps counters in a small registry in the process ([ADR
-0002](adr/0002-observability-and-serve-mode.md)): `lineworker_forge_requests_total{forge,status,
-conditional}`, `lineworker_pull_requests{repo,class}` (the classes are `healthy`, `skipped`,
-`conflict`, `removed`, `red`, `not-queued`, `threads`, `not-reviewed`),
-`lineworker_actions_total{action,outcome}` (`planned` in every pass, `done`, `failed`, `refused`
-or `skipped` when applying), `lineworker_notifications_total{notifier,outcome}`,
-`lineworker_rate_limit_remaining{forge,owner}` and `lineworker_rate_limit_waits_total{forge,
-outcome}`. They are not exposed yet: the `serve` mode and `/metrics` come in the next steps of
-[#127](https://github.com/ansromanov/lineworker/issues/127); a `run` prints only the cache
-summary line. Labels are bounded (names from the configuration and fixed sets), never pull
-request numbers, users or branches.
+`lineworker serve --config FILE [--apply] [--interval 5m] [--listen 127.0.0.1:9464]` runs the same
+pass on a timer (the configuration is read again each pass; a broken one at start exits 2, later
+it is a failed pass and the last picture stays) and serves HTTP: `/metrics` (Prometheus text),
+`/healthz` (200 until the first pass starts and while the last start is at most three intervals
+old, else 503) and `/` (a page; the stats UI comes next). The page has no authentication of its
+own, so a `--listen` address that is not loopback is refused without `--allow-remote`; behind a
+proxy that authenticates, add the flag. `lineworker run --metrics-file PATH` writes the same
+metrics after the run (atomically) for node-exporter's textfile collector. The server is a few
+dozen lines over `std::net` (GET and HEAD, a read timeout, 16 KiB of head, 16 connections), with
+no dependency; see [ADR 0002](adr/0002-observability-and-serve-mode.md).
+
+The metrics: `lineworker_build_info{version,mode}`, `lineworker_passes_total{outcome}` (`ok` is a
+pass with no failed repository), `lineworker_pass_duration_seconds` (histogram),
+`lineworker_last_pass_success_timestamp_seconds`, `lineworker_repositories_failed`,
+`lineworker_pull_requests{repo,class}` (the classes are `healthy`, `skipped`, `conflict`,
+`removed`, `red`, `not-queued`, `threads`, `not-reviewed`; a repository that fails keeps its last
+values), `lineworker_actions_total{action,outcome}` (`planned` in every pass, `done`, `failed`,
+`refused` or `skipped` when applying), `lineworker_forge_requests_total{forge,status,conditional}`,
+`lineworker_notifications_total{notifier,outcome}`, `lineworker_rate_limit_remaining{forge,owner}`
+and `lineworker_rate_limit_waits_total{forge,outcome}`. Labels are bounded (names from the
+configuration and fixed sets), never pull request numbers, users or branches. Counters live in
+the process: a `run` has them for its one pass only.
 
 ### Conditional requests
 
