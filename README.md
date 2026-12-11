@@ -23,7 +23,7 @@ one into a class, without a model:
 
 | Class | What it means | What lineworker does |
 |---|---|---|
-| Red | a required check failed | reruns an infrastructure failure once; otherwise hands it over |
+| Red | a required check failed | reruns an infrastructure failure once (GitHub Actions; Gitea has no API for it); otherwise hands it over |
 | Removed from the queue | the merge queue dropped the current head | does not put it back until something changed |
 | Conflict | the branch cannot merge | hands it over (conflict repair is planned) |
 | Not queued | green, but nobody queued it | queues it (GitHub auto-merge, or `gitea-mq` where its check is required) |
@@ -119,7 +119,7 @@ A token read from the environment is enough for one owner:
 | Forge | Variables | What it needs |
 |---|---|---|
 | GitHub | `GITHUB_TOKEN` or `GH_TOKEN` (`GITHUB_API_URL` for GitHub Enterprise) | read pull requests and checks; to write: comment, label, enable auto-merge, rerun jobs |
-| Gitea | `GITEA_URL`, `GITEA_TOKEN` | read pull requests and statuses; to write: comment, label |
+| Gitea | `GITEA_URL`, `GITEA_TOKEN` | a token of an account that can read the repositories and, to write, comment and label |
 
 A fine-grained GitHub token has one owner, and a personal token makes lineworker act as you. To
 serve repositories of **several owners**, and to have its comments come from `lineworker[bot]`, run
