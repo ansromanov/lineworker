@@ -345,12 +345,17 @@ fn a_hold_or_a_leave_chappe_refuses_is_an_error() {
     );
 }
 
-/// What chappe counts against its limit: the text of the notice and the address.
+/// What chappe counts: the text it composes from the fields (labels and newlines included,
+/// see `compose` in chappe's agent-bus) and the address.
 fn counted(body: &Value) -> usize {
-    ["what", "why", "to", "link"]
-        .iter()
-        .map(|k| body[k].as_str().map_or(0, |s| s.chars().count()))
-        .sum()
+    let text = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    let composed = format!(
+        "Изменилось: {}\nКому важно: {}\nСсылка: {}",
+        text("what"),
+        text("why"),
+        text("link")
+    );
+    composed.chars().count() + text("to").chars().count()
 }
 
 #[test]
@@ -384,10 +389,10 @@ fn a_notice_for_a_long_branch_name_fits_chappes_limit_and_keeps_the_link() {
 }
 
 #[test]
-fn a_notice_exactly_at_the_limit_is_sent_unchanged() {
+fn a_notice_exactly_at_the_budget_is_sent_unchanged() {
     let mut exact = notice(To::Session("dev-2".into()));
-    let spent = counted(&json!({"to": "dev-2", "link": exact.link, "what": exact.what}));
-    exact.why = "w".repeat(NOTICE_LIMIT - spent);
+    let spent = exact.what.chars().count() + "dev-2".len() + exact.link.as_ref().unwrap().len();
+    exact.why = "w".repeat(NOTICE_LIMIT - NOTICE_OVERHEAD - spent);
     let fake = Fake::answering(&[
         registered("steward-1a2b"),
         (
@@ -397,6 +402,17 @@ fn a_notice_exactly_at_the_limit_is_sent_unchanged() {
     ]);
     Chappe::new(&fake).notice(&exact).unwrap();
     let body = fake.requests.borrow()[1].2.clone().unwrap();
-    assert_eq!(counted(&body), NOTICE_LIMIT);
+    assert!(counted(&body) <= NOTICE_LIMIT);
     assert_eq!(body["why"].as_str().unwrap(), exact.why);
+}
+
+#[test]
+fn a_long_what_keeps_the_room_a_short_why_does_not_need() {
+    let (what, why) = fit(&"x".repeat(400), "short", 300);
+    assert_eq!(why, "short");
+    assert_eq!(
+        what.chars().count(),
+        NOTICE_LIMIT - NOTICE_OVERHEAD - 300 - 5
+    );
+    assert!(what.ends_with('…'));
 }

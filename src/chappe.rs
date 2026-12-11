@@ -121,6 +121,10 @@ struct Steward {
 /// The details live in the forge comment; the notice is a short summary and the link.
 pub const NOTICE_LIMIT: usize = 600;
 
+/// What chappe adds to the text it counts: the labels ("Изменилось: ", "Кому важно: ",
+/// "Ссылка: ") and two newlines are 34 characters; the rest is slack for the address.
+const NOTICE_OVERHEAD: usize = 60;
+
 /// Cuts `text` to `max` characters, ending with an ellipsis when it was cut.
 fn shorten(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -136,12 +140,14 @@ fn shorten(text: &str, max: usize) -> String {
 /// `what` and `why` cut so that with the address and the link they fit `NOTICE_LIMIT`:
 /// `why` gives way first, then `what`; the link is kept whole.
 fn fit(what: &str, why: &str, spent: usize) -> (String, String) {
-    let room = NOTICE_LIMIT.saturating_sub(spent);
+    let room = NOTICE_LIMIT.saturating_sub(NOTICE_OVERHEAD + spent);
     let what_len = what.chars().count();
-    if what_len + why.chars().count() <= room {
+    let why_len = why.chars().count();
+    if what_len + why_len <= room {
         return (what.to_string(), why.to_string());
     }
-    let what_room = what_len.min(room.saturating_sub(room / 4));
+    // `why` is cut first, but keeps up to a quarter of the room.
+    let what_room = what_len.min(room - why_len.min(room / 4));
     let what = shorten(what, what_room);
     let why = shorten(why, room.saturating_sub(what.chars().count()));
     (what, why)
