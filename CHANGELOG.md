@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.0 (2026-12-11)
+
+### Features
+- Publish a container image with each release (#68)
+
 ## v0.4.0 (2026-12-05)
 
 ### Bug fixes
