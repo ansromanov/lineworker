@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.9.0 (2026-12-11)
+
+### Bug fixes
+- Parse Retry-After HTTP dates in pace (#119)
+
+### Documentation
+- ADR 0002, observability and a long-running mode (#128)
+- Observability page and a Grafana dashboard (#133)
+
+### Features
+- A metrics registry and the request summary line (#129)
+- Count pull requests by class, actions, notices and rate limits (#130)
+- Lineworker serve, /metrics, /healthz and --metrics-file (#131)
+- A read-only stats page on / in serve mode (#132)
+
 ## v0.8.0 (2026-12-11)
 
 ### Documentation
