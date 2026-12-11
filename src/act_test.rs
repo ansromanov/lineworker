@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use super::*;
-use crate::decide::NotifyTo;
+use crate::decide::{NotifyTo, decide};
 use crate::forge::Snapshot;
 use crate::mainline::MainInput;
 use crate::model::tests::{check, pull};

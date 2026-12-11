@@ -1,6 +1,6 @@
 # ADR 0001: planner, executor and state store
 
-Status: proposed. Issue: #84.
+Status: accepted; step 2 done. Issue: #84.
 
 ## Context
 
@@ -33,8 +33,9 @@ current state it returns a list of *work items*, one per pull request or branch 
 something, each with the facts the executor needs and an idempotency key (`repo`, `number`,
 `head`, `kind`). An item is either a *forge write* (today's `Write`: queue, rerun, label,
 comment, notice) or a *model task* (repair, review; not built yet). The planner never talks to
-the network; the one read the pass does in the middle today (asking the notifier who works on a
-branch) moves before it, into the snapshot.
+the network; the one read the pass does in the middle (asking the notifier who works on a branch, only for a
+pull request lineworker would write about) stays inside the planner for now: moving it into the
+snapshot would ask for every pull request.
 
 **Executor** (an interface `Executor::run(item) -> Result<Done, Failed>`). Forge writes run
 in-process through `Writer` and `Notifier`, as now. Model tasks go to a runner: a local process,
@@ -80,7 +81,7 @@ record in the store. A dry run stops after the planner.
 ## Steps
 
 1. This ADR.
-2. Planner returns items; `run` executes them through `Executor` and consults `Store` (in-memory
+2. (Done: `pass::plan`, `executor::Executor`, `store::Store`.) Planner returns items; `run` executes them through `Executor` and consults `Store` (in-memory
    and a recording fake in the tests); no behaviour change, all existing tests unchanged.
 3. A file-backed `Store` with the first budget (repairs per pull request per day), when model work
    is built.

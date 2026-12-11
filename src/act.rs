@@ -15,9 +15,8 @@
 //! force-pushes; no [`Write`] can express any of that.
 
 use crate::classify::{Class, State, classify};
-use crate::decide::{Action, Config, Decision, HandReason, NotifyTo, decide};
+use crate::decide::{Action, Config, Decision, HandReason, NotifyTo};
 use crate::forge::Forge;
-use crate::mainline::assess;
 use crate::markers::marker;
 use crate::model::{CheckState, PullRequest, Time};
 use crate::notify::{Notice, Notifier, Reason, Sent, To};
@@ -462,7 +461,8 @@ pub struct Outcome {
 
 /// Reads `repo`, decides and plans; with `apply`, performs the plan through `writer` and
 /// `notifier`. Before acting on a pull request it asks the notifier (a read, also in a dry run)
-/// whether a session works on its head branch.
+/// whether a session works on its head branch. This is [`crate::pass::run`] with the writes done
+/// in this process and no state kept.
 pub fn run(
     forge: &dyn Forge,
     writer: &dyn Writer,
@@ -472,104 +472,17 @@ pub fn run(
     now: Time,
     config: &Config,
 ) -> Result<Outcome, String> {
-    let snapshot = scan::prepare(forge, repo, config)?;
-    let can = Abilities {
-        queue: snapshot.can_queue,
-        rerun: writer.can_rerun(),
-    };
-    let mut report = scan::report(&snapshot, now, config);
-    let main = assess(&snapshot.main, &config.direct_pushes);
-    let mut failures = 0;
-    let mut lines = String::new();
-    // A red default branch: one message about the merge it followed, through the notifier.
-    if let (Some(n), Some(to), Some(_)) = (notifier, &config.notify, &main.red) {
-        let branch = &snapshot.default_branch;
-        let what = format!("tell whoever works on {branch} (or the owner) that it is red");
-        let line = match crate::notify::main_red(&snapshot.main, &main, branch, to) {
-            Err(e) => format!("not told: {e}"),
-            Ok(_) if !apply => format!("would {what}"),
-            Ok(notice) => match n.notice(&notice) {
-                Ok(sent) => format!("did {what} ({})", sent.describe()),
-                Err(e) => {
-                    failures += 1;
-                    format!("tried to {what} and failed: {e}")
-                }
-            },
-        };
-        lines.push_str(&format!("{branch}: {line}\n"));
-    }
-    for pr in &snapshot.pulls {
-        let mut decision = decide(pr, &main, now, config);
-        let mut told = None;
-        // Asked only about a pull request lineworker would write about by itself.
-        if let (Some(n), Some(to)) = (notifier, &config.notify)
-            && !plan(pr, &decision, can, config, now).is_empty()
-            // A fork's branch name says nothing about who works on it here.
-            && !pr.from_fork(&snapshot.repo)
-        {
-            match n.working_session(&to.project, &pr.head_branch) {
-                Ok(None) => {}
-                Ok(session) => {
-                    let pr = told.insert(PullRequest {
-                        author_session: session,
-                        ..pr.clone()
-                    });
-                    decision = decide(pr, &main, now, config);
-                }
-                Err(e) => {
-                    // Never act on a branch somebody may be working on.
-                    failures += 1;
-                    lines.push_str(&format!(
-                        "#{}: left alone: who works on its branch is not known ({e})\n",
-                        pr.number
-                    ));
-                    continue;
-                }
-            }
-        }
-        let pr = told.as_ref().unwrap_or(pr);
-        let writes = plan(pr, &decision, can, config, now);
-        if writes.is_empty() {
-            continue;
-        }
-        let what = |writes: &[Write]| writes.iter().map(describe).collect::<Vec<_>>().join("; ");
-        let line = if !apply {
-            format!("would {}", what(&writes))
-        } else {
-            match execute(writer, notifier, &snapshot.repo, &writes) {
-                Ok((done, failed)) => {
-                    failures += failed;
-                    format!("did {}", done.join("; "))
-                }
-                Err((refused, e)) => {
-                    failures += 1;
-                    let mut line = format!("tried to {} and failed: {e}", what(&writes));
-                    if let Some(fallback) = after_refusal(pr, refused, &e, config, now)
-                        && !fallback.is_empty()
-                    {
-                        match execute(writer, notifier, &snapshot.repo, &fallback) {
-                            Ok((done, failed)) => {
-                                failures += failed;
-                                line.push_str(&format!("; then did {}", done.join("; ")));
-                            }
-                            Err((_, e2)) => {
-                                failures += 1;
-                                line.push_str(&format!("; then failed to hand it over: {e2}"));
-                            }
-                        }
-                    }
-                    line
-                }
-            }
-        };
-        lines.push_str(&format!("#{}: {line}\n", pr.number));
-    }
-    report.push_str(if lines.is_empty() {
-        "nothing to write\n"
-    } else {
-        &lines
-    });
-    Ok(Outcome { report, failures })
+    let executor = crate::executor::InProcess { writer, notifier };
+    crate::pass::run(
+        forge,
+        &executor,
+        notifier,
+        &crate::store::NoStore,
+        apply,
+        repo,
+        now,
+        config,
+    )
 }
 
 #[cfg(test)]

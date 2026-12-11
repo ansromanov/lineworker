@@ -17,6 +17,7 @@ pub mod config;
 pub mod decide;
 pub mod discover;
 pub mod discover_http;
+pub mod executor;
 pub mod exit;
 pub mod forge;
 pub mod gitea;
@@ -28,8 +29,10 @@ pub mod mainline;
 pub mod markers;
 pub mod model;
 pub mod notify;
+pub mod pass;
 pub mod retry;
 pub mod scan;
+pub mod store;
 pub mod time;
 
 /// The version of this build.
