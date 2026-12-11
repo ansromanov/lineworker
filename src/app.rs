@@ -128,6 +128,8 @@ pub trait AppApi {
     /// The installation serving `repo` (`GET /repos/{repo}/installation`); `None` when the
     /// app is not installed there.
     fn installation(&self, jwt: &str, repo: &str) -> Result<Option<u64>, String>;
+    /// The ids of every installation of the app (`GET /app/installations`).
+    fn installations(&self, jwt: &str) -> Result<Vec<u64>, String>;
     /// Exchanges an installation for a token (`POST /app/installations/{id}/access_tokens`).
     fn access_token(&self, jwt: &str, installation: u64) -> Result<Issued, String>;
 }
@@ -166,6 +168,21 @@ impl<A: AppApi, S: Signer> AppTokens<A, S> {
         let Some(installation) = self.api.installation(&jwt, repo)? else {
             return Ok(None);
         };
+        self.auth(&jwt, installation, now).map(Some)
+    }
+
+    /// The tokens of every installation of the app at `now`.
+    pub fn installed(&self, now: i64) -> Result<Vec<Auth>, String> {
+        let jwt = jwt(self.app_id, now, &self.signer)?;
+        self.api
+            .installations(&jwt)?
+            .into_iter()
+            .map(|installation| self.auth(&jwt, installation, now))
+            .collect()
+    }
+
+    /// The token of an installation (the cached one while it is fresh) and the bot's login.
+    fn auth(&self, jwt: &str, installation: u64, now: i64) -> Result<Auth, String> {
         let cached = self
             .cache
             .borrow()
@@ -175,7 +192,7 @@ impl<A: AppApi, S: Signer> AppTokens<A, S> {
         let issued = match cached {
             Some(issued) => issued,
             None => {
-                let issued = self.api.access_token(&jwt, installation)?;
+                let issued = self.api.access_token(jwt, installation)?;
                 self.cache.borrow_mut().insert(installation, issued.clone());
                 issued
             }
@@ -184,15 +201,15 @@ impl<A: AppApi, S: Signer> AppTokens<A, S> {
         let login = match known {
             Some(login) => login,
             None => {
-                let login = format!("{}[bot]", self.api.slug(&jwt)?);
+                let login = format!("{}[bot]", self.api.slug(jwt)?);
                 *self.login.borrow_mut() = Some(login.clone());
                 login
             }
         };
-        Ok(Some(Auth {
+        Ok(Auth {
             token: issued.token,
             login,
-        }))
+        })
     }
 }
 

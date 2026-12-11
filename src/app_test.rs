@@ -170,6 +170,12 @@ impl AppApi for &FakeApi {
     fn installation(&self, _jwt: &str, repo: &str) -> Result<Option<u64>, String> {
         Ok(self.installations.get(repo).copied())
     }
+    fn installations(&self, _jwt: &str) -> Result<Vec<u64>, String> {
+        let mut ids: Vec<u64> = self.installations.values().copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
     fn access_token(&self, _jwt: &str, installation: u64) -> Result<Issued, String> {
         if self.fail_token {
             return Err("HTTP 500".into());
@@ -232,4 +238,25 @@ fn a_failed_exchange_is_an_error_and_not_cached() {
     api.fail_token = true;
     let t = tokens(&api);
     assert_eq!(t.for_repo("acme/a", 0), Err("HTTP 500".to_string()));
+}
+
+#[test]
+fn every_installation_gets_a_token_and_a_later_repository_reuses_it() {
+    let api = FakeApi::new(&[("acme/a", 11), ("acme/b", 11), ("other/c", 22)]);
+    let t = tokens(&api);
+    let all = t.installed(0).unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|a| a.login == "lineworker[bot]"));
+    assert_ne!(all[0].token, all[1].token);
+    // The tokens are cached: a repository of an installation does not ask for another.
+    let a = t.for_repo("acme/a", 1).unwrap().unwrap();
+    assert_eq!(a.token, all[0].token);
+    assert_eq!(api.token_calls.borrow().as_slice(), [11, 22]);
+}
+
+#[test]
+fn a_failing_token_fails_the_listing() {
+    let mut api = FakeApi::new(&[("acme/a", 11)]);
+    api.fail_token = true;
+    assert!(tokens(&api).installed(0).is_err());
 }

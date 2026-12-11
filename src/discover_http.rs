@@ -39,6 +39,37 @@ impl Lister for GitHub {
     }
 }
 
+/// What an installation token sees: `GET /installation/repositories` answers with an object.
+pub struct Installations(pub Vec<GitHub>);
+
+impl Lister for Installations {
+    fn installed(&self) -> Result<Vec<Found>, String> {
+        const PAGE: usize = 100;
+        let mut out = Vec::new();
+        for api in &self.0 {
+            for page in 1.. {
+                let answer = api.get(&format!(
+                    "/installation/repositories?per_page={PAGE}&page={page}"
+                ))?;
+                let items = answer["repositories"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let last = items.len() < PAGE;
+                out.extend(found(items));
+                if last {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn repositories(&self, _owner: &str) -> Result<Vec<Found>, String> {
+        Err("an app's repositories are those of its installations".into())
+    }
+}
+
 impl Lister for Gitea {
     fn repositories(&self, owner: &str) -> Result<Vec<Found>, String> {
         match self.get_all(&format!("/orgs/{owner}/repos?")) {

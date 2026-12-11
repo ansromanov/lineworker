@@ -22,6 +22,10 @@ pub struct Found {
 
 /// Lists the repositories of an owner; the network stays behind this.
 pub trait Lister {
+    /// The repositories a GitHub App is installed on.
+    fn installed(&self) -> Result<Vec<Found>, String> {
+        Err("this forge has no installations".into())
+    }
     fn repositories(&self, owner: &str) -> Result<Vec<Found>, String>;
 }
 
@@ -57,6 +61,18 @@ pub fn select(found: &[Found], section: &ForgeSection) -> Vec<String> {
         .collect()
 }
 
+/// Adds the repositories `names` of forge `forge` that `out` does not have yet.
+fn add(out: &mut Vec<Target>, names: Vec<String>, forge: &str) {
+    for name in names {
+        if !out.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+            out.push(Target {
+                name,
+                forge: forge.to_string(),
+            });
+        }
+    }
+}
+
 /// What to serve: the repositories the file names (those whose name is not a pattern), then
 /// those the forges' owners have, each once. `lister` gives the lister of a forge section; a
 /// failure to list an owner is returned with the others' repositories still served.
@@ -71,7 +87,11 @@ pub fn targets(file: &File, lister: ListerFor) -> (Vec<Target>, Vec<String>) {
         })
         .collect();
     let mut errors = Vec::new();
-    for section in file.forges.iter().filter(|s| !s.owners.is_empty()) {
+    for section in file
+        .forges
+        .iter()
+        .filter(|s| !s.owners.is_empty() || s.discover.is_some())
+    {
         let lister = match lister(section) {
             Ok(l) => l,
             Err(e) => {
@@ -79,18 +99,15 @@ pub fn targets(file: &File, lister: ListerFor) -> (Vec<Target>, Vec<String>) {
                 continue;
             }
         };
+        if section.discover.is_some() {
+            match lister.installed() {
+                Ok(found) => add(&mut out, select(&found, section), &section.name),
+                Err(e) => errors.push(format!("forge {}: installations: {e}", section.name)),
+            }
+        }
         for owner in &section.owners {
             match lister.repositories(owner.trim()) {
-                Ok(found) => {
-                    for name in select(&found, section) {
-                        if !out.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
-                            out.push(Target {
-                                name,
-                                forge: section.name.clone(),
-                            });
-                        }
-                    }
-                }
+                Ok(found) => add(&mut out, select(&found, section), &section.name),
                 Err(e) => errors.push(format!("forge {}: owner {owner}: {e}", section.name)),
             }
         }

@@ -73,6 +73,23 @@ impl AppApi for UreqApp {
         }
     }
 
+    fn installations(&self, jwt: &str) -> Result<Vec<u64>, String> {
+        const PAGE: usize = 100;
+        let mut ids = Vec::new();
+        for page in 1.. {
+            let path = format!("/app/installations?per_page={PAGE}&page={page}");
+            let (status, answer) = self.call("GET", &path, jwt)?;
+            let Some(items) = answer.as_array().filter(|_| status == 200) else {
+                return Err(Self::ok("GET", &path, status, &answer));
+            };
+            ids.extend(items.iter().filter_map(|i| i["id"].as_u64()));
+            if items.len() < PAGE {
+                break;
+            }
+        }
+        Ok(ids)
+    }
+
     fn access_token(&self, jwt: &str, installation: u64) -> Result<Issued, String> {
         let path = format!("/app/installations/{installation}/access_tokens");
         let (status, answer) = self.call("POST", &path, jwt)?;

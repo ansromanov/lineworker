@@ -52,6 +52,12 @@ fn include_and_exclude_patterns_narrow_the_list_without_case() {
 struct Fake(HashMap<&'static str, Result<Vec<Found>, String>>);
 
 impl Lister for Fake {
+    fn installed(&self) -> Result<Vec<Found>, String> {
+        self.0
+            .get("*installed")
+            .cloned()
+            .unwrap_or_else(|| Err("none".into()))
+    }
     fn repositories(&self, owner: &str) -> Result<Vec<Found>, String> {
         self.0
             .get(owner)
@@ -122,4 +128,30 @@ fn a_forge_that_cannot_be_reached_is_one_error_and_the_rest_is_still_served() {
     let (targets, errors) = targets(&file, &lister);
     assert_eq!(targets.len(), 1);
     assert!(errors[0].contains("down") && errors[0].contains("no token"));
+}
+
+#[test]
+fn a_forge_with_an_app_serves_what_the_app_is_installed_on() {
+    let file = File::parse(
+        "[[forge]]\nname = \"app\"\nkind = \"github\"\ndiscover = \"installations\"\nexclude = [\"a/skip\"]\n\
+         [forge.app]\napp_id = 1\nprivate_key_file = \"k.pem\"\n",
+    )
+    .unwrap();
+    let mut owners = HashMap::new();
+    let mut archived = found("a/old");
+    archived.archived = true;
+    owners.insert(
+        "*installed",
+        Ok(vec![found("a/one"), found("a/skip"), archived]),
+    );
+    let lister = |_: &ForgeSection| Ok(Box::new(Fake(owners.clone())) as Box<dyn Lister>);
+    let (targets, errors) = targets(&file, &lister);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        targets,
+        vec![Target {
+            name: "a/one".into(),
+            forge: "app".into()
+        }]
+    );
 }

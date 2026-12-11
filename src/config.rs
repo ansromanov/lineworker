@@ -138,6 +138,13 @@ pub enum ForgeKind {
 /// A forge server: where its API is, how lineworker signs in, which account it acts as. A
 /// repository names it with `forge = "<name>"`; `github` and `gitea` still mean the default
 /// GitHub and Gitea of the environment (`GITHUB_TOKEN`, `GITEA_URL`, `GITEA_TOKEN`).
+/// Where a forge's repositories are discovered from, besides `owners`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Discover {
+    Installations,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ForgeSection {
@@ -155,6 +162,8 @@ pub struct ForgeSection {
     /// entries), except archived repositories, forks and mirrors.
     #[serde(default)]
     pub owners: Vec<String>,
+    /// `"installations"`: serve every repository the forge's GitHub App is installed on.
+    pub discover: Option<Discover>,
     /// Patterns of `owner/name` (`*` is any text) a discovered repository must match; none
     /// means all.
     #[serde(default)]
@@ -439,6 +448,17 @@ impl File {
             if any_blank(&f.owners) || any_blank(&f.include) || any_blank(&f.exclude) {
                 return Err(format!(
                     "the forge {name:?} has an empty entry in owners, include or exclude"
+                ));
+            }
+            if f.discover.is_some() && f.app.is_none() {
+                return Err(format!(
+                    "the forge {name:?} discovers installations, which needs an app"
+                ));
+            }
+            if f.app.is_some() && !f.owners.is_empty() {
+                return Err(format!(
+                    "the forge {name:?} has an app and owners; an app's repositories are \
+                     those of its installations (discover = \"installations\")"
                 ));
             }
             if f.app.is_some() && f.kind != ForgeKind::GitHub {

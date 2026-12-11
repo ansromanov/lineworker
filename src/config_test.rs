@@ -414,3 +414,24 @@ fn owners_and_patterns_in_a_forge_section_are_checked() {
     // A configuration of owners only has no repository entry, and that is fine.
     assert!(File::parse("[[forge]]\nname = \"h\"\nkind = \"gitea\"\nowners = [\"a\"]\n").is_ok());
 }
+
+#[test]
+fn discovery_from_installations_needs_an_app_and_no_owners() {
+    let app = "[forge.app]\napp_id = 1\nprivate_key_file = \"k.pem\"\n";
+    let ok =
+        format!("[[forge]]\nname = \"a\"\nkind = \"github\"\ndiscover = \"installations\"\n{app}");
+    assert!(File::parse(&ok).is_ok());
+    let no_app = "[[forge]]\nname = \"a\"\nkind = \"github\"\ndiscover = \"installations\"\n";
+    assert!(File::parse(no_app).unwrap_err().contains("installations"));
+    let both = format!(
+        "[[forge]]\nname = \"a\"\nkind = \"github\"\ndiscover = \"installations\"\nowners = [\"x\"]\n{app}"
+    );
+    assert!(File::parse(&both).unwrap_err().contains("owners"));
+    let owners_with_app =
+        format!("[[forge]]\nname = \"a\"\nkind = \"github\"\nowners = [\"x\"]\n{app}");
+    assert!(
+        File::parse(&owners_with_app)
+            .unwrap_err()
+            .contains("installations")
+    );
+}

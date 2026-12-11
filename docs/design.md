@@ -400,6 +400,20 @@ name = "acme/*"                        # a pattern: settings for every repositor
 quiet_secs = 1800
 ```
 
+With a GitHub App the app's scope is the list: `discover = "installations"` serves every
+repository the app is installed on (the same `include`, `exclude` and `include_*` apply; `owners`
+and an app together are refused):
+
+```toml
+[[forge]]
+name = "mine"
+kind = "github"
+discover = "installations"
+[forge.app]
+app_id = 123
+private_key_file = "/secrets/app.pem"
+```
+
 Archived repositories, forks and mirrors are skipped by default. An entry with a name is a
 repository that is served and has its own settings; an entry with a pattern serves nothing and
 sets up whatever it matches, and the entry of the same name wins over it. A repository is served
@@ -480,9 +494,8 @@ decides and an executor that runs, a runner interface (local process, container,
 Job), and explicit state for budgets and locks: one repair at a time, per-day caps, shares of a
 subscription's limits. Comments alone are a poor place for that: they cannot be locked or counted atomically.
 
-**Repositories are discovered from owners only.** `owners` lists a forge's users and
-organizations. Discovery from a GitHub App's installations (so the app's scope is the list) is not
-built yet: an app and `owners` together are refused.
+**Repositories are discovered** from `owners` (users and organizations) or, for a GitHub App,
+from its installations (`discover = "installations"`).
 
 **Defaults come from one setup.** The principle: lineworker depends on no niche tool, and the
 core works fully with neutral defaults (no queue adapter, notifier `none`, empty `review_bots`,

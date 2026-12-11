@@ -179,9 +179,24 @@ fn adapter_for(
 }
 
 /// The lister of a forge section's owners.
-fn lister_for(section: &ForgeSection) -> Result<Box<dyn Lister>, String> {
+fn lister_for(
+    section: &ForgeSection,
+    apps: &HashMap<String, App>,
+) -> Result<Box<dyn Lister>, String> {
     if section.app.is_some() {
-        return Err("owners are not listed through a GitHub App yet".into());
+        let app = apps
+            .get(&section.name.trim().to_ascii_lowercase())
+            .ok_or("the app is not set up")?;
+        let api = section
+            .url
+            .clone()
+            .or_else(|| std::env::var("GITHUB_API_URL").ok());
+        let list = app
+            .installed(now())?
+            .into_iter()
+            .map(|auth| GitHub::new(api.as_deref(), Some(auth.token)))
+            .collect();
+        return Ok(Box::new(lineworker::discover_http::Installations(list)));
     }
     let from_file = |env: &[&str]| -> Result<Option<String>, String> {
         match &section.token_file {
@@ -258,7 +273,12 @@ fn run(path: &str, apply: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if file.repositories.is_empty() && !file.forges.iter().any(|f| !f.owners.is_empty()) {
+    if file.repositories.is_empty()
+        && !file
+            .forges
+            .iter()
+            .any(|f| !f.owners.is_empty() || f.discover.is_some())
+    {
         eprintln!("lineworker: {path} names no repository and no forge with owners");
         return ExitCode::from(2);
     }
@@ -305,7 +325,7 @@ fn run(path: &str, apply: bool) -> ExitCode {
             }
         }
     }
-    let (targets, listing_errors) = lineworker::discover::targets(&file, &lister_for);
+    let (targets, listing_errors) = lineworker::discover::targets(&file, &|s| lister_for(s, &apps));
     for e in &listing_errors {
         eprintln!("lineworker: {e}");
     }
