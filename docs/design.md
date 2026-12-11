@@ -56,7 +56,7 @@ comments on the pull requests and read back. For every open pull request it deci
 | Removed from queue | The merge queue removed the current head. |
 | Conflict | The forge says the pull request cannot be merged cleanly. |
 | Not queued | All required checks are green and nothing scheduled a merge after the last push. |
-| Unresolved threads | Green, but review threads of a review bot named in `review_bots` (the target default is empty, so the class does not exist until a repository names its bots; until [#79](https://github.com/ansromanov/lineworker/issues/79) the built-in default is `kilo-code-bot`) are unresolved; they block auto-merge where the rules require resolved threads, so this holds even for a queued pull request (GitHub). |
+| Unresolved threads | Green, but review threads of a review bot named in `review_bots` are unresolved. The default is no bot, so the class does not exist until a configuration names its bots (for all repositories at the top level, or per repository). They block auto-merge where the rules require resolved threads, so this holds even for a queued pull request (GitHub). |
 | Not reviewed | Green, but no comment of its author holds the configured code review marker (checked only when a repository configures one). |
 
 lineworker cannot fix the last two itself yet: act mode hands them to a person (one comment,
@@ -297,6 +297,7 @@ repository gets the defaults. A misspelt key is an error, not a silent default.
 ```toml
 label = "lineworker: needs a person"   # act mode: the label of a hand-off
 merge_method = "squash"                # how a queued pull request is merged
+review_bots = ["review-bot"]           # the default of every repository below
 fail_on_repository_error = true        # false: a failing repository does not fail the run
 
 [[repository]]
@@ -304,7 +305,7 @@ name = "acme/deploy"
 forge = "github"                       # or "gitea" (GITEA_URL)
 skip_title_prefixes = ["deploy:"]      # added to WIP:, Draft: and release titles
 merge_method = "merge"                 # this repository only
-review_bots = ["review-bot"]           # whose unresolved threads block; target default empty (see Known gaps)
+review_bots = ["review-bot"]           # whose unresolved threads block; none by default
 review_marker = "<!-- code-review: done -->" # an author's comment once reviewed; off by default
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
@@ -423,7 +424,7 @@ its forge.
 
 **Defaults come from one setup.** The principle: lineworker depends on no niche tool, and the
 core works fully with neutral defaults (no queue adapter, notifier `none`, empty `review_bots`,
-a neutral claim marker). Today `review_bots` defaults to `kilo-code-bot`, `gitea-mq` is the only
+a neutral claim marker). `review_bots` is now empty by default. Still built in: `gitea-mq` is the only
 Gitea queue, chappe is the only notifier and defines the claim format, and the patterns of release
 titles are built in. Merge queue, notifier and review bots become adapters behind small
 interfaces, and each default becomes configurable. Tracked in

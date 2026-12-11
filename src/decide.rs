@@ -260,7 +260,9 @@ mod tests {
     const LATER: Time = T + 3600;
 
     fn decide_now(pr: &PullRequest, main: &MainState, now: Time) -> Decision {
-        decide(pr, main, now, &Config::default())
+        let mut config = Config::default();
+        config.rules.review_bots = vec!["kilo-code-bot".into()];
+        decide(pr, main, now, &config)
     }
 
     fn conflicting() -> PullRequest {

@@ -30,7 +30,8 @@
 //! # those of release pull requests.
 //! skip_title_prefixes = ["deploy:"]
 //! merge_method = "merge"   # this repository only
-//! # Review bots whose unresolved threads block a pull request (default kilo-code-bot), and the
+//! # Review bots whose unresolved threads block a pull request (default none: set it here for
+//! # every repository, or per repository), and the
 //! # text an author's comment holds once it reviewed its pull request (not checked by default).
 //! review_bots = ["kilo-code-bot"]
 //! review_marker = "<!-- code-review: done -->"
@@ -61,6 +62,9 @@ pub struct File {
     /// (default true). With false the failures are printed with a summary line and the run
     /// succeeds.
     pub fail_on_repository_error: Option<bool>,
+    /// Review bots whose unresolved threads block a pull request, for every repository that does
+    /// not name its own (default none: the class "unresolved threads" does not exist).
+    pub review_bots: Option<Vec<String>>,
     #[serde(default, rename = "repository")]
     pub repositories: Vec<Repository>,
     /// The chappe notifier; `None` is the notifier `none`.
@@ -289,6 +293,9 @@ impl File {
         if let Some(method) = &self.merge_method {
             config.merge_method = method.clone();
         }
+        if let Some(bots) = &self.review_bots {
+            config.rules.review_bots = bots.clone();
+        }
         let named = self.repository(repo);
         if let Some(c) = &self.chappe {
             let project = project_of(repo, named.and_then(|r| r.chappe_project.as_deref()));
@@ -443,7 +450,7 @@ mod tests {
         );
         assert_eq!(
             file.for_repository("acme/shop").rules.review_bots,
-            vec!["kilo-code-bot".to_string()]
+            Vec::<String>::new()
         );
         assert!(File::parse("[[repository]]\nname = \"a/b\"\nreview_marker = \" \"\n").is_err());
         let forges: Vec<_> = file.repositories.iter().map(|r| r.forge).collect();
@@ -467,6 +474,20 @@ mod tests {
         assert!(File::parse(blank).unwrap_err().contains("empty"));
         let negative = "[[repository]]\nname = \"a/b\"\ninfrastructure_fast_failure_secs = -1\n";
         assert!(File::parse(negative).unwrap_err().contains("negative"));
+    }
+
+    #[test]
+    fn no_review_bot_is_assumed_and_one_default_can_be_set_for_all() {
+        let none = File::parse("[[repository]]\nname = \"a/b\"\n").unwrap();
+        assert!(none.for_repository("a/b").rules.review_bots.is_empty());
+        assert!(Config::default().rules.review_bots.is_empty());
+        let file = File::parse(
+            "review_bots = [\"bot-a\"]\n[[repository]]\nname = \"a/b\"\n[[repository]]\nname = \"a/c\"\nreview_bots = []\n[[repository]]\nname = \"a/d\"\nreview_bots = [\"bot-d\"]\n",
+        )
+        .unwrap();
+        assert_eq!(file.for_repository("a/b").rules.review_bots, vec!["bot-a"]);
+        assert!(file.for_repository("a/c").rules.review_bots.is_empty());
+        assert_eq!(file.for_repository("a/d").rules.review_bots, vec!["bot-d"]);
     }
 
     #[test]

@@ -91,7 +91,7 @@ impl Default for Rules {
                 "lineworker: owner".into(),
                 "autorelease: pending".into(),
             ],
-            review_bots: vec!["kilo-code-bot".into()],
+            review_bots: vec![],
             review_marker: None,
         }
     }
@@ -217,8 +217,16 @@ mod tests {
 
     const T: Time = 1_800_000_000;
 
+    /// The rules of a repository that names the review bot its tests use.
+    fn rules() -> Rules {
+        Rules {
+            review_bots: vec!["kilo-code-bot".into()],
+            ..Rules::default()
+        }
+    }
+
     fn class_of(pr: &PullRequest) -> State {
-        classify(pr, &Rules::default())
+        classify(pr, &rules())
     }
 
     #[test]
@@ -400,7 +408,9 @@ mod tests {
                 since: T + 60
             }
         );
-        assert_eq!(unresolved_bot_threads(&pr, &Rules::default()), 1);
+        assert_eq!(unresolved_bot_threads(&pr, &rules()), 1);
+        // No bot is assumed: without `review_bots` nothing is unresolved.
+        assert_eq!(unresolved_bot_threads(&pr, &Rules::default()), 0);
         // A bot named as REST shows it is the same bot.
         let rest_name = Rules {
             review_bots: vec!["Kilo-Code-Bot[bot]".into()],

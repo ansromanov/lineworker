@@ -18,7 +18,8 @@ const ALL: Abilities = Abilities {
 };
 
 fn plan_now(pr: &PullRequest, can: Abilities) -> Vec<Write> {
-    let config = Config::default();
+    let mut config = Config::default();
+    config.rules.review_bots = vec!["kilo-code-bot".into()];
     let decision = decide(pr, &Default::default(), LATER, &config);
     plan(pr, &decision, can, &config, LATER)
 }

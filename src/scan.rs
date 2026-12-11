@@ -441,7 +441,7 @@ mod tests {
             warnings: vec!["#9: threads".into()],
         };
         let mut config = Config::default();
-        config.rules.review_bots.push("other-bot".into());
+        config.rules.review_bots = vec!["kilo-code-bot".into(), "other-bot".into()];
         let out = report(&snapshot, T + 7200, &config);
         assert!(
             out.contains("  newest commit abcdef1 is red for 2 h: test\n"),
