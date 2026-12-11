@@ -1,0 +1,35 @@
+[package]
+name = "lineworker-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lineworker = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "config_parse"
+path = "fuzz_targets/config_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "marker_history"
+path = "fuzz_targets/marker_history.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "infra_log"
+path = "fuzz_targets/infra_log.rs"
+test = false
+doc = false
+bench = false

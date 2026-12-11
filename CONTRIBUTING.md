@@ -24,6 +24,10 @@ Without `just`, run what the `justfile` runs: `cargo fmt --all -- --check`,
 `python3 scripts/check-file-size.py`, `cargo clippy --all-targets --locked -- -D warnings` and
 `cargo test --locked`.
 
+Fuzzing (the parsers that take outside input) runs weekly in CI; locally, with a nightly
+toolchain and `cargo install cargo-fuzz`: `cargo fuzz run config_parse` from the repository root
+(targets: `config_parse`, `marker_history`, `infra_log`).
+
 ## How the code is organised
 
 Decisions are pure functions (`classify`, `decide`, `plan`); the network sits behind traits
