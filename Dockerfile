@@ -3,7 +3,7 @@
 # Build from this directory:  docker build -t lineworker .
 # A release publishes the image from the binaries it has already built and tested
 # (deploy/Dockerfile.release), not from this file.
-FROM docker.io/library/rust:1.99.1-bookworm AS build
+FROM docker.io/library/rust:1.100.1-bookworm AS build
 
 RUN apt-get update -qq \
     && apt-get install -y --no-install-recommends musl-tools \
