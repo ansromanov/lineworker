@@ -317,7 +317,8 @@
         },
         "overrides": []
       },
-      "options": {}
+      "options": {},
+      "description": "Needs cache_file in the lineworker configuration; without it there are no conditional reads and the panel is empty."
     },
     {
       "id": 11,
@@ -403,5 +404,19 @@
   ],
   "templating": {
     "list": []
-  }
+  },
+  "__requires": [
+    {
+      "type": "grafana",
+      "id": "grafana",
+      "name": "Grafana",
+      "version": "9.0.0"
+    },
+    {
+      "type": "datasource",
+      "id": "prometheus",
+      "name": "Prometheus",
+      "version": "1.0.0"
+    }
+  ]
 }

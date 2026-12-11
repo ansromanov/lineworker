@@ -33,7 +33,7 @@ entry nobody read in a pass is dropped at its save.
 
 All names start with `lineworker_`. Labels are bounded: forge kind, repository names and owners
 from the configuration, and fixed sets. Pull request numbers, users and branches are never
-labels. Counters count from the process start; a `run` has them for its one pass.
+labels. Counters count from the process start (they restart at zero with every restart, as Prometheus expects); a `run` has them for its one pass.
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
@@ -65,6 +65,9 @@ in rate limit.
 - alert: LineworkerStopped
   expr: time() - lineworker_last_pass_success_timestamp_seconds > 3 * 300
   for: 5m
+- alert: LineworkerNeverSucceeded
+  expr: absent(lineworker_last_pass_success_timestamp_seconds) and on() lineworker_build_info{mode="serve"}
+  for: 30m
 - alert: LineworkerRepositoryFailing
   expr: lineworker_repositories_failed > 0
   for: 15m
