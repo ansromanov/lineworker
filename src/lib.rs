@@ -24,6 +24,7 @@ pub mod forge;
 pub mod gitea;
 pub mod gitea_write;
 pub mod github;
+pub mod github_checks;
 pub mod github_write;
 pub mod infra;
 pub mod mainline;

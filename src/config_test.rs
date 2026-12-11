@@ -467,3 +467,13 @@ fn a_cache_file_is_a_top_level_key() {
     );
     assert!(File::parse("").unwrap().cache_file.is_none());
 }
+
+#[test]
+fn state_in_checks_needs_a_github_app() {
+    assert!(File::parse("state = \"comments\"\n").is_ok());
+    assert!(File::parse("state = \"nowhere\"\n").is_err());
+    let err = File::parse("state = \"checks\"\n").unwrap_err();
+    assert!(err.contains("GitHub App"), "{err}");
+    let app = "state = \"checks\"\n[github.app]\napp_id = 1\nprivate_key_file = \"/k\"\n";
+    assert!(File::parse(app).is_ok(), "{:?}", File::parse(app));
+}

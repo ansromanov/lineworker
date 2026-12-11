@@ -9,7 +9,7 @@ and tested first, Gitea second.
 Released: detection and classification, queueing, infrastructure reruns, hand-overs, fail-closed
 marker trust, several forge servers (`[[forge]]`), discovery from owners and GitHub App
 installations, neutral defaults, a planner/executor/state split ([ADR 0001](https://github.com/ansromanov/lineworker/blob/main/docs/adr/0001-planner-executor-state.md)),
-a `[model]` access section, a generic webhook, rate-limit backoff, conditional requests (`cache_file`), deployment examples.
+a `[model]` access section, a generic webhook, rate-limit backoff, conditional requests (`cache_file`), state in a GitHub check run (`state = "checks"`; Gitea keeps comments), deployment examples.
 
 In progress:
 
@@ -20,8 +20,6 @@ In progress:
 
 ## Next
 
-- A GitHub check run instead of marker comments, with a commit status on Gitea
-  ([#89](https://github.com/ansromanov/lineworker/issues/89)).
 - Conflict repair without a model: lock files and generated files
   ([#33](https://github.com/ansromanov/lineworker/issues/33)).
 

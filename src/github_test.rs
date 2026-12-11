@@ -97,6 +97,7 @@ fn a_pull_request_is_read_with_its_history() {
         checks: vec![],
         reviews: &json!([]),
         comments: &comments,
+        records: &[],
         base_moved_at: 1,
     });
     assert_eq!(
@@ -137,6 +138,7 @@ fn a_pull_request_is_read_with_its_history() {
         checks: vec![],
         reviews: &json!([]),
         comments: &json!([]),
+        records: &[],
         base_moved_at: 1,
     });
     assert!(matches!(pr.queue, Queue::Queued { .. }));
@@ -154,6 +156,7 @@ fn a_pull_request_is_read_with_its_history() {
             checks: vec![],
             reviews: &json!([]),
             comments: &json!([]),
+            records: &[],
             base_moved_at: 1,
         });
         assert_eq!(pr.merge_ready, ready, "{state}");
@@ -169,6 +172,7 @@ fn a_pull_request_is_read_with_its_history() {
         checks: vec![],
         reviews: &json!([]),
         comments: &json!([]),
+        records: &[],
         base_moved_at: 1,
     });
     assert!(!pr.merge_ready);
@@ -343,6 +347,7 @@ fn markers_of_other_accounts_are_not_trusted() {
         checks: vec![],
         reviews: &json!([]),
         comments: &comments,
+        records: &[],
         base_moved_at: 1,
     });
     assert!(pr.history.handed.is_empty());

@@ -344,6 +344,9 @@ fn run(path: &str, apply: bool) -> ExitCode {
     for e in &listing_errors {
         eprintln!("lineworker: {e}");
     }
+    if file.state.as_deref() == Some("checks") {
+        lineworker::github_checks::enable();
+    }
     if let Some(cache) = &file.cache_file {
         lineworker::cache::install(cache);
     }

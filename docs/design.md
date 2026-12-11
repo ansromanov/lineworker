@@ -442,6 +442,33 @@ kind in a pattern entry is ignored. A listing that fails is one error, counted l
 repository; the other owners are still served. An organization is read first, a user when there is
 no such organization.
 
+### State in a check run (GitHub)
+
+```toml
+state = "checks"   # default "comments"
+```
+
+By default lineworker's records (a rerun was asked, the author's session was told) are hidden
+marker comments on the pull request. With `state = "checks"` on GitHub they go into one check
+run named `lineworker` on the head commit, so the conversation that other people read stays
+clean. A hand-over to a person stays a comment: a person must see it, and it marks the pull
+request for good (it is read by head, like a record). Records are read back from the check runs
+of the head created by lineworker's own app (matched by the app's slug), the same way marked
+comments are trusted only from lineworker's own account, so another app cannot forge a record.
+Each record is stamped with the time it was written, because a check run is edited in place.
+
+It needs the GitHub App with the **Checks: write** permission (a token cannot create check runs
+as an app), and a configuration without an app is refused at start. A run that is `neutral` and
+named `lineworker` is skipped when the checks of a pull request are read, so lineworker's own
+record never counts as a check of the change. Records written earlier as comments are still read.
+
+Gitea: not supported, comments stay. A Gitea commit status has only a short description and no
+body, so it cannot carry a record, and Gitea has no check runs in its API. This is a GitHub-only
+feature, by the forge priority (GitHub first, Gitea second): the Gitea adapter ignores `state`.
+
+Not verified against GitHub itself: the create/update requests are covered by tests of their
+bodies and of reading back, not by a real App (none of Checks: write was available).
+
 ### Conditional requests
 
 ```toml

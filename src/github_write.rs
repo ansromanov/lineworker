@@ -111,6 +111,15 @@ impl Writer for GitHub {
                 None => Ok(()),
             };
         }
+        if crate::github_checks::enabled()
+            && let Some(head) = crate::github_checks::record_head(write)
+            && let Write::Comment { body, .. } = write
+        {
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            return self.write_record(repo, &head, body, at);
+        }
         let requests = match write {
             Write::Rerun { checks, .. } => {
                 let jobs = checks

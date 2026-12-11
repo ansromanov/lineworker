@@ -68,6 +68,10 @@ pub struct File {
     /// Review bots whose unresolved threads block a pull request, for every repository that does
     /// not name its own (default none: the class "unresolved threads" does not exist).
     pub review_bots: Option<Vec<String>>,
+    /// Where state records go on GitHub: `"comments"` (default; Gitea always uses comments) or
+    /// `"checks"`, one check run named `lineworker` per head commit. `"checks"` needs the
+    /// GitHub App (Checks: write).
+    pub state: Option<String>,
     /// A file that remembers the `ETag` and body of reads between runs, so that an unchanged
     /// repository costs 304s. Needs a place that survives runs; without it nothing is cached.
     pub cache_file: Option<String>,
@@ -298,6 +302,25 @@ impl File {
             return Err("the configuration has an empty entry in review_bots".into());
         }
         file.check_forges()?;
+        match file.state.as_deref() {
+            None | Some("comments") => {}
+            Some("checks") => {
+                let app = file.github.as_ref().is_some_and(|g| g.app.is_some())
+                    || file.forges.iter().any(|f| f.app.is_some());
+                if !app {
+                    return Err(
+                        "state = \"checks\" needs a GitHub App ([github.app] or a [[forge]] app): \
+                         a check run cannot be written with a token"
+                            .into(),
+                    );
+                }
+            }
+            Some(other) => {
+                return Err(format!(
+                    "state is \"comments\" or \"checks\", not {other:?}"
+                ));
+            }
+        }
         if let Some(model) = &file.model {
             model.check()?;
         }

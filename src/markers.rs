@@ -107,6 +107,17 @@ pub fn is_marked(body: &str) -> bool {
     parse(body).is_some()
 }
 
+/// The kind and head of a record that is only state (a rerun asked, the author told), which can
+/// live in a check run; `None` for a hand-over or anything else.
+pub fn record_of(body: &str) -> Option<(String, String)> {
+    let (kind, fields) = parse(body)?;
+    if !matches!(kind, "rerun" | "notified") {
+        return None;
+    }
+    let head = fields.iter().find(|(k, _)| *k == "head")?.1;
+    Some((kind.to_string(), head.to_string()))
+}
+
 fn parse(body: &str) -> Option<(&str, Vec<(&str, &str)>)> {
     let line = body.trim_start().lines().next()?.trim();
     let inner = line.strip_prefix("<!-- lineworker:")?.strip_suffix("-->")?;
