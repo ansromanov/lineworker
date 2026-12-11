@@ -27,6 +27,8 @@ const PAGE: usize = 100;
 pub struct GitHub {
     pub(crate) api: String,
     token: Option<String>,
+    /// The account of the token when `/user` cannot say (a GitHub App's installation token).
+    login: Option<String>,
     agent: ureq::Agent,
 }
 
@@ -42,8 +44,16 @@ impl GitHub {
         GitHub {
             api: api.unwrap_or(API).trim_end_matches('/').to_string(),
             token: token.filter(|t| !t.trim().is_empty()),
+            login: None,
             agent,
         }
+    }
+
+    /// Names the account the token acts as, for a token that cannot read `/user`: lineworker
+    /// trusts only the markers of its own account.
+    pub fn with_login(mut self, login: String) -> GitHub {
+        self.login = Some(login);
+        self
     }
 
     pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
@@ -185,11 +195,12 @@ impl Forge for GitHub {
             .and_then(|v| scheduled_run(&v));
 
         // lineworker's own account: only its markers are trusted.
-        let me = self
-            .token
-            .as_ref()
-            .and_then(|_| self.get("/user").ok())
-            .and_then(|u| u["login"].as_str().map(str::to_string));
+        let me = self.login.clone().or_else(|| {
+            self.token
+                .as_ref()
+                .and_then(|_| self.get("/user").ok())
+                .and_then(|u| u["login"].as_str().map(str::to_string))
+        });
         // The checks of the newest commit of the default branch, to report a red one.
         let head_checks = match commits[0]["sha"].as_str() {
             Some(sha) => {

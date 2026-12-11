@@ -2,6 +2,8 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lineworker::act::Writer;
+use lineworker::app::{AppTokens, RsaSigner};
+use lineworker::app_http::UreqApp;
 use lineworker::chappe::{Chappe, Ureq, read_token};
 use lineworker::config::{File, ForgeKind};
 use lineworker::decide::Config;
@@ -25,6 +27,9 @@ run     For every repository of the configuration: the report of scan, then what
         would write (queue a green pull request, rerun an infrastructure failure once, hand
         the rest to a person with one label and one comment). With --apply it writes it.
         It never merges, approves, resolves a review thread or force-pushes.
+        With [github.app] in the configuration lineworker acts as that GitHub App on every
+        owner it is installed on (and skips a repository where it is not) instead of using
+        GITHUB_TOKEN; the key is read from the section's private_key_file.
         With a [chappe] section in the configuration it first asks chappe who works on
         the pull request's branch, tells a working session and waits (see docs/design.md);
         the token is read from the section's token_file. Without --apply nothing is
@@ -88,6 +93,43 @@ fn main() -> ExitCode {
     }
 }
 
+/// The GitHub App of the configuration: its tokens per installation.
+type App = AppTokens<UreqApp, RsaSigner>;
+
+/// Reads the app's key and sets up its tokens.
+fn app_from(section: &lineworker::config::AppSection) -> Result<App, String> {
+    let pem = std::fs::read_to_string(&section.private_key_file).map_err(|e| {
+        format!(
+            "cannot read the app's key {}: {e}",
+            section.private_key_file
+        )
+    })?;
+    let api = std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into());
+    Ok(AppTokens::new(
+        section.app_id,
+        UreqApp::new(&api),
+        RsaSigner::from_pem(&pem)?,
+    ))
+}
+
+/// The adapter of `repo`; `None` when the GitHub App is not installed there.
+fn adapter_for(
+    kind: ForgeKind,
+    repo: &str,
+    app: Option<&App>,
+) -> Result<Option<Box<dyn Adapter>>, String> {
+    match (kind, app) {
+        (ForgeKind::GitHub, Some(app)) => {
+            let api = std::env::var("GITHUB_API_URL").ok();
+            Ok(app.for_repo(repo.trim(), now())?.map(|auth| {
+                Box::new(GitHub::new(api.as_deref(), Some(auth.token)).with_login(auth.login))
+                    as Box<dyn Adapter>
+            }))
+        }
+        _ => adapter(kind).map(Some),
+    }
+}
+
 fn adapter(kind: ForgeKind) -> Result<Box<dyn Adapter>, String> {
     Ok(match kind {
         ForgeKind::GitHub => {
@@ -141,10 +183,39 @@ fn run(path: &str, apply: bool) -> ExitCode {
     let notifier = chappe
         .as_ref()
         .map(|c| c as &dyn lineworker::notify::Notifier);
+    // A GitHub App wins over GITHUB_TOKEN when both are configured.
+    let app = match file
+        .github
+        .as_ref()
+        .and_then(|g| g.app.as_ref())
+        .map(app_from)
+    {
+        None => None,
+        Some(Ok(app)) => Some(app),
+        Some(Err(e)) => {
+            eprintln!("lineworker: github app: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let mut code = ExitCode::SUCCESS;
     for repo in &file.repositories {
         let config = file.for_repository(&repo.name);
-        let result = adapter(repo.forge).and_then(|a| {
+        let a = match adapter_for(repo.forge, &repo.name, app.as_ref()) {
+            Ok(Some(a)) => a,
+            Ok(None) => {
+                eprintln!(
+                    "lineworker: {}: the GitHub App is not installed here; skipped",
+                    repo.name
+                );
+                continue;
+            }
+            Err(e) => {
+                eprintln!("lineworker: {}: {e}", repo.name);
+                code = ExitCode::FAILURE;
+                continue;
+            }
+        };
+        let result = Ok(a).and_then(|a: Box<dyn Adapter>| {
             lineworker::act::run(
                 a.as_ref(),
                 a.as_ref(),

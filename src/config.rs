@@ -55,6 +55,25 @@ pub struct File {
     pub repositories: Vec<Repository>,
     /// The chappe notifier; `None` is the notifier `none`.
     pub chappe: Option<ChappeSection>,
+    /// How lineworker authenticates to GitHub when the environment's token is not enough.
+    pub github: Option<GithubSection>,
+}
+
+/// The `[github]` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GithubSection {
+    /// Act as a GitHub App; it wins over `GITHUB_TOKEN` when both are set.
+    pub app: Option<AppSection>,
+}
+
+/// A GitHub App installed on every owner whose repositories lineworker serves.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AppSection {
+    pub app_id: u64,
+    /// A PEM file with the app's private key, so the key never appears in an argument.
+    pub private_key_file: String,
 }
 
 /// Where chappe is and how lineworker authenticates to it.
@@ -281,6 +300,32 @@ impl File {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_github_app_is_read_from_the_github_section() {
+        let file = File::parse(
+            r#"
+            [github.app]
+            app_id = 123456
+            private_key_file = "/secrets/key.pem"
+
+            [[repository]]
+            name = "acme/deploy"
+            "#,
+        )
+        .unwrap();
+        let app = file.github.unwrap().app.unwrap();
+        assert_eq!(app.app_id, 123456);
+        assert_eq!(app.private_key_file, "/secrets/key.pem");
+        assert_eq!(File::parse("").unwrap().github, None);
+    }
+
+    #[test]
+    fn a_misspelt_github_app_key_is_an_error() {
+        let e = File::parse("[github.app]\napp_id = 1\nprivate_key = \"x\"\n").unwrap_err();
+        assert!(e.contains("private_key"), "{e}");
+        assert!(File::parse("[github.app]\napp_id = 1\n").is_err());
+    }
 
     #[test]
     fn a_repository_gets_its_own_direct_push_rules() {

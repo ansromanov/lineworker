@@ -90,7 +90,9 @@ containers:
 ```
 
 Tokens come from environment variables or, for chappe, from a file (`token_file`); never from
-arguments.
+arguments. Repositories of several GitHub owners are served through a GitHub App
+(`[github.app]` with `app_id` and `private_key_file`, see
+[Authenticating to GitHub](docs/design.md#authenticating-to-github)); it wins over `GITHUB_TOKEN`.
 
 ## Build
 

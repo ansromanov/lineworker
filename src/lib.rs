@@ -8,6 +8,8 @@
 //! the model, and [`scan`] reports the decisions without acting. See `docs/design.md`.
 
 pub mod act;
+pub mod app;
+pub mod app_http;
 pub mod chappe;
 pub mod claim;
 pub mod classify;

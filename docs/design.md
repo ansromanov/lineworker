@@ -283,7 +283,36 @@ chappe_project = "deploy"              # with [chappe]; default the repository's
 url = "https://chappe.example.com"
 token_file = "/etc/lineworker/chappe-token" # the steward's token, never an argument
 wait_secs = 600                        # how long a told working session gets (default 600)
+
+[github.app]                           # optional; wins over GITHUB_TOKEN when both are set
+app_id = 123456
+private_key_file = "/etc/lineworker/github-app/private-key.pem" # never an argument
 ```
+
+### Authenticating to GitHub
+
+`GITHUB_TOKEN` (or `GH_TOKEN`) serves a single-owner setup. A fine-grained token has one resource
+owner, so it cannot cover, say, a user and an organization at once, and a personal token makes
+lineworker act *as its owner* (its comments carry `author_association: OWNER`, which an owner's
+review marker also has). For several owners use a **GitHub App** (`[github.app]`):
+
+1. Create the app (Settings → Developer settings → GitHub Apps → New GitHub App). No webhook
+   (untick Active), no callback. Repository permissions: Metadata read, Contents read, Pull requests
+   read and write, Issues read and write, Actions read and write, Checks read, Commit statuses read.
+   "Where can this app be installed": any account if it serves several owners.
+2. Generate a private key (a `.pem`) and note the App ID.
+3. Install the app on every owner whose repositories lineworker serves (all repositories or the
+   selected ones).
+4. Give lineworker the App ID and the key file in the configuration, as above. The key is read
+   from the file; it is never logged, and nothing is passed as an argument.
+
+Per run, for each GitHub repository lineworker signs a JWT (RS256, valid for under ten minutes)
+with the key, finds the repository's installation (`GET /repos/{repo}/installation`), exchanges it
+for an installation token (`POST /app/installations/{id}/access_tokens`) and keeps that token for
+the other repositories of the installation until five minutes before it expires. Comments and
+labels appear as `<slug>[bot]`, and only that account's markers are trusted. A repository where
+the app is not installed is reported on stderr and skipped; it does not fail the run. Gitea
+repositories still use `GITEA_TOKEN`.
 
 ## Budget and limits
 
