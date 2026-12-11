@@ -1,104 +1,217 @@
-# lineworker
+<p align="center">
+  <img src="docs/logo.png" alt="lineworker" width="160">
+</p>
 
-**Keeps your pull requests moving: finds the stuck ones, repairs what it safely can, never merges.**
+<h1 align="center">lineworker</h1>
 
-[![CI](https://github.com/ansromanov/lineworker/actions/workflows/ci.yml/badge.svg)](https://github.com/ansromanov/lineworker/actions/workflows/ci.yml)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+<p align="center"><b>Keeps your pull requests moving: finds the stuck ones, repairs what it safely can, never merges.</b></p>
+
+<p align="center">
+  <a href="https://github.com/ansromanov/lineworker/actions/workflows/ci.yml"><img src="https://github.com/ansromanov/lineworker/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/ansromanov/lineworker/releases"><img src="https://img.shields.io/github/v/release/ansromanov/lineworker" alt="Release"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0"></a>
+</p>
 
 When AI agents open pull requests, the agent that opened one is often gone by the time it breaks.
 The pull request then sits red, in conflict, or out of the merge queue until someone looks.
-lineworker is the one who looks, on a timer:
+lineworker is the one who looks, on a timer. It works with **GitHub** and **Gitea**.
 
-- a **detector without a model** sorts open pull requests into red, removed from the queue, in
-  conflict, green and not queued, or green but blocked by a review bot's unresolved threads or a
-  missing code review, and checks the default branch first, so that one broken
-  `main` is not mistaken for many broken pull requests;
-- **cheap fixes need no model**: a green pull request is queued, a flaky infrastructure step is rerun
-  once, a conflict in a lock file or a generated index is resolved by regenerating it, and a head
-  the queue rejected is not put back until something changed;
-- **a repair** runs Claude Code headless in a clean workspace for what remains, pushes one commit
-  only if the repository's own fast check passes, and reports what it spent;
-- whatever it cannot fix goes to a person as **one label, one comment, one message**.
+## What it does
 
-It never merges, approves or changes branch protection. Repairing conflicts comes first, because
-that is what keeps pull requests waiting for hours after their authors are gone.
+On every run lineworker reads the open pull requests of the repositories you list and puts each
+one into a class, without a model:
 
-## Status
+| Class | What it means | What lineworker does |
+|---|---|---|
+| Red | a required check failed | reruns an infrastructure failure once; otherwise hands it over |
+| Removed from the queue | the merge queue dropped the current head | does not put it back until something changed |
+| Conflict | the branch cannot merge | hands it over (conflict repair is planned) |
+| Not queued | green, but nobody queued it | queues it (GitHub auto-merge, or `gitea-mq` where its check is required) |
+| Blocked by a review | unresolved review-bot threads, or no code review | hands it over |
+| Moving, skipped | running checks, drafts, `WIP:`, release pull requests | leaves it alone |
 
-Early. The decisions are built and tested (`src/classify.rs`, `src/mainline.rs`, `src/decide.rs`);
-lineworker reads a GitHub or Gitea repository and says what it would do:
+It checks the default branch first, so that one broken `main` is not mistaken for many broken pull
+requests, and it reports commits that reached the default branch without going through the queue.
 
-```bash
-GITHUB_TOKEN=... lineworker scan --github owner/repo
-GITEA_URL=https://gitea.example.com GITEA_TOKEN=... lineworker scan --gitea owner/repo
-```
+**It never merges, approves, resolves a review thread, force-pushes or changes branch
+protection.** Whatever it cannot fix goes to a person as one label, one comment and (with
+[chappe](#telling-the-author-chappe)) one message, once per head commit. State lives in marked pull
+request comments, so lineworker itself is stateless: run it from cron, a systemd timer, a CI
+schedule or a Kubernetes `CronJob`.
 
-Commits pushed straight to the default branch are reported as bypass merges unless the
-configuration expects them (an automation's image updates, for example):
-`lineworker scan --github owner/repo --config lineworker.toml`, see
-[Configuration](docs/design.md#configuration).
+## Install
 
-```text
-acme/shop · default branch main: green
-#41 feat: refunds
-  conflict for 3 h → would repair the conflict
-#42 fix: typo
-  green, not queued for 2 h → would put it into the merge queue
-#43 WIP: new checkout
-  skipped: not ready (title)
-```
+Pick one.
 
-Act mode does what needs no model, for every repository of the configuration. Without
-`--apply` it only prints what it would write:
+**A release binary** (Linux and macOS, `x86_64` and `aarch64`; static on Linux):
 
 ```bash
-GITHUB_TOKEN=... lineworker run --config lineworker.toml           # dry run
-GITHUB_TOKEN=... lineworker run --config lineworker.toml --apply   # writes
+os=linux arch=x86_64     # or macos / aarch64
+curl -fsSLO "https://github.com/ansromanov/lineworker/releases/latest/download/lineworker-$os-$arch.tar.gz"
+curl -fsSLO "https://github.com/ansromanov/lineworker/releases/latest/download/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS      # shasum -a 256 -c on macOS
+tar -xzf "lineworker-$os-$arch.tar.gz" && install "lineworker-$os-$arch/lineworker" ~/.local/bin/
+lineworker --version
 ```
 
-It queues a green pull request nobody queued (GitHub auto-merge where the repository allows it,
-`gitea-mq` where its check is required), reruns an infrastructure failure once per head (GitHub
-Actions), and hands the rest to a person with one label and one comment, once per head. It never
-merges, approves, resolves a review thread or force-pushes, and leaves release pull requests
-(`chore(release)…` and the like) alone. The token needs to comment, label, enable auto-merge and rerun jobs.
+**A container image** (`linux/amd64` and `linux/arm64`, no shell, runs as a non-root user):
 
-lineworker works on its own. With a `[chappe]` section in the configuration it first asks
-[chappe](https://github.com/ansromanov/chappe), the coordination chat for AI agents, who works on
-a pull request's branch: a working session gets one notice (what is wrong, what lineworker will
-do and when) and the pull request is left alone for a while; an idle author or nobody, and
-lineworker acts itself. A hand-over to a person also sends one chappe message (to the session
-on the branch, or the owner), and a red default branch is one message about the merge it
-followed, once per red period. The token is read from a file. See
-[Telling the author](docs/design.md#telling-the-author-chappe).
+```bash
+docker run --rm ghcr.io/ansromanov/lineworker:latest --version
+```
 
-Next: conflict repair without a model (lock files, generated files), then repair with Claude
-Code. The plan is in [`docs/design.md`](docs/design.md).
+**From source** (Rust 1.90 or newer):
+
+```bash
+cargo install --git https://github.com/ansromanov/lineworker
+```
+
+## Quick start
+
+1. See what it would do for one repository. This only reads:
+
+   ```bash
+   GITHUB_TOKEN=... lineworker scan --github owner/repo
+   GITEA_URL=https://gitea.example.com GITEA_TOKEN=... lineworker scan --gitea owner/repo
+   ```
+
+   ```text
+   acme/shop · default branch main: green
+   #41 feat: refunds
+     conflict for 3 h → would repair the conflict
+   #42 fix: typo
+     green, not queued for 2 h → would put it into the merge queue
+   #43 WIP: new checkout
+     skipped: not ready (title)
+   ```
+
+2. Write a configuration for every repository you want watched (`lineworker.toml`):
+
+   ```toml
+   [[repository]]
+   name = "acme/shop"            # GitHub, the default
+
+   [[repository]]
+   name = "acme/deploy"
+   forge = "gitea"               # needs GITEA_URL
+   ```
+
+3. Do a dry run for all of them, then let it write:
+
+   ```bash
+   lineworker run --config lineworker.toml           # prints what it would write
+   lineworker run --config lineworker.toml --apply   # writes: queue, rerun, label, comment
+   ```
+
+   Without `--apply` nothing is written, to a forge or to chappe. Schedule the second command
+   (every five minutes is a good start); a run is one pass and exits.
+
+Every option of the configuration is documented in
+[docs/design.md](docs/design.md#configuration): per-repository merge method, which review bots'
+threads block, which direct pushes to the default branch are expected (an automation that pushes
+image updates, for example), what counts as an infrastructure failure, and more. A misspelt key is
+an error, not a silent default.
+
+## Authentication
+
+A token read from the environment is enough for one owner:
+
+| Forge | Variables | What it needs |
+|---|---|---|
+| GitHub | `GITHUB_TOKEN` or `GH_TOKEN` (`GITHUB_API_URL` for GitHub Enterprise) | read pull requests and checks; to write: comment, label, enable auto-merge, rerun jobs |
+| Gitea | `GITEA_URL`, `GITEA_TOKEN` | read pull requests and statuses; to write: comment, label |
+
+A fine-grained GitHub token has one owner, and a personal token makes lineworker act as you. To
+serve repositories of **several owners**, and to have its comments come from `lineworker[bot]`, run
+it as a **GitHub App**:
+
+```toml
+[github.app]
+app_id = 123456
+private_key_file = "/etc/lineworker/github-app/private-key.pem"
+```
+
+Create the app without a webhook, give it these repository permissions, generate a private key and
+install it on every owner you watch:
+
+| Permission | Access |
+|---|---|
+| Metadata, Contents, Checks, Commit statuses | read |
+| Pull requests, Issues, Actions | read and write |
+
+The app wins over `GITHUB_TOKEN` when both are set; a repository where it is not installed is
+reported and skipped. Details: [Authenticating to GitHub](docs/design.md#authenticating-to-github).
+Tokens and keys are read from the environment or from files, never from arguments, and are never
+logged.
+
+## Telling the author (chappe)
+
+lineworker works on its own. With a `[chappe]` section it first asks
+[chappe](https://github.com/ansromanov/chappe), a coordination chat for AI agents, who works on a
+pull request's branch: a working session gets one notice (what is wrong, what lineworker will do
+and when) and the pull request is left alone for a while; an idle author or nobody, and lineworker
+acts itself. A hand-over to a person also sends one chappe message, and a red default branch is
+one message about the merge it followed, once per red period.
+
+```toml
+[chappe]
+url = "https://chappe.example.com"
+token_file = "/etc/lineworker/chappe-token"
+```
+
+See [Telling the author](docs/design.md#telling-the-author-chappe).
 
 ## Run in Kubernetes
 
-Each release publishes `ghcr.io/ansromanov/lineworker:<version>` (static binary, runs as user 65534, no
-shell). One run is one pass and exits, and state lives in marked pull request comments, so a
-`CronJob` with `concurrencyPolicy: Forbid` fits:
+A `CronJob` with `concurrencyPolicy: Forbid` fits, because a run is one stateless pass:
 
 ```yaml
-containers:
-  - name: lineworker
-    image: ghcr.io/ansromanov/lineworker:<version>
-    args: ["run", "--config", "/config/lineworker.toml"]   # add --apply to let it act
-    envFrom: [{ secretRef: { name: lineworker } }]          # GITHUB_TOKEN, GITEA_URL, GITEA_TOKEN
-    volumeMounts: [{ name: config, mountPath: /config }]    # a ConfigMap with lineworker.toml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: lineworker
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: lineworker
+              image: ghcr.io/ansromanov/lineworker:<version>
+              args: ["run", "--config", "/config/lineworker.toml"]   # add --apply to let it act
+              envFrom: [{ secretRef: { name: lineworker } }]          # GITHUB_TOKEN, GITEA_URL, GITEA_TOKEN
+              volumeMounts: [{ name: config, mountPath: /config }]    # a ConfigMap with lineworker.toml
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+          volumes:
+            - name: config
+              configMap: { name: lineworker-config }
 ```
 
-Tokens come from environment variables or, for chappe, from a file (`token_file`); never from
-arguments. Repositories of several GitHub owners are served through a GitHub App
-(`[github.app]` with `app_id` and `private_key_file`, see
-[Authenticating to GitHub](docs/design.md#authenticating-to-github)); it wins over `GITHUB_TOKEN`.
+Egress it needs: `api.github.com` on 443, your Gitea, and chappe if configured.
 
-## Build
+## Status
+
+Early, and honest about it. Today lineworker detects and classifies, queues green pull requests,
+reruns infrastructure failures, hands over what it cannot do, and tells the author's session through
+chappe. Planned next: conflict repair without a model (lock files, generated files), then a repair
+with Claude Code in a clean workspace, with budgets and usage accounting. The design and the
+reasoning behind it are in [docs/design.md](docs/design.md).
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report
+security problems privately ([SECURITY.md](SECURITY.md)).
 
 ```bash
-cargo build
-cargo test
+just check   # fmt, clippy, tests: the same gate as CI
 ```
 
 ## License
