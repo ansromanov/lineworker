@@ -312,7 +312,8 @@ for an installation token (`POST /app/installations/{id}/access_tokens`) and kee
 the other repositories of the installation until five minutes before it expires. Comments and
 labels appear as `<slug>[bot]`, and only that account's markers are trusted. A repository where
 the app is not installed is reported on stderr and skipped; it does not fail the run. Gitea
-repositories still use `GITEA_TOKEN`.
+repositories still use `GITEA_TOKEN`. `lineworker scan` reads no configuration for the app: it keeps using
+`GITHUB_TOKEN`.
 
 ## Budget and limits
 
