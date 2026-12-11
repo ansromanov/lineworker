@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.1 (2026-12-11)
+
+### Documentation
+- README for public use (#77)
+- Say what is built, add running without chappe and known gaps (#87)
+- Core and interfaces first, chappe/gitea-mq/Kilo as optional adapters (#90)
+
 ## v0.6.0 (2026-12-11)
 
 ### Features
