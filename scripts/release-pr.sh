@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Keeps the release pull request up to date. .github/workflows/release-pr.yml runs it after
-# every push to main. The next version comes from the Conventional Commits since the last tag
+# Keeps the release pull request up to date. .github/workflows/release-pr.yml runs it once a day
+# and on demand. The next version comes from the Conventional Commits since the last tag
 # (git-cliff --bumped-version and the [bump] rules in cliff.toml); scripts/set-version.sh
 # writes it into the version files, the new section is added to CHANGELOG.md, and the result is pushed to
 # the branch release/next with the pull request "chore(release): vX.Y.Z" whose description is
