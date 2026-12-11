@@ -27,10 +27,10 @@ one into a class, without a model:
 | Removed from the queue | the merge queue dropped the current head | does not put it back until something changed |
 | Conflict | the branch cannot merge | hands it over (conflict repair is planned) |
 | Not queued | green, but nobody queued it | queues it (GitHub auto-merge, or `gitea-mq` where its check is required) |
-| Blocked by a review | unresolved review-bot threads, or no code review | hands it over |
-| Moving, skipped | running checks, drafts, `WIP:`, release pull requests | leaves it alone |
+| Unresolved threads, not reviewed | green, but a review bot's threads are open, or (when configured) its author left no code-review marker | hands it over |
+| Moving, skipped | running checks, drafts, `WIP:`, a person's open "request changes", release pull requests | leaves it alone |
 
-It checks the default branch first, so that one broken `main` is not mistaken for many broken pull
+A pull request is acted on only after it has stayed in one class for a while (10 minutes by default) with no new commit and no comment from its author. lineworker checks the default branch first, so that one broken `main` is not mistaken for many broken pull
 requests, and it reports commits that reached the default branch without going through the queue.
 
 **It never merges, approves, resolves a review thread, force-pushes or changes branch
