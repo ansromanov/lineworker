@@ -50,6 +50,119 @@ pub fn read<T>(op: impl FnMut() -> Result<T, ureq::Error>) -> Result<T, ureq::Er
     retrying(&DELAYS, is_connect_error, std::thread::sleep, op)
 }
 
+/// The longest a request waits for a rate limit to lift; a longer wait fails the request so
+/// that the run (a CronJob has a deadline) does not sit idle.
+pub const MAX_WAIT: Duration = Duration::from_secs(60);
+/// How many times one request waits for a rate limit.
+pub const MAX_RATE_WAITS: usize = 3;
+
+/// What a forge said about the request: the status and its rate-limit headers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub status: u16,
+    /// `Retry-After`, in seconds.
+    pub retry_after: Option<String>,
+    /// `x-ratelimit-remaining`.
+    pub remaining: Option<String>,
+    /// `x-ratelimit-reset`, a Unix time.
+    pub reset: Option<String>,
+}
+
+/// What to do about a rate limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// Not rate limited.
+    Go,
+    /// Wait, then repeat the request.
+    Wait(Duration),
+    /// Limited for longer than [`MAX_WAIT`]: seconds until it lifts (0 when unknown).
+    TooLong(u64),
+}
+
+/// Whether a response is a rate limit and for how long. GitHub answers 403 or 429 with
+/// `Retry-After` (a secondary limit) or with `x-ratelimit-remaining: 0` and a reset time (the
+/// primary limit); Gitea may answer 429 with `Retry-After`.
+pub fn pace(l: &Limits, now: i64) -> Pace {
+    let secs = |v: &Option<String>| v.as_deref().and_then(|s| s.trim().parse::<i64>().ok());
+    let exhausted = secs(&l.remaining) == Some(0);
+    if !(l.status == 429 || (l.status == 403 && (exhausted || l.retry_after.is_some()))) {
+        return Pace::Go;
+    }
+    let wait = match (secs(&l.retry_after), secs(&l.reset)) {
+        (Some(s), _) => s.max(0) as u64,
+        (None, Some(reset)) if exhausted => (reset - now + 1).max(1) as u64,
+        _ => 1,
+    };
+    if wait > MAX_WAIT.as_secs() {
+        Pace::TooLong(wait)
+    } else {
+        Pace::Wait(Duration::from_secs(wait))
+    }
+}
+
+/// The rate-limit headers of a response.
+pub fn limits_of<B>(res: &ureq::http::Response<B>) -> Limits {
+    let header = |name: &str| {
+        res.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    Limits {
+        status: res.status().as_u16(),
+        retry_after: header("retry-after"),
+        remaining: header("x-ratelimit-remaining"),
+        reset: header("x-ratelimit-reset"),
+    }
+}
+
+/// A read through `op`, repeated on connection errors and, with the real clock, while rate
+/// limited. A failure is the message `GET {path}: ...`.
+pub fn get<B>(
+    path: &str,
+    mut op: impl FnMut() -> Result<ureq::http::Response<B>, ureq::Error>,
+) -> Result<ureq::http::Response<B>, String> {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    };
+    paced(now, std::thread::sleep, || {
+        let res = read(&mut op).map_err(|e| format!("GET {path}: {e}"))?;
+        let limits = limits_of(&res);
+        Ok((res, limits))
+    })
+    .map_err(|e| {
+        if e.starts_with("GET ") {
+            e
+        } else {
+            format!("GET {path}: {e}")
+        }
+    })
+}
+
+/// Runs `op` until it is not rate limited: waits (through `sleep`) as [`pace`] says, at most
+/// [`MAX_RATE_WAITS`] times. `op` gives what it got and the limits it saw.
+pub fn paced<R>(
+    now: impl Fn() -> i64,
+    mut sleep: impl FnMut(Duration),
+    mut op: impl FnMut() -> Result<(R, Limits), String>,
+) -> Result<R, String> {
+    for _ in 0..MAX_RATE_WAITS {
+        let (got, limits) = op()?;
+        match pace(&limits, now()) {
+            Pace::Go => return Ok(got),
+            Pace::Wait(d) => sleep(d),
+            Pace::TooLong(s) => return Err(format!("rate limited for {s} s")),
+        }
+    }
+    let (got, limits) = op()?;
+    match pace(&limits, now()) {
+        Pace::Go => Ok(got),
+        _ => Err("still rate limited after waiting".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +230,88 @@ mod tests {
         assert!(is_connect_error(&io(ErrorKind::ConnectionReset)));
         assert!(!is_connect_error(&io(ErrorKind::TimedOut)));
         assert!(!is_connect_error(&ureq::Error::HostNotFound));
+    }
+
+    fn lim(status: u16, ra: Option<&str>, rem: Option<&str>, reset: Option<&str>) -> Limits {
+        Limits {
+            status,
+            retry_after: ra.map(Into::into),
+            remaining: rem.map(Into::into),
+            reset: reset.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_says_how_long_to_wait() {
+        assert_eq!(pace(&lim(200, None, Some("0"), None), 0), Pace::Go);
+        assert_eq!(pace(&lim(404, None, None, None), 0), Pace::Go);
+        // A plain 403 (no permission) is not a rate limit.
+        assert_eq!(pace(&lim(403, None, Some("4000"), None), 0), Pace::Go);
+        assert_eq!(
+            pace(&lim(429, Some("7"), None, None), 0),
+            Pace::Wait(Duration::from_secs(7))
+        );
+        assert_eq!(
+            pace(&lim(403, Some("3"), None, None), 0),
+            Pace::Wait(Duration::from_secs(3))
+        );
+        // The primary limit: the reset time minus now, plus one.
+        assert_eq!(
+            pace(&lim(403, None, Some("0"), Some("1030")), 1000),
+            Pace::Wait(Duration::from_secs(31))
+        );
+        assert_eq!(
+            pace(&lim(403, None, Some("0"), Some("5000")), 1000),
+            Pace::TooLong(4001)
+        );
+        assert_eq!(
+            pace(&lim(429, Some("120"), None, None), 0),
+            Pace::TooLong(120)
+        );
+        assert_eq!(
+            pace(&lim(429, None, None, None), 0),
+            Pace::Wait(Duration::from_secs(1))
+        );
+    }
+
+    #[test]
+    fn a_limited_request_waits_and_goes_again() {
+        let calls = Cell::new(0);
+        let slept = RefCell::new(vec![]);
+        let r = paced(
+            || 0,
+            |d| slept.borrow_mut().push(d),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(if calls.get() < 3 {
+                    ("limited", lim(429, Some("2"), None, None))
+                } else {
+                    ("ok", lim(200, None, None, None))
+                })
+            },
+        );
+        assert_eq!(r, Ok("ok"));
+        assert_eq!(slept.borrow().as_slice(), [Duration::from_secs(2); 2]);
+    }
+
+    #[test]
+    fn a_long_limit_or_a_stuck_one_fails_instead_of_waiting_forever() {
+        let r: Result<&str, String> = paced(
+            || 0,
+            |_| panic!("must not wait"),
+            || Ok(("x", lim(429, Some("600"), None, None))),
+        );
+        assert_eq!(r, Err("rate limited for 600 s".into()));
+        let slept = Cell::new(0);
+        let r: Result<&str, String> = paced(
+            || 0,
+            |_| slept.set(slept.get() + 1),
+            || Ok(("x", lim(429, Some("1"), None, None))),
+        );
+        assert!(r.unwrap_err().contains("still rate limited"));
+        assert_eq!(slept.get(), MAX_RATE_WAITS);
+        // An error of the request itself is returned as it is.
+        let r: Result<&str, String> = paced(|| 0, |_| {}, || Err("boom".into()));
+        assert_eq!(r, Err("boom".into()));
     }
 }
