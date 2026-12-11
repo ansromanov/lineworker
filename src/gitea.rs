@@ -58,19 +58,35 @@ impl Gitea {
     }
 
     pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
-        let mut res = crate::retry::get(path, || {
-            let mut req = self
-                .agent
-                .get(format!("{}{path}", self.api))
-                .header("Accept", "application/json")
-                .header("User-Agent", "lineworker");
-            if let Some(t) = &self.token {
-                req = req.header("Authorization", format!("token {t}"));
+        let send = |etag: Option<&str>| -> Result<crate::cache::Reply, String> {
+            let mut res = crate::retry::get(path, || {
+                let mut req = self
+                    .agent
+                    .get(format!("{}{path}", self.api))
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "lineworker");
+                if let Some(t) = &self.token {
+                    req = req.header("Authorization", format!("token {t}"));
+                }
+                if let Some(e) = etag {
+                    req = req.header("If-None-Match", e);
+                }
+                req.call()
+            })?;
+            Ok(crate::cache::Reply {
+                status: res.status().as_u16(),
+                etag: crate::cache::etag_of(&res),
+                body: res.body_mut().read_to_string().unwrap_or_default(),
+            })
+        };
+        let reply = match crate::cache::global() {
+            Some(cache) => {
+                let key = crate::cache::key(self.token.as_deref(), &format!("{}{path}", self.api));
+                crate::cache::cached_get(cache, &key, send)?
             }
-            req.call()
-        })?;
-        let status = res.status().as_u16();
-        let body = res.body_mut().read_to_string().unwrap_or_default();
+            None => send(None)?,
+        };
+        let (status, body) = (reply.status, reply.body);
         if !(200..300).contains(&status) {
             let message = serde_json::from_str::<Value>(&body)
                 .ok()

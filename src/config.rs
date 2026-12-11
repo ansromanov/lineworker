@@ -68,6 +68,9 @@ pub struct File {
     /// Review bots whose unresolved threads block a pull request, for every repository that does
     /// not name its own (default none: the class "unresolved threads" does not exist).
     pub review_bots: Option<Vec<String>>,
+    /// A file that remembers the `ETag` and body of reads between runs, so that an unchanged
+    /// repository costs 304s. Needs a place that survives runs; without it nothing is cached.
+    pub cache_file: Option<String>,
     #[serde(default, rename = "repository")]
     pub repositories: Vec<Repository>,
     /// Forge servers repositories can name; without any, `github` and `gitea` are the

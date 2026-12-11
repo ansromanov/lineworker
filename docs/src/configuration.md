@@ -12,6 +12,7 @@ are in the [design](design.md#configuration).
 | `label` | `lineworker: needs a person` | The label of a hand-over. |
 | `merge_method` | `squash` | How a queued pull request is merged. |
 | `fail_on_repository_error` | `true` | `false`: a repository that cannot be read is reported with a summary line and the run still succeeds. |
+| `cache_file` | off | A file that remembers `ETag`s between runs, so unchanged reads cost 304s; it must survive runs ([Conditional requests](design.md#conditional-requests)). |
 | `review_bots` | none | Logins of review bots whose unresolved threads block a pull request, for every repository that does not name its own. |
 
 ## `[[repository]]`

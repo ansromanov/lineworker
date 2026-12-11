@@ -344,6 +344,9 @@ fn run(path: &str, apply: bool) -> ExitCode {
     for e in &listing_errors {
         eprintln!("lineworker: {e}");
     }
+    if let Some(cache) = &file.cache_file {
+        lineworker::cache::install(cache);
+    }
     let mut failed = listing_errors.len();
     for repo in &targets {
         let config = file.for_repository_on(&repo.name, &repo.forge);
@@ -389,6 +392,9 @@ fn run(path: &str, apply: bool) -> ExitCode {
                 failed += 1;
             }
         }
+    }
+    if let Some(Err(e)) = lineworker::cache::global().map(|c| c.save()) {
+        eprintln!("lineworker: {e}");
     }
     if let Some(line) = lineworker::exit::summary(failed, targets.len() + listing_errors.len()) {
         eprintln!("lineworker: {line}");

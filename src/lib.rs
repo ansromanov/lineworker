@@ -10,6 +10,7 @@
 pub mod act;
 pub mod app;
 pub mod app_http;
+pub mod cache;
 pub mod chappe;
 pub mod claim;
 pub mod classify;

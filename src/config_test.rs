@@ -457,3 +457,13 @@ fn a_webhook_is_a_notifier_of_its_own() {
             .is_none()
     );
 }
+
+#[test]
+fn a_cache_file_is_a_top_level_key() {
+    let f = File::parse("cache_file = \"/var/lib/lineworker/cache.json\"\n").unwrap();
+    assert_eq!(
+        f.cache_file.as_deref(),
+        Some("/var/lib/lineworker/cache.json")
+    );
+    assert!(File::parse("").unwrap().cache_file.is_none());
+}
