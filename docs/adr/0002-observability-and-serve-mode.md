@@ -13,7 +13,7 @@ and why. A batch process is also a poor fit for Prometheus: it is gone before a 
 ## Decision
 
 **A long-running mode.** `lineworker serve --config FILE [--apply] [--interval 5m]
-[--listen 127.0.0.1:9464]` runs the same pass on a timer and serves HTTP:
+[--listen 127.0.0.1:9464] [--allow-remote]` runs the same pass on a timer and serves HTTP:
 
 - `/metrics`: Prometheus text format;
 - `/healthz`: 200 while the last pass started within three intervals (and before the first one);
@@ -33,17 +33,22 @@ labels only*: `forge` and `repo` (both from the configuration), `class`, `action
 |---|---|---|
 | `lineworker_build_info` | gauge (1) | `version`, `mode` |
 | `lineworker_passes_total` | counter | `outcome` (ok, failed) |
+
+A pass is `ok` when it ran to the end and no repository failed, `failed` otherwise (even when `fail_on_repository_error = false` lets the process exit with success); `last_pass_success_timestamp_seconds` moves only on `ok`, so a repository that fails on every pass raises an alert on staleness.
+
+| Metric | Kind | Labels |
+|---|---|---|
 | `lineworker_pass_duration_seconds` | histogram | |
 | `lineworker_last_pass_success_timestamp_seconds` | gauge | |
 | `lineworker_repositories_failed` | gauge | |
 | `lineworker_pull_requests` | gauge | `repo`, `class` |
 | `lineworker_actions_total` | counter | `action`, `outcome` (planned, done, refused, failed, skipped_budget, skipped_quiet) |
 | `lineworker_forge_requests_total` | counter | `forge`, `status`, `conditional` (hit, miss, none) |
-| `lineworker_rate_limit_remaining` | gauge | `forge` |
+| `lineworker_rate_limit_remaining` | gauge | `forge`, `owner` |
 | `lineworker_rate_limit_waits_total` | counter | `forge`, `outcome` (waited, too_long) |
 | `lineworker_notifications_total` | counter | `notifier` (chappe, webhook), `outcome` |
 
-`repo` stays only on the per-repository gauge: its cardinality is the length of the
+`owner` (the installation's owner, from the configuration) is on the rate-limit gauge because a GitHub App has one limit per installation; `repo` stays only on the per-repository gauge: its cardinality is the length of the
 configuration, which the owner controls. A counter is process-wide state behind one `Mutex`
 (like the ETag cache); the registry is a small hand-written module, not a dependency: eleven
 metrics do not justify `prometheus` and its tree.
@@ -58,8 +63,8 @@ repositories failed, the errors), a row per repository (counts per class, the la
 last error), the recent actions (what, where, why, with a link to the pull request), API use and
 rate-limit state per forge, and the effective configuration *without secrets* (token and key
 file paths shown, never their contents). It is read-only. It listens on `127.0.0.1` by default;
-anything wider is the operator's choice, and the page has no authentication of its own (a
-deployment puts it behind a proxy that has one).
+the page has no authentication of its own, so a `--listen` address that is not loopback is refused unless
+`--allow-remote` is given (a deployment puts it behind a proxy that authenticates).
 
 **The HTTP server** is a few dozen lines over `std::net::TcpListener`: `GET` and `HEAD` only,
 one request per connection, a read timeout, a size limit on the request line, one thread per
