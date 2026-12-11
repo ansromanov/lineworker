@@ -203,7 +203,11 @@ Early, and honest about it. Today lineworker detects and classifies, queues gree
 reruns infrastructure failures, hands over what it cannot do, and tells the author's session through
 chappe. Planned next: conflict repair without a model (lock files, generated files), then a repair
 with Claude Code in a clean workspace, with budgets and usage accounting. The design and the
-reasoning behind it are in [docs/design.md](docs/design.md).
+reasoning behind it are in [docs/design.md](docs/design.md). Without chappe the only guard against
+acting on a branch someone is working on is the quiet time; see
+[Running without chappe](docs/design.md#running-without-chappe). What is still missing for other
+setups (several Gitea servers, discovery of repositories, neutral defaults) is in
+[Known gaps](docs/design.md#known-gaps).
 
 ## Contributing
 

@@ -5,7 +5,11 @@ can, reviews them if asked, and hands the rest to a person with a diagnosis. It 
 approves or touches branch protection: the merge queue or a person stays the only path to the
 default branch.
 
-This document is the plan. Nothing beyond a skeleton is built yet.
+This document is the design, and part of it is built. Built: the detector and its classes, the
+check of the default branch, act mode without a model (queue, rerun, hand over), the chappe
+notifier, the claim of a branch, and authentication as a GitHub App. Planned: repair of conflicts
+in generated files, repair with a model, and review. [Known gaps](#known-gaps) lists what a
+public tool still lacks.
 
 ## Why
 
@@ -54,7 +58,7 @@ newest commit of the default branch (reported only: one failed push run is no re
 
 Drafts, titles starting with `WIP:` or `Draft:`, and pull requests with a person's current
 "request changes" are skipped. A pull request is acted on after it has been in one class for a
-configured time (10 minutes by default) with no new commit and no comment from its author.
+configured time (10 minutes; built in, not yet a configuration key) with no new commit and no comment from its author.
 
 ### The default branch first
 
@@ -256,6 +260,24 @@ Everything specific to one setup is an adapter chosen in configuration:
 | Notifier | chappe, none |
 | Model access | a Claude subscription token or an API key; the model is configuration |
 
+## Running without chappe
+
+chappe is optional. Without a `[chappe]` section the notifier is `none`, and lineworker writes
+only to the forge. What changes:
+
+- **No check of who works on a branch.** lineworker acts as soon as a pull request has been in
+  one class for the quiet time (10 minutes) with no new commit and no comment from its author.
+  That rule is the only guard against acting on a branch someone is working on. Where agents or
+  people work on branches for long stretches without pushing, the quiet time is too short: use
+  chappe, or a longer quiet time (today a built-in value; making it a configuration key is part
+  of the work).
+- **A hand-over is one marked comment and one label** on the forge. No message goes anywhere
+  else, so the author sees it only if they watch the pull request.
+- **A red default branch appears only in the report.** No message, no issue yet.
+- **The claim of a repair** (when the repair is built) is the forge comment alone. Nobody's
+  board shows it.
+- **An unreachable chappe cannot fail a run**, because none is asked.
+
 ## Configuration
 
 One TOML file, given with `--config FILE`, holds what differs per repository; without it every
@@ -350,6 +372,50 @@ Before relying on a subscription for unattended runs, read Anthropic's current t
 a subscription is meant for individual use, and routing other people's requests through it is not
 allowed. An API key is supported as a first-class option, and nothing else depends on which one is
 used.
+
+## Known gaps
+
+What a public tool needs and lineworker does not have yet. Each is a direction, not a promise.
+
+**A run is one synchronous pass.** It reads, decides and writes in one process, and its only
+state is the marked comments on pull requests. A repair with a model needs more: a planner that
+decides and an executor that runs, a runner interface (local process, container, Kubernetes
+Job), and explicit state for budgets and locks: one repair at a time, per-day caps, shares of a
+subscription's limits. Comments cannot hold that safely.
+
+**Repositories are an explicit list.** Every repository is named in the configuration. For a
+user or an organization that adds repositories often, lineworker should discover them from the
+App's installations or from named owners, with include and exclude patterns.
+
+**Gitea is one server.** `GITEA_URL` and an environment token serve a single instance. Several
+forges need `[[forge]]` sections, each with a URL and a `token_file`, and a repository naming
+its forge.
+
+**Defaults come from one setup.** `review_bots` defaults to `kilo-code-bot`, the patterns of
+release titles are built in, and `gitea-mq` is the only Gitea merge queue. A stranger's setup
+gets surprising behaviour. Defaults should be neutral (no review bot, no queue) and every one
+configurable.
+
+**Markers are trusted from every account when lineworker cannot read its own.** Only the
+marker's author may count, so a commenter could otherwise stop a hand-over or a rerun. When the
+account cannot be read, lineworker must fail closed: the configuration names the account, or the
+run refuses to act.
+
+**Polling only.** Every run reads everything again. There are no conditional requests (ETag),
+and no backoff on the rate limit. A long list of repositories costs the API budget of the whole
+installation.
+
+**State as comments is noisy on other people's projects.** Marked comments are fine for a
+homelab and unwelcome in a project that others read. On GitHub the state could be one check run
+per pull request (this needs the Checks write permission), with comments kept for hand-overs. On
+Gitea, which has no check runs, comments stay.
+
+**Model access.** For unattended runs an API key is the default. A subscription token is an
+explicit mode for personal use, with the shares and the terms described in
+[Model access](#model-access).
+
+**No deployment example in the repository.** The README shows a CronJob. A kustomize base with
+the CronJob, the config and a NetworkPolicy should live in `deploy/`.
 
 ## Deliberately not built
 
