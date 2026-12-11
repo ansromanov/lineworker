@@ -11,6 +11,14 @@ notifier, the claim of a branch, and authentication as a GitHub App. Planned: re
 in generated files, repair with a model, and review. [Known gaps](#known-gaps) lists what a
 public tool still lacks.
 
+The core depends on no particular merge queue, notifier or review bot. It asks three small
+interfaces: *can this pull request be queued, and how* (merge queue), *tell this person or
+session* (notifier), and *which review threads block* (review bots). The defaults are neutral:
+no queue adapter, notifier `none`, no review bots. `gitea-mq`, [chappe](https://github.com/ansromanov/chappe)
+and Kilo Code Review are examples of optional adapters, described below where they matter. The
+interfaces are not all in the code yet: see [Known gaps](#known-gaps) and
+[#79](https://github.com/ansromanov/lineworker/issues/79).
+
 ## Why
 
 When AI agents open pull requests, the agent that opened one is often gone by the time it breaks:
@@ -48,7 +56,7 @@ comments on the pull requests and read back. For every open pull request it deci
 | Removed from queue | The merge queue removed the current head. |
 | Conflict | The forge says the pull request cannot be merged cleanly. |
 | Not queued | All required checks are green and nothing scheduled a merge after the last push. |
-| Unresolved threads | Green, but review threads of a review bot (`kilo-code-bot` by default) are unresolved; they block auto-merge where the rules require resolved threads, so this holds even for a queued pull request (GitHub). |
+| Unresolved threads | Green, but review threads of a review bot named in `review_bots` (empty by default, so the class does not exist until a repository names its bots) are unresolved; they block auto-merge where the rules require resolved threads, so this holds even for a queued pull request (GitHub). |
 | Not reviewed | Green, but no comment of its author holds the configured code review marker (checked only when a repository configures one). |
 
 lineworker cannot fix the last two itself yet: act mode hands them to a person (one comment,
@@ -96,16 +104,16 @@ scheduled run says nothing about the default branch.
 
 ### Order of action
 
-1. **Tell the author**, if its session is known to be active (through
-   [chappe](https://github.com/ansromanov/chappe), see [Telling the author](#telling-the-author-chappe)),
-   and wait a short time. With no active session, act at once.
+1. **Tell the author**, if a notifier is configured and knows the author's session to be active
+   (for example chappe, see [Telling the author](#telling-the-author-chappe)), and wait a short
+   time. With no notifier or no active session, act at once.
 2. **Without a model**: queue a green pull request that is not queued; rerun a job once if it
    failed before the repository's own commands ran (cache, runner); resolve conflicts that are
    only in files the repository can regenerate (lock files, generated indexes) by taking the
    default branch's side and running the generator.
 3. **Repair with a model**, in a fresh workspace, for what remains.
 4. **Hand to a person** if the repair fails or the budget is spent: one label, one comment with
-   the diagnosis, one message (through chappe, when configured). This is the only thing that
+   the diagnosis, one message (through the notifier, when configured). This is the only thing that
    reaches the owner.
 
 ### Act mode (no model)
@@ -115,8 +123,8 @@ one writer interface; by default it is only printed. The writes are:
 
 - **Queue** a green pull request that nobody queued: GitHub auto-merge (only where the
   repository allows it; a pull request GitHub would merge as it is, without a merge queue, is
-  handed to a person instead, since lineworker does not merge), or a scheduled merge that
-  `gitea-mq` picks up (only where `gitea-mq` is a required check, so Gitea cannot merge at once,
+  handed to a person instead, since lineworker does not merge), or, with the `gitea-mq` adapter (an example of a queue that reacts to a
+  scheduled merge), a scheduled merge it picks up (only where `gitea-mq` is a required check, so Gitea cannot merge at once,
   and not for a head the queue already passed). The queue write carries the head it was decided
   for.
 - **Rerun** the infrastructure failures of a head, once: a marked comment `rerun head=SHA` first
@@ -138,8 +146,9 @@ The writes of one pull request stop at the first that fails.
 
 ### Telling the author (chappe)
 
-Telling the author's session is the notifier's job: [chappe](https://github.com/ansromanov/chappe),
-or `none`. Without a `[chappe]` section in the configuration the notifier is `none` and
+Telling the author's session is the notifier's job. The notifier is `none` by default;
+[chappe](https://github.com/ansromanov/chappe) is the first adapter, described here as an example
+of what a notifier can do. Without a `[chappe]` section in the configuration the notifier is `none` and
 lineworker works alone, writing only to the forge.
 
 With one, lineworker is a chappe *steward* (a token of the tool `lineworker`, for example
@@ -255,28 +264,29 @@ Everything specific to one setup is an adapter chosen in configuration:
 | Concern | First adapters |
 | --- | --- |
 | Forge | GitHub, Gitea (then GitLab) |
-| Merge queue | GitHub merge queue, a queue that comments on pull requests (such as `gitea-mq`), none |
+| Review bots | none (default); a repository names the bots whose threads block, for example Kilo Code Review |
+| Merge queue | none (default), GitHub merge queue or auto-merge; examples of others: a queue that reacts to a scheduled merge or a comment (such as `gitea-mq`) |
 | Runner of a repair | a local process, a container, a Kubernetes Job |
-| Notifier | chappe, none |
+| Notifier | none (default); examples: chappe, a generic webhook |
 | Model access | a Claude subscription token or an API key; the model is configuration |
 
-## Running without chappe
+## Running without a notifier
 
-chappe is optional. Without a `[chappe]` section the notifier is `none`, and lineworker writes
-only to the forge. What changes:
+A notifier is optional, and `none` is the default. With `none` (for example, no `[chappe]`
+section), lineworker writes only to the forge. What changes compared with a notifier such as chappe:
 
 - **No check of who works on a branch.** lineworker acts as soon as a pull request has been in
   one class for the quiet time (10 minutes) with no new commit and no comment from its author.
   Besides the skipped drafts and `WIP:` titles, that rule is the only guard against acting on a branch someone is working on. Where agents or
   people work on branches for long stretches without pushing, the quiet time is too short: use
-  chappe, or a longer quiet time (today a built-in value; making it a configuration key is part
+  a notifier that knows who works on a branch, or a longer quiet time (today a built-in value; making it a configuration key is part
   of the work).
 - **A hand-over is one marked comment and one label** on the forge. No message goes anywhere
   else, so the author sees it only if they watch the pull request.
 - **A red default branch appears only in the report.** No message, no issue yet.
 - **The claim of a repair** (when the repair is built) is the forge comment alone. Nobody's
   board shows it.
-- **An unreachable chappe cannot fail a run**, because none is asked.
+- **An unreachable notifier cannot fail a run**, because none is asked.
 
 ## Configuration
 
@@ -292,7 +302,7 @@ name = "acme/deploy"
 forge = "github"                       # or "gitea" (GITEA_URL)
 skip_title_prefixes = ["deploy:"]      # added to WIP:, Draft: and release titles
 merge_method = "merge"                 # this repository only
-review_bots = ["kilo-code-bot"]        # whose unresolved threads block (the default)
+review_bots = ["review-bot"]           # whose unresolved threads block; empty by default (see Known gaps)
 review_marker = "<!-- code-review: done -->" # an author's comment once reviewed; off by default
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
@@ -391,10 +401,14 @@ App's installations or from named owners, with include and exclude patterns.
 forges need `[[forge]]` sections, each with a URL and a `token_file`, and a repository naming
 its forge.
 
-**Defaults come from one setup.** `review_bots` defaults to `kilo-code-bot`, the patterns of
-release titles are built in, and `gitea-mq` is the only Gitea merge queue. A stranger's setup
-gets surprising behaviour. Defaults should be neutral (no review bot, no queue) and every one
-configurable.
+**Defaults come from one setup.** The principle: lineworker depends on no niche tool, and the
+core works fully with neutral defaults (no queue adapter, notifier `none`, empty `review_bots`,
+a neutral claim marker). Today `review_bots` defaults to `kilo-code-bot`, `gitea-mq` is the only
+Gitea queue, chappe is the only notifier and defines the claim format, and the patterns of release
+titles are built in. Merge queue, notifier and review bots become adapters behind small
+interfaces, and each default becomes configurable. Tracked in
+[#79](https://github.com/ansromanov/lineworker/issues/79). Until it lands, this document
+describes the target in the sections above.
 
 **Markers are trusted from every account when lineworker cannot read its own.** Only the
 marker's author may count, so a commenter could otherwise stop a hand-over or a rerun. When the

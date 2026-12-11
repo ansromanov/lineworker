@@ -26,16 +26,16 @@ one into a class, without a model:
 | Red | a required check failed | reruns an infrastructure failure once (GitHub Actions; Gitea has no API for it); otherwise hands it over |
 | Removed from the queue | the merge queue dropped the current head | does not put it back until something changed |
 | Conflict | the branch cannot merge | hands it over (conflict repair is planned) |
-| Not queued | green, but nobody queued it | queues it (GitHub auto-merge, or `gitea-mq` where its check is required) |
-| Unresolved threads, not reviewed | green, but a review bot's threads are open, or (when configured) its author left no code-review marker | hands it over |
+| Not queued | green, but nobody queued it | queues it (GitHub auto-merge; other queues, such as `gitea-mq`, as optional adapters) |
+| Unresolved threads, not reviewed | green, but threads of a review bot you named are open, or (when configured) its author left no code-review marker | hands it over |
 | Moving, skipped | running checks, drafts, `WIP:`, a person's open "request changes", release pull requests | leaves it alone |
 
 A pull request is acted on only after it has stayed in one class for a while (10 minutes by default) with no new commit and no comment from its author. lineworker checks the default branch first, so that one broken `main` is not mistaken for many broken pull
 requests, and it reports commits that reached the default branch without going through the queue.
 
 **It never merges, approves, resolves a review thread, force-pushes or changes branch
-protection.** Whatever it cannot fix goes to a person as one label, one comment and (with
-[chappe](#telling-the-author-chappe)) one message, once per head commit. State lives in marked pull
+protection.** Whatever it cannot fix goes to a person as one label, one comment and (with an optional notifier such as
+[chappe](#telling-the-author-optional-chappe)) one message, once per head commit. State lives in marked pull
 request comments, so lineworker itself is stateless: run it from cron, a systemd timer, a CI
 schedule or a Kubernetes `CronJob`.
 
@@ -144,9 +144,10 @@ reported and skipped. Details: [Authenticating to GitHub](docs/design.md#authent
 Tokens and keys are read from the environment or from files, never from arguments, and are never
 logged.
 
-## Telling the author (chappe)
+## Telling the author (optional: chappe)
 
-lineworker works on its own. With a `[chappe]` section it first asks
+lineworker works on its own: the notifier is `none` by default. chappe is one optional notifier.
+With a `[chappe]` section it first asks
 [chappe](https://github.com/ansromanov/chappe), a coordination chat for AI agents, who works on a
 pull request's branch: a working session gets one notice (what is wrong, what lineworker will do
 and when) and the pull request is left alone for a while; an idle author or nobody, and lineworker
@@ -203,9 +204,9 @@ Early, and honest about it. Today lineworker detects and classifies, queues gree
 reruns infrastructure failures, hands over what it cannot do, and tells the author's session through
 chappe. Planned next: conflict repair without a model (lock files, generated files), then a repair
 with Claude Code in a clean workspace, with budgets and usage accounting. The design and the
-reasoning behind it are in [docs/design.md](docs/design.md). Without chappe the only guard against
+reasoning behind it are in [docs/design.md](docs/design.md). Without a notifier the only guard against
 acting on a branch someone is working on is the quiet time; see
-[Running without chappe](docs/design.md#running-without-chappe). What is still missing for other
+[Running without a notifier](docs/design.md#running-without-a-notifier). What is still missing for other
 setups (several Gitea servers, discovery of repositories, neutral defaults) is in
 [Known gaps](docs/design.md#known-gaps).
 
