@@ -103,6 +103,7 @@ pub fn plan(
         }
     }
     crate::metrics::pull_requests(&snapshot.repo, &classes);
+    crate::stats::global().repo_read(&snapshot.repo, &classes, now);
     Ok(Planned {
         repo: snapshot.repo.clone(),
         report,
@@ -152,6 +153,17 @@ fn count_batch(writes: &[Write], result: &Result<Done, Refused<'_>>) {
     }
 }
 
+/// How a line of the report ended, for the page.
+fn outcome_of(apply: bool, line: &str) -> &'static str {
+    if !apply {
+        "would"
+    } else if line.starts_with("did ") {
+        "did"
+    } else {
+        "failed"
+    }
+}
+
 /// A key for the store: one use of `kind` on a pull request.
 fn key(repo: &str, number: u64, kind: &str) -> String {
     format!("{repo}#{number}:{kind}")
@@ -195,6 +207,14 @@ pub fn run(
                         }
                     },
                 };
+                crate::stats::global().action(crate::stats::ActionRecord {
+                    at: now,
+                    repo: planned.repo.clone(),
+                    number: 0,
+                    url: String::new(),
+                    what: what.clone(),
+                    outcome: outcome_of(apply, &line).into(),
+                });
                 lines.push_str(&format!("{branch}: {line}\n"));
             }
             Item::Skipped { number, why } => {
@@ -245,6 +265,14 @@ pub fn run(
                         }
                     }
                 };
+                crate::stats::global().action(crate::stats::ActionRecord {
+                    at: now,
+                    repo: planned.repo.clone(),
+                    number: pr.number,
+                    url: pr.url.clone(),
+                    what: what(writes),
+                    outcome: outcome_of(apply, &line).into(),
+                });
                 lines.push_str(&format!("#{}: {line}\n", pr.number));
             }
         }

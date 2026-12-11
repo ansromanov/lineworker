@@ -1,0 +1,432 @@
+//! What the stats page shows (ADR 0002): the recent passes, a row per repository, the recent
+//! actions, API use and rate limits, and the effective configuration without secrets. [`Stats`]
+//! is plain data with ring buffers; the process has one behind a `Mutex`, filled by `pass.rs` and
+//! `main.rs`, and [`render`] turns it into HTML. The page is read-only, has no script (an
+//! auto-refresh `<meta>` at most) and escapes everything it did not write itself.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write;
+use std::sync::{Mutex, MutexGuard};
+
+use crate::config::File;
+use crate::model::Time;
+use crate::time::{human, utc};
+
+const MAX_PASSES: usize = 50;
+const MAX_ACTIONS: usize = 200;
+const MAX_ERRORS: usize = 20;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PassRecord {
+    pub at: Time,
+    pub seconds: f64,
+    pub repositories: usize,
+    pub failed: usize,
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepoStatus {
+    /// Pull requests by class, as of the last read.
+    pub classes: BTreeMap<String, usize>,
+    pub read_at: Time,
+    pub last_action: Option<(Time, String)>,
+    pub last_error: Option<(Time, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionRecord {
+    pub at: Time,
+    pub repo: String,
+    pub number: u64,
+    pub url: String,
+    pub what: String,
+    /// `would` (a dry run), `did` or `failed`.
+    pub outcome: String,
+}
+
+#[derive(Default)]
+pub struct Stats {
+    pub started: Time,
+    passes: VecDeque<PassRecord>,
+    repos: BTreeMap<String, RepoStatus>,
+    actions: VecDeque<ActionRecord>,
+    config: Vec<(String, String)>,
+}
+
+fn push<T>(q: &mut VecDeque<T>, item: T, max: usize) {
+    q.push_back(item);
+    while q.len() > max {
+        q.pop_front();
+    }
+}
+
+impl Stats {
+    pub const fn new() -> Stats {
+        Stats {
+            started: 0,
+            passes: VecDeque::new(),
+            repos: BTreeMap::new(),
+            actions: VecDeque::new(),
+            config: Vec::new(),
+        }
+    }
+
+    pub fn pass(&mut self, mut record: PassRecord) {
+        record.errors.truncate(MAX_ERRORS);
+        push(&mut self.passes, record, MAX_PASSES);
+    }
+
+    pub fn repo_read(&mut self, repo: &str, classes: &BTreeMap<&str, usize>, now: Time) {
+        let r = self.repos.entry(repo.to_string()).or_default();
+        r.classes = classes.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        r.read_at = now;
+        r.last_error = None;
+    }
+
+    pub fn repo_failed(&mut self, repo: &str, error: &str, now: Time) {
+        self.repos.entry(repo.to_string()).or_default().last_error = Some((now, error.to_string()));
+    }
+
+    pub fn action(&mut self, record: ActionRecord) {
+        let r = self.repos.entry(record.repo.clone()).or_default();
+        r.last_action = Some((record.at, format!("{} ({})", record.what, record.outcome)));
+        push(&mut self.actions, record, MAX_ACTIONS);
+    }
+
+    /// Drops the repositories neither read nor failed since `since` (the start of the pass that
+    /// just finished): they left the configuration or were skipped.
+    pub fn finish_pass(&mut self, since: Time) {
+        self.repos.retain(|_, r| {
+            r.read_at >= since || r.last_error.as_ref().is_some_and(|(t, _)| *t >= since)
+        });
+    }
+
+    pub fn set_config(&mut self, rows: Vec<(String, String)>) {
+        self.config = rows;
+    }
+
+    pub fn passes(&self) -> &VecDeque<PassRecord> {
+        &self.passes
+    }
+
+    pub fn actions(&self) -> &VecDeque<ActionRecord> {
+        &self.actions
+    }
+
+    pub fn repo(&self, name: &str) -> Option<&RepoStatus> {
+        self.repos.get(name)
+    }
+}
+
+static GLOBAL: Mutex<Stats> = Mutex::new(Stats::new());
+
+pub fn global() -> MutexGuard<'static, Stats> {
+    GLOBAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The effective configuration for the page: every setting that is not a secret. A token, a key
+/// or a webhook URL is only ever a file name here, and its contents are not read.
+pub fn config_rows(file: &File) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let mut add = |k: &str, v: String| rows.push((k.to_string(), v));
+    let or = |v: &Option<String>, d: &str| v.clone().unwrap_or_else(|| d.to_string());
+    add("label", or(&file.label, "(default)"));
+    add("merge_method", or(&file.merge_method, "(default)"));
+    add("state", or(&file.state, "comments"));
+    add("cache_file", or(&file.cache_file, "off"));
+    add(
+        "fail_on_repository_error",
+        file.fail_on_repository_error.unwrap_or(true).to_string(),
+    );
+    if let Some(b) = &file.review_bots {
+        add("review_bots", b.join(", "));
+    }
+    if let Some(app) = file.github.as_ref().and_then(|g| g.app.as_ref()) {
+        add(
+            "github.app",
+            format!("id {}, key file {}", app.app_id, app.private_key_file),
+        );
+    }
+    for f in &file.forges {
+        let mut parts = vec![format!("{:?}", f.kind)];
+        parts.extend(f.url.iter().cloned());
+        if let Some(t) = &f.token_file {
+            parts.push(format!("token file {t}"));
+        }
+        if let Some(a) = &f.app {
+            parts.push(format!(
+                "app id {}, key file {}",
+                a.app_id, a.private_key_file
+            ));
+        }
+        if !f.owners.is_empty() {
+            parts.push(format!("owners {}", f.owners.join(", ")));
+        }
+        if f.discover.is_some() {
+            parts.push("discovers installations".into());
+        }
+        add(&format!("forge {}", f.name), parts.join("; "));
+    }
+    if let Some(c) = &file.chappe {
+        add("chappe", format!("{}; token file {}", c.url, c.token_file));
+    }
+    if let Some(w) = &file.webhook {
+        add("webhook", format!("URL in file {}", w.url_file));
+    }
+    if let Some(m) = &file.model {
+        add("model", format!("{:?}", m.auth));
+    }
+    add("repositories", file.repositories.len().to_string());
+    rows
+}
+
+/// A link only if it is http(s), since the address came from a forge.
+fn safe_link(url: &str) -> Option<&str> {
+    (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+}
+
+/// At most `max` characters of `text`, with an ellipsis when it was cut.
+fn short(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max).collect();
+    format!("{cut}…")
+}
+
+fn esc(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The data of the API table: `(forge, status, conditional, count)`, and the rate limits
+/// `(forge, owner, remaining)`.
+pub struct Api {
+    pub requests: Vec<(String, String, String, f64)>,
+    pub limits: Vec<(String, String, f64)>,
+}
+
+/// The API numbers of this process, from the metrics.
+pub fn api_now() -> Api {
+    let label = |l: &[(String, String)], k: &str| {
+        l.iter()
+            .find(|(lk, _)| lk == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    Api {
+        requests: crate::metrics::global_series(crate::metrics::FORGE_REQUESTS)
+            .into_iter()
+            .map(|(l, n)| {
+                (
+                    label(&l, "forge"),
+                    label(&l, "status"),
+                    label(&l, "conditional"),
+                    n,
+                )
+            })
+            .collect(),
+        limits: crate::metrics::global_series("lineworker_rate_limit_remaining")
+            .into_iter()
+            .map(|(l, n)| (label(&l, "forge"), label(&l, "owner"), n))
+            .collect(),
+    }
+}
+
+/// The page of this process.
+pub fn page(mode: &str, now: Time) -> String {
+    render(&global(), &api_now(), mode, now)
+}
+
+fn table(out: &mut String, title: &str, head: &[&str], rows: &[Vec<String>]) {
+    let _ = write!(out, "<h2>{}</h2>", esc(title));
+    if rows.is_empty() {
+        out.push_str("<p class=\"none\">nothing yet</p>");
+        return;
+    }
+    out.push_str("<table><thead><tr>");
+    for h in head {
+        let _ = write!(out, "<th>{}</th>", esc(h));
+    }
+    out.push_str("</tr></thead><tbody>");
+    for row in rows {
+        out.push_str("<tr>");
+        for cell in row {
+            // Cells are already HTML: every value was escaped (or written here) by the caller.
+            let _ = write!(out, "<td>{cell}</td>");
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</tbody></table>");
+}
+
+/// The page, at time `now`, for `mode` (`run` or `serve`).
+pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
+    let mut out = String::from(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"30\">\
+         <title>lineworker</title><style>\
+         body{font:14px system-ui,sans-serif;margin:2rem;max-width:80rem}\
+         table{border-collapse:collapse;margin-bottom:1rem}\
+         th,td{border:1px solid #ccc;padding:.25rem .6rem;text-align:left;vertical-align:top}\
+         th{background:#f3f3f3}.bad{color:#b00}.none{color:#777}code{background:#f3f3f3;padding:0 .2rem}\
+         </style></head><body>",
+    );
+    let _ = write!(
+        out,
+        "<h1>lineworker {}</h1><p>{} mode, up {} (since {}). Read-only; the same numbers are on \
+         <a href=\"/metrics\">/metrics</a>. Refreshes every 30 s.</p>",
+        esc(crate::version()),
+        esc(mode),
+        human(now - stats.started),
+        utc(stats.started)
+    );
+
+    let rows: Vec<Vec<String>> = stats
+        .passes
+        .iter()
+        .rev()
+        .map(|p| {
+            let errors = if p.errors.is_empty() {
+                String::new()
+            } else {
+                p.errors
+                    .iter()
+                    .map(|e| esc(e))
+                    .collect::<Vec<_>>()
+                    .join("<br>")
+            };
+            let failed = if p.failed > 0 {
+                format!("<span class=\"bad\">{}</span>", p.failed)
+            } else {
+                "0".into()
+            };
+            vec![
+                esc(&utc(p.at)),
+                format!("{:.1} s", p.seconds),
+                p.repositories.to_string(),
+                failed,
+                errors,
+            ]
+        })
+        .collect();
+    table(
+        &mut out,
+        "Recent passes",
+        &["started", "took", "repositories", "failed", "errors"],
+        &rows,
+    );
+
+    let rows: Vec<Vec<String>> = stats
+        .repos
+        .iter()
+        .map(|(name, r)| {
+            let classes: Vec<String> = r
+                .classes
+                .iter()
+                .filter(|(c, n)| **n > 0 && *c != "healthy")
+                .map(|(c, n)| format!("{} {}", esc(c), n))
+                .collect();
+            let healthy = r.classes.get("healthy").copied().unwrap_or(0);
+            let mut state = classes.join(", ");
+            if healthy > 0 {
+                if !state.is_empty() {
+                    state.push_str(", ");
+                }
+                let _ = write!(state, "healthy {healthy}");
+            }
+            if state.is_empty() {
+                state = "no open pull requests".into();
+            }
+            vec![
+                format!("<code>{}</code>", esc(name)),
+                state,
+                r.last_action
+                    .as_ref()
+                    .map(|(t, a)| format!("{}: {}", esc(&utc(*t)), esc(&short(a, 120))))
+                    .unwrap_or_default(),
+                r.last_error
+                    .as_ref()
+                    .map(|(t, e)| {
+                        format!("<span class=\"bad\">{}: {}</span>", esc(&utc(*t)), esc(e))
+                    })
+                    .unwrap_or_default(),
+            ]
+        })
+        .collect();
+    table(
+        &mut out,
+        "Repositories",
+        &["repository", "pull requests", "last action", "last error"],
+        &rows,
+    );
+
+    let rows: Vec<Vec<String>> = stats
+        .actions
+        .iter()
+        .rev()
+        .map(|a| {
+            let pull = match (a.number, safe_link(&a.url)) {
+                (0, _) => String::new(),
+                (n, Some(url)) => format!("<a href=\"{}\">#{n}</a>", esc(url)),
+                (n, None) => format!("#{n}"),
+            };
+            vec![
+                esc(&utc(a.at)),
+                format!("<code>{}</code>", esc(&a.repo)),
+                pull,
+                esc(&short(&a.what, 200)),
+                esc(&a.outcome),
+            ]
+        })
+        .collect();
+    table(
+        &mut out,
+        "Recent actions",
+        &["when", "repository", "pull request", "what", "outcome"],
+        &rows,
+    );
+
+    let rows: Vec<Vec<String>> = api
+        .requests
+        .iter()
+        .map(|(f, s, c, n)| vec![esc(f), esc(s), esc(c), format!("{n}")])
+        .collect();
+    table(
+        &mut out,
+        "API requests",
+        &["forge", "status", "conditional", "count"],
+        &rows,
+    );
+    let rows: Vec<Vec<String>> = api
+        .limits
+        .iter()
+        .map(|(f, o, n)| vec![esc(f), esc(o), format!("{n}")])
+        .collect();
+    table(
+        &mut out,
+        "Rate limits (remaining, as the forge last said)",
+        &["forge", "owner", "remaining"],
+        &rows,
+    );
+
+    let rows: Vec<Vec<String>> = stats
+        .config
+        .iter()
+        .map(|(k, v)| vec![format!("<code>{}</code>", esc(k)), esc(v)])
+        .collect();
+    table(
+        &mut out,
+        "Configuration (no secrets: files are named, never read here)",
+        &["setting", "value"],
+        &rows,
+    );
+    out.push_str("</body></html>");
+    out
+}
+
+#[cfg(test)]
+#[path = "stats_test.rs"]
+mod tests;

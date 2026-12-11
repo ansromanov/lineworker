@@ -475,7 +475,10 @@ bodies and of reading back, not by a real App (none of Checks: write was availab
 pass on a timer (the configuration is read again each pass; a broken one at start exits 2, later
 it is a failed pass and the last picture stays) and serves HTTP: `/metrics` (Prometheus text),
 `/healthz` (200 until the first pass starts and while the last start is at most three intervals
-old, else 503) and `/` (a page; the stats UI comes next). The page has no authentication of its
+old, else 503) and `/` (the stats page: recent passes, a row per repository, recent actions with links, API requests
+and rate limits, and the configuration with secrets as file names only; server-rendered, no
+script, read-only, refreshes itself every 30 s; it keeps the last 50 passes and 200 actions in
+memory and a repository that left the configuration leaves it after the next pass). The page has no authentication of its
 own, so a `--listen` address that is not loopback is refused without `--allow-remote`; behind a
 proxy that authenticates, add the flag. `lineworker run --metrics-file PATH` writes the same
 metrics after the run (atomically) for node-exporter's textfile collector. The server is a few

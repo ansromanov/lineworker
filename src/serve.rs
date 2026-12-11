@@ -121,11 +121,7 @@ pub fn route(path: &str, now: i64, interval: Duration) -> Response {
             body: crate::metrics::render(),
         },
         "/healthz" => health(LAST_PASS_START.load(Ordering::Relaxed), now, interval),
-        "/" => Response::html(format!(
-            "<!doctype html><title>lineworker</title><h1>lineworker {}</h1>\
-             <p><a href=\"/metrics\">/metrics</a> · <a href=\"/healthz\">/healthz</a></p>",
-            crate::version()
-        )),
+        "/" => Response::html(crate::stats::page("serve", now)),
         _ => Response::text(404, "not found\n"),
     }
 }

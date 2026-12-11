@@ -290,6 +290,8 @@ fn now() -> i64 {
 /// What a pass over every repository came to.
 struct Pass {
     failed: usize,
+    errors: Vec<String>,
+    started_at: i64,
     repositories: usize,
     cache_on: bool,
     fail_on_error: bool,
@@ -394,6 +396,9 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         lineworker::cache::install(cache);
     }
     let mut failed = listing_errors.len();
+    let started_at = now();
+    let mut errors: Vec<String> = listing_errors.clone();
+    lineworker::stats::global().set_config(lineworker::stats::config_rows(&file));
     for repo in &targets {
         let config = file.for_repository_on(&repo.name, &repo.forge);
         let a = match adapter_for(&file, repo, app.as_ref(), &apps) {
@@ -407,6 +412,8 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
             }
             Err(e) => {
                 eprintln!("lineworker: {}: {e}", repo.name);
+                lineworker::stats::global().repo_failed(&repo.name, &e, now());
+                errors.push(format!("{}: {e}", repo.name));
                 failed += 1;
                 continue;
             }
@@ -430,11 +437,17 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
                         "lineworker: {}: {} write(s) or notice(s) failed",
                         repo.name, outcome.failures
                     );
+                    errors.push(format!(
+                        "{}: {} write(s) or notice(s) failed",
+                        repo.name, outcome.failures
+                    ));
                     failed += 1;
                 }
             }
             Err(e) => {
                 eprintln!("lineworker: {}: {e}", repo.name);
+                lineworker::stats::global().repo_failed(&repo.name, &e, now());
+                errors.push(format!("{}: {e}", repo.name));
                 failed += 1;
             }
         }
@@ -444,6 +457,8 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     }
     Ok(Pass {
         failed,
+        errors,
+        started_at,
         repositories: targets.len() + listing_errors.len(),
         cache_on: file.cache_file.is_some(),
         fail_on_error: file.fail_on_repository_error.unwrap_or(true),
@@ -461,12 +476,26 @@ fn finish(p: &Pass, seconds: f64) -> bool {
     );
     lineworker::metrics::pass_finished(p.failed == 0, seconds, p.failed, now());
     lineworker::metrics::publish_pull_requests();
+    {
+        let mut stats = lineworker::stats::global();
+        stats.pass(lineworker::stats::PassRecord {
+            at: p.started_at,
+            seconds,
+            repositories: p.repositories,
+            failed: p.failed,
+            errors: p.errors.clone(),
+        });
+        // A repository that was not read or failed in this pass (removed from the
+        // configuration) leaves the page, as it leaves the metrics.
+        stats.finish_pass(p.started_at);
+    }
     lineworker::exit::fails(p.failed, p.fail_on_error)
 }
 
 /// `lineworker run`: one pass.
 fn run(path: &str, flags: &Flags) -> ExitCode {
     lineworker::metrics::build_info(lineworker::version(), "run");
+    lineworker::stats::global().started = now();
     let started = std::time::Instant::now();
     lineworker::serve::pass_started(now());
     let Ok(p) = pass(path, flags.apply) else {
@@ -513,6 +542,7 @@ fn serve(path: &str, flags: &Flags) -> ExitCode {
         }
     };
     lineworker::metrics::build_info(lineworker::version(), "serve");
+    lineworker::stats::global().started = now();
     eprintln!(
         "lineworker: serving on http://{addr} every {} s",
         interval.as_secs()
