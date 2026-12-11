@@ -1,0 +1,11 @@
+# The image of a release: the binaries are built (and tested) by the release workflow, so
+# nothing is compiled here and both platforms are made without emulation.
+# The build context holds bin/amd64/lineworker and bin/arm64/lineworker.
+FROM scratch
+ARG TARGETARCH
+LABEL org.opencontainers.image.title="lineworker" \
+      org.opencontainers.image.description="Finds stuck pull requests and repairs what it safely can; never merges" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0"
+COPY bin/${TARGETARCH}/lineworker /lineworker
+USER 65534:65534
+ENTRYPOINT ["/lineworker"]

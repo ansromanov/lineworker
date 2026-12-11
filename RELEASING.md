@@ -24,3 +24,8 @@ version if something was already published.
 The workflow checks that the tag matches `Cargo.toml`, runs `fmt`, `clippy` and the tests,
 builds `lineworker` for Linux (musl, static) and macOS on `x86_64` and `aarch64`, and creates the
 GitHub release with `lineworker-<os>-<arch>.tar.gz`, `SHA256SUMS` and notes written by `git-cliff`.
+
+It also publishes the container image `ghcr.io/ansromanov/lineworker:<version>` (and `latest`) for
+linux/amd64 and linux/arm64, made from the musl binaries of the same run (`deploy/Dockerfile.release`).
+The package starts private on its first publish; make it public once in the package settings. The
+image does not exist before the first release that contains this workflow.

@@ -55,6 +55,28 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --locked
 
+  docker:
+    name: image builds and runs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: lineworker:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          docker run --rm lineworker:ci --version
+          user="$(docker image inspect lineworker:ci --format '{{.Config.User}}')"
+          [ "$user" = "65534:65534" ] || { echo "::error::image runs as '$user', not as non-root 65534"; exit 1; }
+
   secrets:
     name: no secrets in the history
     runs-on: ubuntu-latest
@@ -129,7 +151,7 @@ jobs:
   ok:
     name: CI passed
     if: always()
-    needs: [rust, msrv, secrets, tests-changed, issue-linked, review-bot, deny]
+    needs: [rust, msrv, docker, secrets, tests-changed, issue-linked, review-bot, deny]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

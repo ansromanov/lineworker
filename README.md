@@ -74,6 +74,24 @@ followed, once per red period. The token is read from a file. See
 Next: conflict repair without a model (lock files, generated files), then repair with Claude
 Code. The plan is in [`docs/design.md`](docs/design.md).
 
+## Run in Kubernetes
+
+Each release publishes `ghcr.io/ansromanov/lineworker:<version>` (static binary, runs as user 65534, no
+shell). One run is one pass and exits, and state lives in marked pull request comments, so a
+`CronJob` with `concurrencyPolicy: Forbid` fits:
+
+```yaml
+containers:
+  - name: lineworker
+    image: ghcr.io/ansromanov/lineworker:<version>
+    args: ["run", "--config", "/config/lineworker.toml"]   # add --apply to let it act
+    envFrom: [{ secretRef: { name: lineworker } }]          # GITHUB_TOKEN, GITEA_URL, GITEA_TOKEN
+    volumeMounts: [{ name: config, mountPath: /config }]    # a ConfigMap with lineworker.toml
+```
+
+Tokens come from environment variables or, for chappe, from a file (`token_file`); never from
+arguments.
+
 ## Build
 
 ```bash
