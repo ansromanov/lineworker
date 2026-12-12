@@ -5,19 +5,23 @@ can, reviews them if asked, and hands the rest to a person with a diagnosis. It 
 approves or touches branch protection: the merge queue or a person stays the only path to the
 default branch.
 
-This document is the design, and part of it is built. Built: the detector and its classes, the
-check of the default branch, act mode without a model (queue, rerun, hand over), the chappe
-notifier, the claim of a branch, and authentication as a GitHub App. Planned: repair of conflicts
-in generated files, repair with a model, and review. [Known gaps](#known-gaps) lists what a
-public tool still lacks.
+This document is the design, and most of what it describes for detection and hand-over is built.
+Built: the detector and its classes, the check of the default branch, the stop of the requeue
+loop, infrastructure reruns, act mode without a model (queue, rerun, hand over; a dry run writes
+nothing), GitHub (token or GitHub App) and Gitea, several forge servers and discovery of
+repositories, the notifiers chappe and a generic webhook (or none), the claim of a branch, marked
+comments as state that other accounts cannot forge, state in a GitHub check run, conditional
+requests with `cache_file`, rate-limit backoff, Prometheus metrics, `serve` with a stats page, and
+deployment examples. Not built: repair of conflicts and of failing checks (with or without a
+model), the use of a model (only its `[model]` section is checked at start), and review.
+[Known gaps](#known-gaps) lists what a public tool still lacks.
 
 The core depends on no particular merge queue, notifier or review bot. It asks three small
 interfaces: *can this pull request be queued, and how* (merge queue), *tell this person or
 session* (notifier), and *which review threads block* (review bots). The defaults are neutral:
 no queue adapter, notifier `none`, no review bots. `gitea-mq`, [chappe](https://github.com/ansromanov/chappe)
 and Kilo Code Review are examples of optional adapters, described below where they matter. The
-interfaces are not all in the code yet: see [Known gaps](#known-gaps) and
-[#79](https://github.com/ansromanov/lineworker/issues/79).
+interfaces are not all in the code yet: see [Known gaps](#known-gaps).
 
 ## Why
 
@@ -282,10 +286,12 @@ Everything specific to one setup is an adapter chosen in configuration:
 | Review bots | none (default); a repository names the bots whose threads block, for example Kilo Code Review |
 | Merge queue | none (default), GitHub merge queue or auto-merge; examples of others: a queue that reacts to a scheduled merge or a comment (such as `gitea-mq`) |
 | Runner of a repair | a local process, a container, a Kubernetes Job |
-| Notifier | none (default); examples: chappe, a generic webhook (planned) |
+| Notifier | none (default); chappe, a generic webhook (both built) |
 | Model access | a Claude subscription token or an API key; the model is configuration |
 
 ## Running without a notifier
+
+(This is also "running without chappe": chappe is one notifier, the webhook another.)
 
 A notifier is optional, and `none` is the default. With `none` (for example, no `[chappe]`
 section), lineworker writes only to the forge. What changes compared with a notifier such as chappe:
@@ -623,30 +629,34 @@ for your plan.
 ## Known gaps
 
 What a public tool needs and lineworker does not have yet. Each is a direction, not a promise.
+What earlier versions of this list named and is now built: several forge servers (`[[forge]]`),
+discovery of repositories (`owners`, installations), neutral defaults (no review bots, notifier
+`none`, `gitea-mq` only as an explicit `merge_queue`), marker trust that fails closed, a webhook
+notifier, a `[model]` access section, conditional requests, state in a check run, and deployment
+examples in `deploy/`.
 
-**A run is one synchronous pass.** It reads, decides and writes in one process, and its only
-state is the marked comments on pull requests. A repair with a model needs more: a planner that
-decides and an executor that runs, a runner interface (local process, container, Kubernetes
-Job), and explicit state for budgets and locks: one repair at a time, per-day caps, shares of a
-subscription's limits. Comments alone are a poor place for that: they cannot be locked or counted atomically.
+**No repair.** Conflicts and failing checks are handed over, not repaired, and no model is
+called: the `[model]` section is validated at start and nothing asks it yet. See the roadmap.
 
-**Repositories are discovered** from `owners` (users and organizations) or, for a GitHub App,
-from its installations (`discover = "installations"`).
+**A run is one synchronous pass.** It reads, plans and writes in one process, and its only
+state is the marked comments on pull requests (or a check run on GitHub). A repair with a model
+needs more: a runner interface (local process, container, Kubernetes Job), and explicit state for
+budgets and locks: one repair at a time, per-day caps, shares of a subscription's limits.
+Comments alone cannot be locked or counted atomically.
 
-**Defaults come from one setup.** The principle: lineworker depends on no niche tool, and the
-core works fully with neutral defaults (no queue adapter, notifier `none`, empty `review_bots`,
-a neutral claim marker, now the default). `review_bots` is now empty by default. `gitea-mq` is now an explicit `merge_queue` (the default on Gitea is `none`). chappe is the only notifier implementation, and the patterns of release
-titles are built in. Merge queue, notifier and review bots become adapters behind small
-interfaces, and each default becomes configurable. Tracked in
-[#79](https://github.com/ansromanov/lineworker/issues/79). Until it lands, this document
-describes the target in the sections above.
+**Adapters are choices in configuration, not plugins.** The core asks small interfaces, but a new
+merge queue, notifier or review bot needs code in this repository: the notifiers are chappe and
+the webhook. [#79](https://github.com/ansromanov/lineworker/issues/79) is still open.
+
+**The webhook does not carry a red default branch.** lineworker has no state that survives runs,
+so it cannot send that notice once per red period; only chappe, which answers "told before", does.
 
 **Polling only.** A read that fails to connect (refused, reset, aborted) is repeated up to three times, after 0.5, 1 and 2 seconds: a pod that has just started can be refused for a second or two until its NetworkPolicy is programmed. A read that is rate limited (429, or 403 with `Retry-After` or `x-ratelimit-remaining: 0`) waits for what the forge says (`Retry-After` as seconds or an HTTP date (RFC 9110), measured from now, with a date already past waiting one second, or the reset time), at most 60 seconds and three times; a longer limit fails that repository with the time it lifts, instead of the run sitting idle until its deadline. Writes are never repeated. Reads are conditional when `cache_file` is set (see [Conditional requests](#conditional-requests)); without it every run reads everything again. A long list of repositories costs the API budget of the whole installation.
 
 **State as comments is noisy on other people's projects.** Marked comments are fine for a
-homelab and unwelcome in a project that others read. On GitHub the state could be one check run
-per pull request (this needs the Checks write permission), with comments kept for hand-overs. On
-Gitea, which has no check runs, comments stay.
+homelab and unwelcome in a project that others read. On GitHub, `state = "checks"` keeps the
+state in one check run per head instead (it needs a GitHub App with the Checks write permission),
+with comments kept for hand-overs. On Gitea, which has no check runs, comments stay.
 
 ## Deliberately not built
 

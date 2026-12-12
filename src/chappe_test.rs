@@ -617,3 +617,25 @@ fn the_title_is_cut_before_the_reason_the_pull_request_is_stuck() {
         what.chars().count()
     );
 }
+
+#[test]
+fn a_file_error_names_what_the_file_holds() {
+    let missing = read_file("/nonexistent/lineworker/url", "URL").unwrap_err();
+    assert!(
+        missing.contains("cannot read the URL /nonexistent/lineworker/url"),
+        "{missing}"
+    );
+    assert!(!missing.contains("token"), "{missing}");
+    let dir = std::env::temp_dir().join(format!("lineworker-url-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("url");
+    std::fs::write(&path, "\n").unwrap();
+    let empty = read_file(path.to_str().unwrap(), "URL").unwrap_err();
+    assert!(
+        empty.contains("the URL file") && empty.contains("is empty"),
+        "{empty}"
+    );
+    assert!(!empty.contains("token"), "{empty}");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}

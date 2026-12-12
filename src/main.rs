@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use lineworker::act::Writer;
 use lineworker::app::{AppTokens, RsaSigner};
 use lineworker::app_http::UreqApp;
-use lineworker::chappe::{Chappe, Ureq, read_token};
+use lineworker::chappe::{Chappe, Ureq, read_file, read_token};
 use lineworker::config::{File, ForgeKind, ForgeSection};
 use lineworker::decide::Config;
 use lineworker::discover::{Lister, Target};
@@ -332,7 +332,7 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     };
     let hook = match &file.webhook {
         None => None,
-        Some(w) => match read_token(&w.url_file) {
+        Some(w) => match read_file(&w.url_file, "URL") {
             Ok(url) => Some(lineworker::webhook::Webhook::new(
                 lineworker::webhook::UreqPost::new(&url),
             )),

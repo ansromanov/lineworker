@@ -16,7 +16,7 @@ A public repository can be read without a token (60 requests an hour):
 lineworker scan --github owner/repo
 ```
 
-With a token (`GITHUB_TOKEN` or `GH_TOKEN`, read access to pull requests and checks) the limit is
+With a token (`GITHUB_TOKEN` or `GH_TOKEN`; a fine-grained token needs Metadata, Contents, Pull requests, Checks, Commit statuses and Actions: read, see [Authentication](https://github.com/ansromanov/lineworker#authentication)) the limit is
 much higher and private repositories work. The output says, for each open pull request, what
 state it is in and what lineworker would do.
 
