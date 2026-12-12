@@ -23,9 +23,9 @@ no queue adapter (on GitHub only the forge's own auto-merge, where the repositor
 notifier `none`, no review bots, lineworker's own claim marker. `gitea-mq`,
 [chappe](https://github.com/ansromanov/chappe) and Kilo Code Review are examples of optional
 adapters, reachable only through their settings (`merge_queue = "gitea-mq"`, `[chappe]`,
-`review_bots`) and described below where they matter. A generic merge queue (one that reacts
-to a label) is not built yet: see [Known gaps](#known-gaps) and
-[#79](https://github.com/ansromanov/lineworker/issues/79).
+`review_bots`) and described below where they matter. A generic merge queue that reacts to a
+label works on any forge with `merge_queue = "label"` and `queue_label` (see
+[A label queue](#a-label-queue)).
 
 ## Why
 
@@ -135,8 +135,9 @@ one writer interface; by default it is only printed. The writes are:
   repository allows it; a pull request GitHub would merge as it is, without a merge queue, is
   handed to a person instead, since lineworker does not merge), or, with the `gitea-mq` adapter (an example of a queue that reacts to a
   scheduled merge), a scheduled merge it picks up (only where `gitea-mq` is a required check, so Gitea cannot merge at once,
-  and not for a head the queue already passed). The queue write carries the head it was decided
-  for.
+  and not for a head the queue already passed), or, with `merge_queue = "label"`, the label of a
+  queue that reacts to one (see [A label queue](#a-label-queue)). The queue write carries the
+  head it was decided for.
 - **Rerun** the infrastructure failures of a head, once: a marked comment `rerun head=SHA` first
   (the record), then the rerun. If the rerun fails it is not tried again.
 - **Hand to a person** what it cannot do (a repair, while no model runs; a failed repair; a
@@ -290,7 +291,7 @@ Everything specific to one setup is an adapter chosen in configuration:
 | --- | --- |
 | Forge | GitHub, Gitea (then GitLab) |
 | Review bots | none (default); a repository names the bots whose threads block, for example Kilo Code Review |
-| Merge queue | none (default), GitHub merge queue or auto-merge; examples of others: a queue that reacts to a scheduled merge or a comment (such as `gitea-mq`) |
+| Merge queue | none (default), GitHub merge queue or auto-merge, a queue that reacts to a label (any forge); examples of others: a queue that reacts to a scheduled merge (such as `gitea-mq`) |
 | Runner of a repair | a local process, a container, a Kubernetes Job |
 | Notifier | none (default); chappe, a generic webhook (both built) |
 | Model access | a Claude subscription token or an API key; the model is configuration |
@@ -352,7 +353,8 @@ name = "acme/deploy"
 forge = "github"                       # or "gitea" (GITEA_URL)
 skip_title_prefixes = ["deploy:"]      # added to WIP:, Draft: and release titles
 merge_method = "merge"                 # this repository only
-merge_queue = "forge"                  # none | forge (GitHub's own, the default there) | gitea-mq (Gitea only; Gitea's default is none)
+merge_queue = "forge"                  # none | forge (GitHub's own, the default there) | gitea-mq (Gitea only; Gitea's default is none) | label
+# queue_label = "queue"                # with merge_queue = "label" only: the label of the queue
 review_bots = ["review-bot"]           # whose unresolved threads block; none by default
 review_marker = "<!-- code-review: done -->" # an author's comment once reviewed; off by default
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
@@ -466,13 +468,40 @@ kind in a pattern entry is ignored. A listing that fails is one error, counted l
 repository; the other owners are still served. An organization is read first, a user when there is
 no such organization.
 
+### A label queue
+
+```toml
+[[repository]]
+name = "acme/shop"
+merge_queue = "label"
+queue_label = "queue"
+```
+
+Many merge queues and merge bots react to a label. With `merge_queue = "label"` lineworker
+queues a green pull request that nobody queued by adding `queue_label`, on any forge, and a pull
+request carrying that label (compared without case, whoever added it) counts as queued; the
+forge's own word (auto-merge, `gitea-mq` statuses) does not count for that repository. Adding a
+label merges nothing, so a pull request the forge could merge as it is gets the label too: the
+queue merges it, not lineworker.
+
+Before the label it writes a record, `queued head=SHA` (a marked comment, or the check run with
+`state = "checks"`). A head with that record and without the label is one the queue took the
+label off (it failed there, or a person removed it): it counts as removed from the queue and is
+not labelled again, so a queue that drops the label is not fed the same head in a loop. As with
+any queue, it goes back in once when the default branch was fixed after the record; otherwise it
+is handled like any other removal from the queue (today: handed to a person). A new push starts
+over. When the label went is not read: the record's time
+stands for the removal. A comment command was the other way to feed such a queue; it was left
+out because there is no reliable way to read back whether the queue took it.
+
 ### State in a check run (GitHub)
 
 ```toml
 state = "checks"   # default "comments"
 ```
 
-By default lineworker's records (a rerun was asked, the author's session was told) are hidden
+By default lineworker's records (a rerun was asked, the author's session was told, a head was
+put into a label queue) are hidden
 marker comments on the pull request. With `state = "checks"` on GitHub they go into one check
 run named `lineworker` on the head commit, so the conversation that other people read stays
 clean. A hand-over to a person stays a comment: a person must see it, and it marks the pull
@@ -657,8 +686,6 @@ merge queue, notifier or review bot needs code in this repository: the notifiers
 the webhook, and the claim's lock form belongs to the notifier (only chappe's is `agent-lock`).
 The Gitea reader recognises `gitea-mq` statuses and removal comments only for a repository
 configured with `merge_queue = "gitea-mq"`; elsewhere they are ordinary checks and comments.
-Left of [#79](https://github.com/ansromanov/lineworker/issues/79): a generic merge queue that
-reacts to a label.
 
 **The webhook does not carry a red default branch.** lineworker has no state that survives runs,
 so it cannot send that notice once per red period; only chappe, which answers "told before", does.

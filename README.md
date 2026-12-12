@@ -35,7 +35,7 @@ one into a class, without a model:
 | Red | a required check failed | reruns an infrastructure failure once (GitHub Actions; Gitea has no API for it); otherwise hands it over |
 | Removed from the queue | the merge queue dropped the current head | does not put it back until something changed |
 | Conflict | the branch cannot merge | hands it over (conflict repair is planned) |
-| Not queued | green, but nobody queued it | queues it (GitHub auto-merge; other queues, such as `gitea-mq`, as optional adapters) |
+| Not queued | green, but nobody queued it | queues it (GitHub auto-merge; on any forge, a queue that reacts to a label with `merge_queue = "label"`; other queues, such as `gitea-mq`, as optional adapters) |
 | Unresolved threads, not reviewed | green, but threads of a review bot you named are open, or (when configured) its author left no code-review marker | hands it over |
 | Moving, skipped | running checks, drafts, `WIP:`, a person's open "request changes", release pull requests (titles and labels of the usual release tools; configurable with `release_titles` and `release_labels`) | leaves it alone |
 

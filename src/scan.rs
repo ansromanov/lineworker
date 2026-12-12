@@ -32,6 +32,9 @@ pub fn prepare(forge: &dyn Forge, repo: &str, config: &Config) -> Result<Snapsho
         &config.rules,
         |check| forge.check_log(repo, check),
     );
+    if let Some(label) = &config.queue_label {
+        crate::label_queue::apply(&mut snapshot, label);
+    }
     Ok(snapshot)
 }
 

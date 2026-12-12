@@ -6,9 +6,10 @@
 //! - `<!-- lineworker: repair from=SHA pushed=SHA -->` (`pushed=none` when nothing was
 //!   pushed): a repair ran;
 //! - `<!-- lineworker: handed head=SHA class=CLASS -->`: the pull request was handed to a person
-//!   at SHA while it was in CLASS.
+//!   at SHA while it was in CLASS;
+//! - `<!-- lineworker: queued head=SHA -->`: SHA was put into a label queue.
 
-use crate::model::{Handed, History, Repair, Time};
+use crate::model::{Handed, History, QueueRecord, Repair, Time};
 
 /// The marker line of a comment, for lineworker to write.
 pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
@@ -46,6 +47,11 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
                         head,
                         class: field("class"),
                     });
+                }
+            }
+            "queued" => {
+                if let Some(head) = field("head") {
+                    h.queued.push(QueueRecord { head, at });
                 }
             }
             "repair" => {
@@ -112,11 +118,12 @@ pub fn kind_of(body: &str) -> Option<String> {
     parse(body).map(|(kind, _)| kind.to_string())
 }
 
-/// The kind and head of a record that is only state (a rerun asked, the author told), which can
-/// live in a check run; `None` for a hand-over or anything else.
+/// The kind and head of a record that is only state (a rerun asked, the author told, a head
+/// put into a label queue), which can live in a check run; `None` for a hand-over or anything
+/// else.
 pub fn record_of(body: &str) -> Option<(String, String)> {
     let (kind, fields) = parse(body)?;
-    if !matches!(kind, "rerun" | "notified") {
+    if !matches!(kind, "rerun" | "notified" | "queued") {
         return None;
     }
     let head = fields.iter().find(|(k, _)| *k == "head")?.1;
@@ -169,6 +176,21 @@ mod tests {
         assert_eq!(h.repairs[0].pushed_head, None);
         assert_eq!(h.repairs[1].pushed_head.as_deref(), Some("fed"));
         assert!(is_marked(&fixed) && !is_marked("plain comment"));
+    }
+
+    #[test]
+    fn a_head_put_into_a_label_queue_is_read_back_with_its_time() {
+        let queued = marker("queued", &[("head", "abc")]);
+        let h = history([(queued.as_str(), 10), ("<!-- lineworker: queued -->", 20)]);
+        assert_eq!(
+            h.queued,
+            vec![crate::model::QueueRecord {
+                head: "abc".into(),
+                at: 10
+            }]
+        );
+        // Only state: it can live in a check run.
+        assert_eq!(record_of(&queued), Some(("queued".into(), "abc".into())));
     }
 
     #[test]

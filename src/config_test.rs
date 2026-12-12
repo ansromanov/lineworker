@@ -546,3 +546,52 @@ fn a_repository_release_list_beats_the_top_level_and_keeps_extra_prefixes() {
     assert_eq!(other.not_ready_prefixes, ["wip:", "draft:", "release:"]);
     assert!(File::parse("release_titles = [\" \"]").is_err());
 }
+
+#[test]
+fn a_label_queue_names_its_label_and_fits_every_forge() {
+    let file = File::parse(
+        r#"
+        [[repository]]
+        name = "a/gh"
+        merge_queue = "label"
+        queue_label = "queue"
+        [[repository]]
+        name = "a/gt"
+        forge = "gitea"
+        merge_queue = "label"
+        queue_label = "ready to merge"
+        [[repository]]
+        name = "a/plain"
+        "#,
+    )
+    .unwrap();
+    let gh = file.for_repository("a/gh");
+    assert!(gh.queue_enabled);
+    assert_eq!(gh.queue_label.as_deref(), Some("queue"));
+    let gt = file.for_repository("a/gt");
+    assert!(gt.queue_enabled);
+    assert_eq!(gt.queue_label.as_deref(), Some("ready to merge"));
+    // Any other queue has no label.
+    assert_eq!(file.for_repository("a/plain").queue_label, None);
+    assert_eq!(Config::default().queue_label, None);
+}
+
+#[test]
+fn a_label_queue_without_its_label_or_a_label_without_the_queue_is_an_error() {
+    let no_label = "[[repository]]\nname = \"a/b\"\nmerge_queue = \"label\"\n";
+    assert!(File::parse(no_label).unwrap_err().contains("queue_label"));
+    let blank = "[[repository]]\nname = \"a/b\"\nmerge_queue = \"label\"\nqueue_label = \" \"\n";
+    assert!(File::parse(blank).unwrap_err().contains("queue_label"));
+    let stray = "[[repository]]\nname = \"a/b\"\nqueue_label = \"queue\"\n";
+    assert!(File::parse(stray).unwrap_err().contains("queue_label"));
+    let other = "[[repository]]\nname = \"a/b\"\nmerge_queue = \"forge\"\nqueue_label = \"q\"\n";
+    assert!(File::parse(other).unwrap_err().contains("queue_label"));
+}
+
+#[test]
+fn a_queue_label_cannot_be_the_label_of_a_hand_off() {
+    let default = "[[repository]]\nname = \"a/b\"\nmerge_queue = \"label\"\nqueue_label = \"LineWorker: needs a person\"\n";
+    assert!(File::parse(default).unwrap_err().contains("queue_label"));
+    let own = "label = \"help\"\n[[repository]]\nname = \"a/b\"\nmerge_queue = \"label\"\nqueue_label = \"help\"\n";
+    assert!(File::parse(own).unwrap_err().contains("queue_label"));
+}
