@@ -323,3 +323,23 @@ fn a_token_file_belongs_to_a_subscription() {
         .is_ok()
     );
 }
+
+#[test]
+fn paths_are_compared_without_case_and_without_a_leading_dot_slash() {
+    let c = config();
+    for path in [
+        ".GitHub/workflows/x.yml",
+        "./.github/workflows/x.yml",
+        "certs/KEY.PEM",
+        "App/.ENV",
+    ] {
+        assert!(!c.path_allowed(path), "{path}");
+    }
+    let only_src = ModelRepairSection {
+        allowed_paths: Some(vec!["src/".into()]),
+        ..Default::default()
+    }
+    .config("acme/shop")
+    .unwrap();
+    assert!(only_src.path_allowed("./SRC/lib.rs"));
+}

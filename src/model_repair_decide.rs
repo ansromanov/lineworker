@@ -116,7 +116,11 @@ impl ModelRepairSection {
 /// it; one starting with `**/` matches at any depth, the top included; otherwise it is the
 /// whole path, `*` being any text (`/` included).
 pub fn path_matches(pattern: &str, path: &str) -> bool {
-    let p = pattern.trim();
+    // Case does not count (a checkout on a case-insensitive file system reads `.GitHub/` as
+    // `.github/`), nor a leading `./`.
+    let pattern = normal(pattern.trim());
+    let path = normal(path);
+    let (p, path) = (pattern.as_str(), path.as_str());
     if p.ends_with('/') {
         return path.starts_with(p);
     }
@@ -127,9 +131,20 @@ pub fn path_matches(pattern: &str, path: &str) -> bool {
     crate::mainline::glob(p, path)
 }
 
+/// `path` in lower case without leading `./`.
+fn normal(path: &str) -> String {
+    let mut p = path;
+    while let Some(rest) = p.strip_prefix("./") {
+        p = rest;
+    }
+    p.to_lowercase()
+}
+
 impl ModelRepairConfig {
     /// Whether the model's change may touch `path`.
     pub fn path_allowed(&self, path: &str) -> bool {
+        let path = normal(path);
+        let path = path.as_str();
         let sane = !path.is_empty()
             && !path.starts_with('/')
             && !path.split('/').any(|c| c == ".." || c == ".git");

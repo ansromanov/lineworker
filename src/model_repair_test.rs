@@ -21,6 +21,8 @@ struct Fake {
     /// What the working copy differs in after the model ran.
     changed: Vec<String>,
     markers_left: Vec<String>,
+    /// Changed paths that are symlinks, go through one, or are gitlinks.
+    special: Vec<String>,
     check_ok: bool,
 }
 
@@ -31,6 +33,7 @@ impl Fake {
             conflicts: vec!["src/lib.rs".into()],
             changed: vec!["src/lib.rs".into()],
             markers_left: vec![],
+            special: vec![],
             check_ok: true,
         }
     }
@@ -105,6 +108,10 @@ impl Workspace for Fake {
     fn conflict_markers(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
         self.note(format!("markers {}", paths.join(",")));
         Ok(self.markers_left.clone())
+    }
+    fn special_paths(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
+        self.note(format!("special {}", paths.join(",")));
+        Ok(self.special.clone())
     }
 }
 
@@ -251,6 +258,7 @@ fn a_resolved_conflict_whose_check_passes_is_pushed_as_one_merge_commit() {
             "seal",
             "run check",
             "changes",
+            "special src/lib.rs",
             "markers src/lib.rs",
             "stage src/lib.rs",
             "commit",
@@ -396,4 +404,71 @@ fn the_dry_run_says_what_would_run_but_not_the_prompt() {
         assert!(d.contains(part), "{part}: {d}");
     }
     assert!(!d.contains("BEGIN DATA"));
+}
+
+#[test]
+fn a_symlink_or_a_gitlink_in_the_change_pushes_nothing() {
+    let (r, log, comments) = attempt(
+        |f| {
+            f.changed = vec!["src/lib.rs".into(), "docs".into()];
+            f.special = vec!["docs".into()];
+        },
+        Ok(report("LINEWORKER: RESOLVED")),
+    );
+    assert_eq!(r.pushed, None);
+    assert!(!log.iter().any(|l| l == "commit"));
+    let body = comments.last().unwrap();
+    assert!(
+        body.contains("symlink") && body.contains("`docs`") || body.contains("docs"),
+        "{body}"
+    );
+}
+
+/// A runner that counts its runs and answers with a usage limit.
+struct Limited(RefCell<usize>);
+
+impl ModelRunner for Limited {
+    fn run(&self, _run: &ModelRun<'_>) -> Result<ModelReport, String> {
+        *self.0.borrow_mut() += 1;
+        let mut r = report("Claude AI usage limit reached|1800007200");
+        r.is_error = true;
+        Ok(r)
+    }
+}
+
+#[test]
+fn after_a_usage_limit_the_next_planned_repair_does_not_run_the_model() {
+    let log: Log = Rc::default();
+    let forge = Forge(log.clone(), RefCell::default());
+    let runner = Limited(RefCell::new(0));
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let gate = crate::model_repair_decide::Gate::default();
+    let open = Open(Fake::new(&log));
+    let go = || {
+        run(
+            &open,
+            &runner,
+            &forge,
+            None,
+            &remote,
+            &task(),
+            "lineworker@test",
+            T,
+            &gate,
+        )
+        .unwrap()
+    };
+    let first = go();
+    assert_eq!(first.pushed, None);
+    let comments = forge.1.borrow().len();
+    let second = go();
+    assert_eq!(
+        *runner.0.borrow(),
+        1,
+        "the model ran again after its usage limit"
+    );
+    assert_eq!(second.pushed, None);
+    assert!(second.line.starts_with("left out "), "{}", second.line);
+    // Nothing is written for the skipped one.
+    assert_eq!(forge.1.borrow().len(), comments);
 }

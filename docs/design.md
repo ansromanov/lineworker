@@ -407,10 +407,13 @@ spent"). A usage limit holds every model run (below).
 5. Run `fast_check` with the cleaned environment of the repository's commands (no forge token,
    no model credential), then the checks of the repair without a model: the seal's state, only
    the paths that differ, untracked ones included; every one must be allowed by
-   `allowed_paths` and not denied by `deny_paths` (no `..`, nothing in `.git`), and no
-   conflicting file may still hold a conflict marker. Exactly those paths are staged.
+   `allowed_paths` and not denied by `deny_paths` (compared without case and without a leading
+   `./`; no `..`, nothing in `.git`), none may be a symlink, lie under a symlinked directory or
+   be a submodule, and no conflicting file may still hold a conflict marker. Exactly those paths
+   are staged.
 6. Commit the merge, read the default branch again, claim the branch, push (never forced),
-   release, as the repair without a model does.
+   release, as the repair without a model does. A run that hits a usage limit closes the
+   process's gate: model repairs planned later in the same pass do not start.
 7. Post one comment, the record: `<!-- lineworker: model-repair from=HEAD pushed=SHA|none
    [why=unresolved|usage-limit] [until=UNIX] -->`, what was done, the fast check's result (the
    end of its output, scrubbed like the repair without a model's), and the usage line.

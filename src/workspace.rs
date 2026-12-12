@@ -167,6 +167,11 @@ pub trait Workspace {
     fn conflict_markers(&mut self, _paths: &[String]) -> Result<Vec<String>, String> {
         Err("this workspace cannot read its files".into())
     }
+    /// The paths of `paths` that are symlinks, lie under a symlinked directory or are
+    /// submodules (gitlinks), in the working copy or the index.
+    fn special_paths(&mut self, _paths: &[String]) -> Result<Vec<String>, String> {
+        Err("this workspace cannot read its files".into())
+    }
 }
 
 /// The resolved merge and the state of the repository before the repository's commands ran.
@@ -531,6 +536,45 @@ impl Workspace for LocalGit {
             }
         }
         Ok(left)
+    }
+
+    fn special_paths(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["ls-files", "--stage", "-z", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let entries = self.paths_z(&args)?;
+        // `<mode> <object> <stage>\t<path>`: 120000 is a symlink, 160000 a gitlink.
+        let staged: Vec<String> = entries
+            .iter()
+            .filter_map(|e| e.split_once('\t'))
+            .filter(|(meta, _)| meta.starts_with("120000 ") || meta.starts_with("160000 "))
+            .map(|(_, p)| p.to_string())
+            .collect();
+        let mut special = Vec::new();
+        for p in paths {
+            if p.starts_with('/') || p.split('/').any(|c| c == "..") {
+                return Err(format!("an unexpected path: {p}"));
+            }
+            let mut at = self.dir.clone();
+            let mut odd = staged.contains(p);
+            for part in p.split('/') {
+                at.push(part);
+                match std::fs::symlink_metadata(&at) {
+                    Ok(m) if m.file_type().is_symlink() => odd = true,
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(e) => return Err(format!("cannot read {p}: {e}")),
+                }
+            }
+            // A directory where a file changed is a nested repository.
+            odd |= at.is_dir() && !at.is_symlink();
+            if odd {
+                special.push(p.clone());
+            }
+        }
+        Ok(special)
     }
 }
 

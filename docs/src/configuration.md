@@ -76,7 +76,7 @@ runs the pull request's code, and the model reads it.
 | `attempts_per_head` | `1` | Failed runs on one head before the pull request goes to a person. |
 | `per_pull_per_day` | `2` | Runs on one pull request within 24 hours. |
 | `per_day` | `5` | Runs in the repository within 24 hours, counted on its **open** pull requests (no installation-wide limit yet, [#153](https://github.com/ansromanov/lineworker/issues/153)). |
-| `allowed_paths` | any | Paths the change may touch. A pattern ending in `/` is a directory; one starting with `**/` matches at any depth; otherwise the whole path, `*` being any text. |
+| `allowed_paths` | any | Paths the change may touch. A pattern ending in `/` is a directory; one starting with `**/` matches at any depth; otherwise the whole path, `*` being any text. Case does not count, nor a leading `./`; a symlink or submodule in the change is always refused. |
 | `deny_paths` | `[".github/", "**/*.pem", "**/.env*"]` | Paths it may never touch; a list replaces the default. |
 
 ## `[[forge]]`

@@ -160,6 +160,16 @@ pub fn run(
     now: Time,
     gate: &Gate,
 ) -> Result<Report, String> {
+    // A run of this pass may have hit the usage limit after this one was planned.
+    if let Some(until) = gate.until().filter(|t| *t > now) {
+        return Ok(Report {
+            pushed: None,
+            line: format!(
+                "left out the repair with a model: the model's usage limit holds until {}",
+                crate::time::utc(until)
+            ),
+        });
+    }
     let mut unreleased = None;
     let a = attempt(
         workspaces,
@@ -377,6 +387,27 @@ fn attempt(
             ),
         );
         return a;
+    }
+    // Fails closed: a symlink can point a harmless path at a denied one, a gitlink swaps code
+    // the path policy cannot see.
+    let mut touched = conflicts.clone();
+    touched.extend(changed.iter().filter(|p| !conflicts.contains(p)).cloned());
+    match ws.special_paths(&touched) {
+        Ok(odd) if odd.is_empty() => {}
+        Ok(odd) => {
+            a.outcome = failed(
+                "paths",
+                format!(
+                    "the change holds a symlink or a submodule: {}",
+                    odd.join(", ")
+                ),
+            );
+            return a;
+        }
+        Err(e) => {
+            a.outcome = failed("paths", e);
+            return a;
+        }
     }
     match ws.conflict_markers(&conflicts) {
         Ok(left) if left.is_empty() => {}
