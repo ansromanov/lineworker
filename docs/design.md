@@ -736,8 +736,9 @@ lineworker deletes the Job once it has read it; the TTL is the backstop.
    deadline and its TTL.
 2. The Job is created; then, with `fetch_token`, the read token is minted (`POST
    /app/installations/{id}/access_tokens` with `repositories: [<name>]` and `permissions:
-   {contents: read}`; GitHub's answer must name that repository alone and no permission but
-   `contents: read` and `metadata: read`, or the token is refused) and its Secret created with an
+   {contents: read}`; GitHub's answer, read with a 1 MiB limit, must name that repository alone by
+   its full name (owner and name, without case) and no permission but `contents: read` and
+   `metadata: read`, or the token is refused) and its Secret created with an
    `ownerReference` to the Job's `uid`. A refusal of either deletes the Job and records nothing.
 3. lineworker asks for the Job's state every 10 seconds until a `Complete` or `Failed`
    condition, or until its deadline and 2 minutes more (then the attempt failed at the `job`
@@ -746,8 +747,10 @@ lineworker deletes the Job once it has read it; the TTL is the backstop.
    container's log with `limitBytes` just above the result's limit.
 4. The read token's Secret and the Job are deleted (the Job with its pods), whatever happened;
    a deletion that fails is said in the report line, and the attempt stands.
-5. A result that is `ready` is checked in lineworker's own working copy, where nothing of the
-   repository runs: the branch at the decided head (with lineworker's own push token), the same
+5. A result that is `ready` from a repair with a model has its model report judged again, as in
+   lineworker's process (a usage limit, a refused credential, an error, another model than the
+   configured one, no `RESOLVED`); a result without a report is refused. Then it is checked in
+   lineworker's own working copy, where nothing of the repository runs: the branch at the decided head (with lineworker's own push token), the same
    merge prepared (the base's side of regenerable conflicts, or the conflicts staged as they are
    for a model), sealed; the bundle is verified and fetched (`fetch.fsckObjects`), and its commit
    must have exactly HEAD and, in a merge, MERGE_HEAD as parents; its tree is then read into the
@@ -839,6 +842,11 @@ node's measurement of ephemeral storage (see above). The image is trusted: whoev
 runs code next to the model's credential. The Kubernetes node and its runtime are the boundary;
 a container escape is out of scope.
 
+An error of the Kubernetes API quotes its status and its message, never the answer: the
+message has the service account's token and the values of a Secret lineworker sent blanked out
+(an admission webhook may echo them), then every word that may be a secret, at most 300
+characters.
+
 **What is verified, and what is not.** Verified with fakes: the order (the Job before its
 Secret, the Secret owned by the Job's `uid`), the Secret and the Job deleted after a success, a
 failed stage, a timeout and a refused Secret, no token in the Job's manifest, the report or a
@@ -846,8 +854,11 @@ comment, a bundle on other parents or outside the path policy or holding a known
 pushed, the push only in lineworker, and no command of the repository run in lineworker's
 process. Verified on local git: the stages in order (a conflict repaired, its bundle accepted by
 `git bundle verify`) and lineworker adopting such a bundle, and refusing one on other parents.
-The in-cluster client's paths, errors and setup are unit-tested; its calls were never made
-against a real API server. CI builds the example image and runs its tools as the Job would (user
+The in-cluster client's paths, errors (an echoed token blanked) and setup are unit-tested; its
+calls were never made against a real API server (it speaks TLS to the cluster's CA only, so the
+tests do not run a server for it). The request that mints the read token was sent to a local
+test server: its body names one repository and `contents: read`, and an answer larger than
+1 MiB or scoped otherwise is refused. CI builds the example image and runs its tools as the Job would (user
 65532, read-only root file system). **Not done:** no Job was started in a real cluster, the
 manifests were not checked with `kubectl apply --dry-run=server`, the RBAC example was not
 applied, a stage with a real model in a Job was not run, and the scoped read token was not
