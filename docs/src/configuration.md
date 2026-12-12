@@ -15,6 +15,8 @@ are in the [design](design.md#configuration).
 | `state` | `"comments"` | `"checks"` keeps rerun/notified records in a check run named `lineworker` instead of comments (GitHub App with Checks: write; refused without an app; Gitea ignores it). See [State in a check run](design.md#state-in-a-check-run-github). |
 | `cache_file` | off | A file that remembers `ETag`s between runs, so unchanged reads cost 304s; it must survive runs ([Conditional requests](design.md#conditional-requests)). |
 | `review_bots` | none | Logins of review bots whose unresolved threads block a pull request, for every repository that does not name its own. |
+| `release_titles` | `chore(release)`, `chore: release`, `chore(main): release`, `chore(master): release` | Title prefixes (compared without case) of release pull requests, which lineworker never touches. A list replaces the default; `[]` means none. Used by every repository that does not name its own. |
+| `release_labels` | `autorelease: pending` | Labels of release pull requests, same rules as `release_titles`. |
 
 ## `[[repository]]`
 
@@ -27,7 +29,9 @@ are in the [design](design.md#configuration).
 | `quiet_secs` | `600` | How long a pull request stays in one class, with no push or comment of its author, before lineworker acts. |
 | `review_bots` | the top level | Replaces the default review bots. |
 | `review_marker` | off | A comment of the author that marks the pull request as reviewed. |
-| `skip_title_prefixes` | none | Added to `WIP:`, `Draft:` and release titles. |
+| `release_titles` | the top level | Replaces the release title prefixes for this repository (`[]` means none). |
+| `release_labels` | the top level | Replaces the release labels for this repository (`[]` means none). |
+| `skip_title_prefixes` | none | Added to `WIP:`, `Draft:` and the release titles. |
 | `direct_push_authors` | none | Accounts, commit author names or e-mails whose direct pushes to the default branch are expected. |
 | `direct_push_subjects` | none | Commit subjects (`*` is any text) of expected direct pushes. |
 | `infrastructure_fast_failure_secs` | `2` | A check that failed faster than this did not reach the repository's own commands; `0` is off. |

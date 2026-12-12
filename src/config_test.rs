@@ -477,3 +477,72 @@ fn state_in_checks_needs_a_github_app() {
     let app = "state = \"checks\"\n[github.app]\napp_id = 1\nprivate_key_file = \"/k\"\n";
     assert!(File::parse(app).is_ok(), "{:?}", File::parse(app));
 }
+
+fn release_rules(toml: &str, repo: &str) -> crate::classify::Rules {
+    File::parse(toml).unwrap().for_repository(repo).rules
+}
+
+#[test]
+fn the_default_release_patterns_are_the_usual_release_tools() {
+    let rules = release_rules("", "acme/web");
+    for title in [
+        "chore(release): v1.2.3",
+        "chore: release 1.2.3",
+        "chore(main): release 1.2.3",
+        "chore(master): release 1.2.3",
+    ] {
+        assert!(
+            rules
+                .not_ready_prefixes
+                .iter()
+                .any(|p| title.starts_with(p.as_str())),
+            "{title}"
+        );
+    }
+    assert!(
+        rules
+            .skip_labels
+            .contains(&"autorelease: pending".to_string())
+    );
+    assert_eq!(rules, crate::classify::Rules::default());
+}
+
+#[test]
+fn an_explicit_release_list_replaces_the_defaults() {
+    let rules = release_rules(
+        "release_titles = [\"release:\"]\nrelease_labels = [\"release-pr\"]\n",
+        "acme/web",
+    );
+    assert_eq!(rules.not_ready_prefixes, ["wip:", "draft:", "release:"]);
+    assert_eq!(
+        rules.skip_labels,
+        ["lineworker: off", "lineworker: owner", "release-pr"]
+    );
+}
+
+#[test]
+fn an_empty_release_list_means_no_release_pattern() {
+    let rules = release_rules("release_titles = []\nrelease_labels = []\n", "acme/web");
+    assert_eq!(rules.not_ready_prefixes, ["wip:", "draft:"]);
+    assert_eq!(rules.skip_labels, ["lineworker: off", "lineworker: owner"]);
+}
+
+#[test]
+fn a_repository_release_list_beats_the_top_level_and_keeps_extra_prefixes() {
+    let toml = r#"
+        release_titles = ["release:"]
+
+        [[repository]]
+        name = "acme/web"
+        release_titles = ["publish:"]
+        skip_title_prefixes = ["deploy:"]
+        "#;
+    let rules = release_rules(toml, "acme/web");
+    assert_eq!(
+        rules.not_ready_prefixes,
+        ["wip:", "draft:", "publish:", "deploy:"]
+    );
+    let other = release_rules(toml, "acme/shop");
+    assert_eq!(other.not_ready_prefixes, ["wip:", "draft:", "release:"]);
+    assert!(File::parse("release_titles = [\" \"]").is_err());
+}

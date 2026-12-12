@@ -73,27 +73,46 @@ pub struct Rules {
     pub review_marker: Option<String>,
 }
 
+/// Titles of the usual release tools (git-cliff flows, release-please): the default of
+/// `release_titles`. A release pull request is the owner's to merge, so lineworker never queues it.
+pub const DEFAULT_RELEASE_TITLES: [&str; 4] = [
+    "chore(release)",
+    "chore: release",
+    "chore(main): release",
+    "chore(master): release",
+];
+
+/// The label of release-please, the default of `release_labels`.
+pub const DEFAULT_RELEASE_LABELS: [&str; 1] = ["autorelease: pending"];
+
+/// How many leading entries of the two lists are not release patterns (`wip:`, `draft:`;
+/// lineworker's own labels).
+pub const OWN: usize = 2;
+
+impl Rules {
+    /// Replaces the release patterns (titles and labels of release pull requests) and keeps the
+    /// rest: `wip:`, `draft:` and lineworker's own labels.
+    pub fn set_release(&mut self, titles: &[String], labels: &[String]) {
+        self.not_ready_prefixes.truncate(OWN);
+        self.not_ready_prefixes.extend(titles.iter().cloned());
+        self.skip_labels.truncate(OWN);
+        self.skip_labels.extend(labels.iter().cloned());
+    }
+}
+
 impl Default for Rules {
     fn default() -> Rules {
-        Rules {
-            // A release pull request is the owner's to merge: lineworker never queues it. These
-            // are the titles of the usual release tools (git-cliff flows, release-please).
-            not_ready_prefixes: vec![
-                "wip:".into(),
-                "draft:".into(),
-                "chore(release)".into(),
-                "chore: release".into(),
-                "chore(main): release".into(),
-                "chore(master): release".into(),
-            ],
-            skip_labels: vec![
-                "lineworker: off".into(),
-                "lineworker: owner".into(),
-                "autorelease: pending".into(),
-            ],
+        let mut rules = Rules {
+            not_ready_prefixes: vec!["wip:".into(), "draft:".into()],
+            skip_labels: vec!["lineworker: off".into(), "lineworker: owner".into()],
             review_bots: vec![],
             review_marker: None,
-        }
+        };
+        rules.set_release(
+            &DEFAULT_RELEASE_TITLES.map(String::from),
+            &DEFAULT_RELEASE_LABELS.map(String::from),
+        );
+        rules
     }
 }
 

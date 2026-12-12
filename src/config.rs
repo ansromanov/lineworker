@@ -29,6 +29,12 @@
 //! # Title prefixes of pull requests lineworker leaves alone, added to "WIP:", "Draft:" and
 //! # those of release pull requests.
 //! skip_title_prefixes = ["deploy:"]
+//! # Titles (prefixes, without case) and labels of release pull requests, which are the owner's
+//! # to merge; also allowed at the top level. Unset: the usual release tools ("chore(release)",
+//! # "chore: release", "chore(main): release", "chore(master): release", "autorelease: pending");
+//! # a list replaces them, an empty list means none.
+//! release_titles = ["release:"]
+//! release_labels = ["release-pr"]
 //! merge_method = "merge"   # this repository only
 //! # The queue lineworker queues into: `none`, `forge` (GitHub's own; the default on GitHub)
 //! # or `gitea-mq` (Gitea only; the default on Gitea is `none`).
@@ -53,6 +59,7 @@
 
 use serde::Deserialize;
 
+use crate::classify::{OWN, Rules};
 use crate::decide::{Config, NotifyTo};
 use crate::mainline::DirectPushRules;
 
@@ -68,6 +75,10 @@ pub struct File {
     /// Review bots whose unresolved threads block a pull request, for every repository that does
     /// not name its own (default none: the class "unresolved threads" does not exist).
     pub review_bots: Option<Vec<String>>,
+    /// Title prefixes and labels of release pull requests, for every repository that does not
+    /// name its own (default: the usual release tools; `[]` means none).
+    pub release_titles: Option<Vec<String>>,
+    pub release_labels: Option<Vec<String>>,
     /// Where state records go on GitHub: `"comments"` (default; Gitea always uses comments) or
     /// `"checks"`, one check run named `lineworker` per head commit. `"checks"` needs the
     /// GitHub App (Checks: write).
@@ -262,6 +273,9 @@ pub struct Repository {
     pub merge_method: Option<String>,
     /// Replaces the default review bots.
     pub review_bots: Option<Vec<String>>,
+    /// Replace the top level's (or the default) release titles and labels.
+    pub release_titles: Option<Vec<String>>,
+    pub release_labels: Option<Vec<String>>,
     pub review_marker: Option<String>,
     /// The chappe project of the repository; default its name in lowercase.
     pub chappe_project: Option<String>,
@@ -300,6 +314,15 @@ impl File {
             .is_some_and(|b| b.iter().any(|n| n.trim().is_empty()))
         {
             return Err("the configuration has an empty entry in review_bots".into());
+        }
+        if [&file.release_titles, &file.release_labels]
+            .into_iter()
+            .flatten()
+            .any(|v| v.iter().any(|n| n.trim().is_empty()))
+        {
+            return Err(
+                "the configuration has an empty entry in release_titles or release_labels".into(),
+            );
         }
         file.check_forges()?;
         match file.state.as_deref() {
@@ -394,6 +417,8 @@ impl File {
                 &r.infrastructure_log_patterns,
                 &r.skip_title_prefixes,
                 r.review_bots.as_deref().unwrap_or(&[]),
+                r.release_titles.as_deref().unwrap_or(&[]),
+                r.release_labels.as_deref().unwrap_or(&[]),
             ]
             .into_iter()
             .any(blank)
@@ -574,6 +599,23 @@ impl File {
             config.rules.review_bots = bots.clone();
         }
         let named = self.repository(repo);
+        let defaults = Rules::default();
+        let pick = |own: Option<&Vec<String>>, top: &Option<Vec<String>>, default: &[String]| {
+            own.or(top.as_ref())
+                .cloned()
+                .unwrap_or_else(|| default.to_vec())
+        };
+        let titles = pick(
+            named.and_then(|r| r.release_titles.as_ref()),
+            &self.release_titles,
+            &defaults.not_ready_prefixes[OWN..],
+        );
+        let labels = pick(
+            named.and_then(|r| r.release_labels.as_ref()),
+            &self.release_labels,
+            &defaults.skip_labels[OWN..],
+        );
+        config.rules.set_release(&titles, &labels);
         if let Some(c) = &self.chappe {
             let project = project_of(repo, named.and_then(|r| r.chappe_project.as_deref()));
             config.notify = valid_project(&project).then(|| NotifyTo {

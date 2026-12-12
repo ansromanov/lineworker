@@ -160,8 +160,9 @@ token's, or the one named by `account` in `[github]` or `[gitea]`), so another c
 stop a hand-off or a rerun by posting one. When the account is neither named nor readable from the
 forge, the repository is refused with an error naming the setting: no marker is ever trusted from
 an unknown author. Release pull
-requests (titles `chore(release)…`, `chore: release`, `chore(main): release`, or the label
-`autorelease: pending`) are never touched: publishing is the owner's decision. Gitea has no
+requests (by default titles `chore(release)…`, `chore: release`, `chore(main): release`,
+`chore(master): release`, or the label `autorelease: pending`; `release_titles` and `release_labels`,
+at the top level or per repository, replace these lists, and `[]` means none) are never touched: publishing is the owner's decision. Gitea has no
 API to rerun a job: there a rerun goes to a person.
 
 The writes of one pull request stop at the first that fails.
@@ -342,6 +343,8 @@ repository gets the defaults. A misspelt key is an error, not a silent default.
 label = "lineworker: needs a person"   # act mode: the label of a hand-off
 merge_method = "squash"                # how a queued pull request is merged
 review_bots = ["review-bot"]           # the default of every repository below
+release_titles = ["release:"]          # title prefixes of release pull requests; replaces the built-in release-tool titles, [] = none
+release_labels = ["release-pr"]        # labels of release pull requests; replaces "autorelease: pending", [] = none
 fail_on_repository_error = true        # false: a failing repository does not fail the run
 
 [[repository]]
