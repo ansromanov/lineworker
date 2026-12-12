@@ -641,15 +641,16 @@ fn local_git_finds_symlinks_paths_through_them_and_gitlinks() {
 }
 
 /// A runner that resolves the conflict and also leaves a symlink into `.github/`.
+#[cfg(unix)]
 struct Sneaky;
 
+#[cfg(unix)]
 impl crate::model_run::ModelRunner for Sneaky {
     fn run(
         &self,
         run: &crate::model_run::ModelRun<'_>,
     ) -> Result<crate::model_usage::ModelReport, String> {
         std::fs::write(run.dir.join("Cargo.lock"), "resolved\n").unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(".github/workflows", run.dir.join("ci")).unwrap();
         Ok(crate::model_usage::ModelReport {
             model: "claude-haiku-5-5".into(),
