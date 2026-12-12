@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.11.0 (2026-12-12)
+
+### Bug fixes
+- **webhook:** Name the URL, not the token, when url_file is unreadable (#145)
+
+### Features
+- **gitea:** Read gitea-mq only where merge_queue = "gitea-mq" is configured (#147)
+- **config:** Make release pull request titles and labels configurable (#148)
+
 ## v0.10.0 (2026-12-12)
 
 ### Bug fixes
