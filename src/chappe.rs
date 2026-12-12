@@ -91,13 +91,18 @@ impl Http for Ureq {
 
 /// Reads the token from `path`: the file's text without surrounding blanks.
 pub fn read_token(path: &str) -> Result<String, String> {
+    read_file(path, "token")
+}
+
+/// Reads the single-line secret in `path`; `what` ("token", "URL") names it in the errors.
+pub fn read_file(path: &str, what: &str) -> Result<String, String> {
     let text =
-        std::fs::read_to_string(path).map_err(|e| format!("cannot read the token {path}: {e}"))?;
-    let token = text.trim();
-    if token.is_empty() {
-        return Err(format!("the token file {path} is empty"));
+        std::fs::read_to_string(path).map_err(|e| format!("cannot read the {what} {path}: {e}"))?;
+    let value = text.trim();
+    if value.is_empty() {
+        return Err(format!("the {what} file {path} is empty"));
     }
-    Ok(token.to_string())
+    Ok(value.to_string())
 }
 
 /// A session as `GET /v1/sessions` lists it; only what lineworker needs.

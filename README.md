@@ -142,8 +142,34 @@ A token read from the environment is enough for one owner:
 
 | Forge | Variables | What it needs |
 |---|---|---|
-| GitHub | `GITHUB_TOKEN` or `GH_TOKEN` (`GITHUB_API_URL` for GitHub Enterprise) | read pull requests and checks; to write: comment, label, enable auto-merge, rerun jobs |
+| GitHub | `GITHUB_TOKEN` or `GH_TOKEN` (`GITHUB_API_URL` for GitHub Enterprise) | the permissions below |
 | Gitea | `GITEA_URL`, `GITEA_TOKEN` | a token of an account that can read the repositories and, to write, comment and label (and create the hand-off label once, if the repository lacks it) |
+
+**Fine-grained GitHub token.** Select the repositories, then these repository permissions:
+
+| Run | Permissions |
+|---|---|
+| Dry run (no `--apply`) | Metadata, Contents, Pull requests, Checks, Commit statuses, **Actions**: read |
+| `--apply` | the same, and Pull requests, Issues, Actions: **write** |
+
+Where each comes from (the endpoints are in `src/github.rs` and `src/github_write.rs`): Contents,
+for the commits of the default branch and a commit's files; Pull requests, for the pull requests,
+their reviews and review threads (GraphQL); Checks and Commit statuses, for the checks and
+statuses of a head; Metadata and the rules of the default branch; Actions, for the scheduled runs
+of the default branch, the jobs and their logs (an infrastructure failure is told from the log),
+and, as write, rerunning failed jobs; Issues write (or Pull requests write: GitHub accepts
+either) for comments and labels; Pull requests write for enabling auto-merge. Reading the
+issue comments needs Issues or Pull requests read. Actions read is not in the short list some
+guides give, but the code reads workflow runs and jobs; without it those reads fail, and
+lineworker then cannot tell an infrastructure failure or read the scheduled run. The Checks
+write permission is needed only for `state = "checks"`, and only a GitHub App can create check
+runs.
+
+This was derived from the code and from GitHub's table of
+[permissions for fine-grained tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens),
+not tried against a real token. Not confirmed there: the permission for reading check runs
+(Checks: read is documented elsewhere), and what the GraphQL `enablePullRequestAutoMerge`
+mutation needs (the table covers only REST; Pull requests write is the expectation).
 
 More than one server (two Gitea instances, GitHub Enterprise next to github.com), or tokens in files
 rather than the environment: describe each in a `[[forge]]` section and let a repository name it with
@@ -213,7 +239,7 @@ Early (0.x) and honest about it. Today lineworker detects and classifies, queues
 requests, reruns infrastructure failures, hands over what it cannot do, discovers repositories
 from owners or a GitHub App's installations, serves several forge servers, and can tell the
 author's session through chappe or post hand-overs to a webhook. Not built yet: conflict repair
-without a model, repair with Claude Code, a review step, conditional requests across runs. The
+without a model, repair with Claude Code, a review step. The
 plan is in [ROADMAP.md](ROADMAP.md); the design and the reasoning are in
 [docs/design.md](docs/design.md) (see [Known gaps](docs/design.md#known-gaps) for what a public
 tool still lacks). `Retry-After` is accepted as seconds or as an HTTP date (RFC 9110), measured from now; a date already past waits one second. Without a notifier the only guard against acting on a branch someone is
