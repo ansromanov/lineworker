@@ -6,12 +6,15 @@
 //! (a dry run) or hands each item to an [`Executor`], and records what was done in a [`Store`].
 
 use crate::act::{Abilities, Outcome, Write, after_refusal, describe, plan as plan_writes};
-use crate::decide::{Config, decide};
+use crate::classify::Class;
+use crate::decide::{Action, Config, Decision, HandReason, decide};
 use crate::executor::{Done, Executor, Refused};
 use crate::forge::Forge;
 use crate::mainline::assess;
 use crate::model::{PullRequest, Time};
 use crate::notify::{Notice, Notifier};
+use crate::repair::Task;
+use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
 use crate::scan;
 use crate::store::Store;
 
@@ -30,6 +33,11 @@ pub enum Item {
     },
     /// A pull request left alone because who works on its branch is not known.
     Skipped { number: u64, why: String },
+    /// A conflict to repair without a model.
+    Repair {
+        pr: Box<PullRequest>,
+        task: Box<Task>,
+    },
 }
 
 /// What [`plan`] found.
@@ -49,6 +57,33 @@ pub fn plan(
     config: &Config,
     writer_can_rerun: bool,
 ) -> Result<Planned, String> {
+    plan_with(forge, notifier, repo, now, config, writer_can_rerun, None)
+}
+
+/// Whether a decision is about a conflict that a repair may take over: one to repair, or one
+/// handed over for a repair budget that a repository's own limits may still allow.
+fn conflict_repair_due(decision: &Decision) -> bool {
+    matches!(
+        decision,
+        Decision::Act(Action::RepairConflict)
+            | Decision::HandToOwner {
+                class: Class::Conflict,
+                why: HandReason::RepairFailed | HandReason::BudgetSpent,
+            }
+    )
+}
+
+/// [`plan`] for a repository whose conflicts in regenerable files may be repaired without a
+/// model (`repair`, from its `[repository.repair]`).
+pub fn plan_with(
+    forge: &dyn Forge,
+    notifier: Option<&dyn Notifier>,
+    repo: &str,
+    now: Time,
+    config: &Config,
+    writer_can_rerun: bool,
+    repair: Option<&RepairConfig>,
+) -> Result<Planned, String> {
     let snapshot = scan::prepare(forge, repo, config)?;
     let can = Abilities {
         queue: snapshot.can_queue,
@@ -59,6 +94,7 @@ pub fn plan(
     let mut items = Vec::new();
     let mut classes: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     let mut stuck = Vec::new();
+    let mut repairs_today = crate::repair_decide::repairs_today(&snapshot.pulls, now);
     if let (Some(_), Some(to), Some(_)) = (notifier, &config.notify, &main.red) {
         items.push(Item::MainRed {
             branch: snapshot.default_branch.clone(),
@@ -96,6 +132,50 @@ pub fn plan(
             }
         }
         let pr = told.as_ref().unwrap_or(pr);
+        if let Some(rc) = repair
+            && conflict_repair_due(&decision)
+        {
+            let facts = RepoFacts {
+                name: &snapshot.repo,
+                default_branch: &snapshot.default_branch,
+                repairs_today,
+            };
+            let live = pr.author_session.as_deref();
+            match repair_decision(pr, Some(rc), &pr.history, live, now, &facts) {
+                RepairDecision::Repair => {
+                    repairs_today += 1;
+                    items.push(Item::Repair {
+                        pr: Box::new(pr.clone()),
+                        task: Box::new(Task {
+                            repo: snapshot.repo.clone(),
+                            number: pr.number,
+                            head: pr.head.clone(),
+                            branch: pr.head_branch.clone(),
+                            base: pr.base_branch.clone(),
+                            project: config.notify.as_ref().map(|n| n.project.clone()),
+                            config: rc.clone(),
+                        }),
+                    });
+                    continue;
+                }
+                // The forge has not caught up with the pushed repair yet.
+                RepairDecision::Skip(Skip::AlreadyPushed) => continue,
+                RepairDecision::Skip(Skip::Unfit | Skip::AttemptsSpent) => {
+                    decision = Decision::HandToOwner {
+                        class: Class::Conflict,
+                        why: HandReason::RepairFailed,
+                    };
+                }
+                RepairDecision::Skip(Skip::PullBudgetSpent | Skip::DayBudgetSpent) => {
+                    decision = Decision::HandToOwner {
+                        class: Class::Conflict,
+                        why: HandReason::BudgetSpent,
+                    };
+                }
+                // Not lineworker's to repair: as without the section.
+                RepairDecision::Skip(_) => {}
+            }
+        }
         let writes = plan_writes(pr, &decision, can, config, now);
         if !writes.is_empty() {
             items.push(Item::Pull {
@@ -211,7 +291,33 @@ pub fn run(
     now: Time,
     config: &Config,
 ) -> Result<Outcome, String> {
-    let planned = plan(forge, notifier, repo, now, config, executor.can_rerun())?;
+    run_with(
+        forge, executor, notifier, store, apply, repo, now, config, None,
+    )
+}
+
+/// [`run`] with the repository's repair without a model (see [`plan_with`]).
+#[allow(clippy::too_many_arguments)]
+pub fn run_with(
+    forge: &dyn Forge,
+    executor: &dyn Executor,
+    notifier: Option<&dyn Notifier>,
+    store: &dyn Store,
+    apply: bool,
+    repo: &str,
+    now: Time,
+    config: &Config,
+    repair: Option<&RepairConfig>,
+) -> Result<Outcome, String> {
+    let planned = plan_with(
+        forge,
+        notifier,
+        repo,
+        now,
+        config,
+        executor.can_rerun(),
+        repair,
+    )?;
     let mut report = planned.report;
     let mut failures = 0;
     let mut lines = String::new();
@@ -251,6 +357,44 @@ pub fn run(
                     reason,
                 });
                 lines.push_str(&format!("{branch}: {line}\n"));
+            }
+            Item::Repair { pr, task } => {
+                crate::metrics::action("repair", "planned", 1);
+                let what = crate::repair::describe(task);
+                let mut reason = None;
+                let line = if !apply {
+                    format!("would {what}")
+                } else {
+                    match executor.repair(&planned.repo, task, now) {
+                        Ok(report) => {
+                            let outcome = if report.pushed.is_some() {
+                                "done"
+                            } else {
+                                "failed"
+                            };
+                            crate::metrics::action("repair", outcome, 1);
+                            store.record(&key(&planned.repo, pr.number, "repair"), now);
+                            report.line
+                        }
+                        Err(e) => {
+                            crate::metrics::action("repair", "failed", 1);
+                            failures += 1;
+                            reason = Some(e.clone());
+                            format!("failed to repair the conflict: {e}")
+                        }
+                    }
+                };
+                crate::stats::global().action(crate::stats::ActionRecord {
+                    at: now,
+                    repo: planned.repo.clone(),
+                    number: pr.number,
+                    url: pr.url.clone(),
+                    what: "repair the conflict without a model".into(),
+                    outcome: outcome_of(apply, &line, failures > failures_before).into(),
+                    to: None,
+                    reason,
+                });
+                lines.push_str(&format!("#{}: {line}\n", pr.number));
             }
             Item::Skipped { number, why } => {
                 crate::metrics::action("leave_alone", "skipped", 1);
@@ -345,3 +489,7 @@ pub fn run(
 #[cfg(test)]
 #[path = "pass_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pass_repair_test.rs"]
+mod repair_tests;

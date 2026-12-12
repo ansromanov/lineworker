@@ -6,7 +6,10 @@
 //! implementation, and tests use a fake.
 
 use crate::act::{Write, Writer, execute};
+use crate::model::Time;
 use crate::notify::{Notice, Notifier, Sent};
+use crate::repair::{Report, Task};
+use crate::workspace::Workspaces;
 
 /// What an executor reports for a list of writes: a line about each write attempted (`did …`,
 /// `failed to …`) and the number of parts that failed without stopping the rest.
@@ -28,6 +31,11 @@ pub trait Executor {
     fn can_rerun(&self) -> bool;
     /// Sends a notice that belongs to no pull request (the default branch is red).
     fn notice(&self, notice: &Notice) -> Result<Sent, String>;
+    /// Attempts a repair and writes its result comment (see [`crate::repair::run`]); `Err`
+    /// when it could not start or its record could not be written.
+    fn repair(&self, _repo: &str, _task: &Task, _now: Time) -> Result<Report, String> {
+        Err("no repair runner is configured".into())
+    }
 }
 
 /// Forge writes and notices in this process.
@@ -36,6 +44,8 @@ pub struct InProcess<'a> {
     pub notifier: Option<&'a dyn Notifier>,
     /// Configuration problems already reported by this process.
     pub reported: &'a crate::store::Reported,
+    /// Where repairs run; `None`: no repair runs.
+    pub workspaces: Option<&'a dyn Workspaces>,
 }
 
 impl Executor for InProcess<'_> {
@@ -51,5 +61,22 @@ impl Executor for InProcess<'_> {
         self.notifier
             .ok_or_else(|| "no notifier is configured".to_string())?
             .notice(notice)
+    }
+
+    fn repair(&self, repo: &str, task: &Task, now: Time) -> Result<Report, String> {
+        let workspaces = self.workspaces.ok_or("no repair runner is configured")?;
+        let remote = self
+            .writer
+            .git_remote(repo)
+            .ok_or("this forge gives no git remote to push to")?;
+        crate::repair::run(
+            workspaces,
+            self.writer,
+            self.notifier,
+            &remote,
+            task,
+            &crate::repair::agent(),
+            now,
+        )
     }
 }

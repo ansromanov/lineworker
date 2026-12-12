@@ -546,3 +546,37 @@ fn a_repository_release_list_beats_the_top_level_and_keeps_extra_prefixes() {
     assert_eq!(other.not_ready_prefixes, ["wip:", "draft:", "release:"]);
     assert!(File::parse("release_titles = [\" \"]").is_err());
 }
+
+#[test]
+fn repair_is_off_by_default_and_on_per_repository_with_argv_commands() {
+    let toml = r#"
+        [[repository]]
+        name = "acme/shop"
+        [repository.repair]
+        regenerable = ["Cargo.lock"]
+        regenerate = ["cargo", "generate-lockfile"]
+        fast_check = ["cargo", "check", "--locked"]
+        attempts_per_head = 3
+
+        [[repository]]
+        name = "acme/web"
+        "#;
+    let file = File::parse(toml).unwrap();
+    let repair = file.repair_for("ACME/shop").unwrap();
+    assert_eq!(repair.regenerate, ["cargo", "generate-lockfile"]);
+    assert_eq!((repair.attempts_per_head, repair.per_day), (3, 10));
+    assert_eq!(file.repair_for("acme/web"), None);
+    assert_eq!(file.repair_for("acme/other"), None);
+    // A string is not argv, and a section without its fast check is refused.
+    assert!(
+        File::parse(&toml.replace(
+            r#"["cargo", "generate-lockfile"]"#,
+            r#""cargo generate-lockfile""#
+        ))
+        .is_err()
+    );
+    let e = File::parse(&toml.replace(r#"fast_check = ["cargo", "check", "--locked"]"#, ""))
+        .unwrap_err();
+    assert!(e.contains("fast_check"), "{e}");
+    assert!(File::parse(&toml.replace("attempts_per_head", "attempts")).is_err());
+}

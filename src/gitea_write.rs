@@ -130,11 +130,28 @@ impl Writer for Gitea {
     fn can_rerun(&self) -> bool {
         false
     }
+
+    fn git_remote(&self, repo: &str) -> Option<crate::workspace::Remote> {
+        let web = self.api.strip_suffix("/api/v1").unwrap_or(&self.api);
+        Some(crate::workspace::Remote::new(
+            format!("{web}/{repo}.git"),
+            self.token.clone(),
+        ))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+
+    #[test]
+    fn git_is_served_beside_the_api() {
+        use crate::act::Writer;
+        let gitea = crate::gitea::Gitea::new("https://git.example.com/", None);
+        let remote = gitea.git_remote("team/service").unwrap();
+        assert_eq!(remote.url, "https://git.example.com/team/service.git");
+        assert!(remote.auth_env().is_empty());
+    }
 
     use super::*;
 

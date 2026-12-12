@@ -4,7 +4,7 @@
 //! - `<!-- lineworker: notified head=SHA -->`: the author's working session was told about SHA;
 //! - `<!-- lineworker: rerun head=SHA -->`: an infrastructure failure of SHA was rerun;
 //! - `<!-- lineworker: repair from=SHA pushed=SHA -->` (`pushed=none` when nothing was
-//!   pushed): a repair ran;
+//!   pushed, then `why=unfit` when no retry on that head can help): a repair ran;
 //! - `<!-- lineworker: handed head=SHA class=CLASS -->`: the pull request was handed to a person
 //!   at SHA while it was in CLASS.
 
@@ -54,6 +54,7 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
                         at,
                         from_head,
                         pushed_head: field("pushed").filter(|p| p != "none"),
+                        why: field("why"),
                     });
                 }
             }

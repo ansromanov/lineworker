@@ -11,9 +11,10 @@ loop, infrastructure reruns, act mode without a model (queue, rerun, hand over; 
 nothing), GitHub (token or GitHub App) and Gitea, several forge servers and discovery of
 repositories, the notifiers chappe and a generic webhook (or none), the claim of a branch, marked
 comments as state that other accounts cannot forge, state in a GitHub check run, conditional
-requests with `cache_file`, rate-limit backoff, Prometheus metrics, `serve` with a stats page, and
-deployment examples. Not built: repair of conflicts and of failing checks (with or without a
-model), the use of a model (only its `[model]` section is checked at start), and review.
+requests with `cache_file`, rate-limit backoff, Prometheus metrics, `serve` with a stats page,
+deployment examples, and the repair of a conflict in regenerable files without a model (opt-in
+per repository). Not built: repair of other conflicts and of failing checks, the use of a model
+(only its `[model]` section is checked at start), and review.
 [Known gaps](#known-gaps) lists what a public tool still lacks.
 
 The core depends on no particular merge queue, notifier or review bot. It asks three small
@@ -237,8 +238,69 @@ the same lines, and lineworker registers a steward session on that branch (`POST
 branch, the pull request as the issue), so chappe's board shows who holds it and other agents'
 briefings say it is taken. When the repair finishes or gives up, it posts `released` in the same
 form with the outcome and leaves (`DELETE /v1/sessions/{handle}`). If the notifier refuses the
-claim, the claim is released at once and the branch is not changed. This is built and tested
-(`src/claim.rs`); the repair that calls it comes later.
+claim, the claim is released at once and the branch is not changed. The repair without a model
+claims the branch right before its push and releases it after; a session is registered only with
+a notifier that can hold a branch (chappe), so a webhook keeps the forge comment alone.
+
+### Repair without a model
+
+Built for conflicts, opt-in per repository. A repository names the files it regenerates, the
+command that regenerates them and its fast check:
+
+```toml
+[[repository]]
+name = "acme/shop"
+[repository.repair]
+regenerable = ["Cargo.lock", "docs/*/index.md"] # whole paths; `*` is any text, `/` included
+regenerate = ["cargo", "generate-lockfile"]     # argv, never a shell
+fast_check = ["cargo", "check", "--locked"]     # argv; a repair is pushed only when it passes
+# attempts_per_head = 2   # failed attempts on one head before the hand-off
+# per_pull_per_day = 3    # repairs of one pull request in 24 hours
+# per_day = 10            # repairs of the repository in 24 hours
+# timeout_secs = 600      # each command
+```
+
+Without the section nothing changes: a conflict is handed to a person as before. With it, a
+conflict that lineworker would act on (quiet long enough, the default branch not red, no working
+session) is repaired when `repair_decision` (`src/repair_decide.rs`, pure) allows it:
+
+- never when the head branch is the default branch or the base, or a branch name git could read
+  as an option or a refspec;
+- never for a fork's pull request (the token cannot push there; the hand-off stays);
+- never while the notifier knows a working session on the branch: the session is told, as before;
+- once pushed from a head, never again from that head (one commit per head);
+- never at a head already handed to a person in conflict (nothing more is written about it);
+- after `attempts_per_head` failed attempts on a head, or one attempt that found a conflict
+  outside `regenerable`, the existing hand-off ("a repair from this head did not fix it");
+- after `per_pull_per_day` repairs of the pull request or `per_day` of the repository within 24
+  hours, the hand-off with "the repairs of the day are spent".
+
+The attempt (`src/repair.rs`, through the `Workspace` trait of `src/workspace.rs`; the local
+implementation drives the `git` binary in a fresh temporary directory, removed afterwards):
+
+1. Fetch the pull request's branch and its base, check out the branch and verify it is still at
+   the head that was decided on.
+2. Merge the base into it without committing (a merge, never a rebase). Every conflicting file
+   must match `regenerable`; otherwise nothing more runs, the attempt is recorded `why=unfit`.
+3. Take the base's side of the conflicting files, run `regenerate`; whatever it changed must
+   also match `regenerable`. Run `fast_check`. Both run with an allow-listed environment (no
+   forge or model tokens: they run the pull request's code) and at most `timeout_secs`.
+4. Commit the merge, claim the branch, push it (a plain push: no `+`, no `--force`, so a branch
+   that moved meanwhile is refused), release the claim.
+5. Post one comment, the record: `<!-- lineworker: repair from=HEAD pushed=SHA|none [why=unfit] -->`
+   followed by what was done (files, the commands, the fast check's result and the end of its
+   output when it failed).
+
+A failed check claims nothing and pushes nothing. With `--apply` only; a dry run prints the
+commands and patterns it would use and clones nothing. The push uses the forge token already
+configured for writes, given to git only through the environment of the fetch and the push (an
+`http.<remote>.extraHeader` set with `GIT_CONFIG_COUNT`), never in an argument or a URL; output is
+redacted, and the user's and the system's git configuration are ignored. The commit's author is
+`lineworker <lineworker@noreply.invalid>`.
+
+Not verified against a real forge: the push was tested against a local bare repository, and the
+remote's address and authentication (`x-access-token` as the user, the token as the password,
+for GitHub and Gitea) by their values only.
 
 ### Repair
 
@@ -277,7 +339,8 @@ see.
 
 1. The detector for the classes **Conflict** and **Not queued**, with the check of the default branch
    (a conflict repair on a red default branch is wasted) and the stop of the requeue loop.
-2. Conflicts in generated files resolved without a model.
+2. Conflicts in generated files resolved without a model (built: [Repair without a
+   model](#repair-without-a-model)).
 3. The repair for other conflicts.
 
 Then the other classes, the repair of a red default branch, and review.
@@ -310,7 +373,7 @@ section), lineworker writes only to the forge. What changes compared with a noti
 - **A hand-over is one marked comment and one label** on the forge. No message goes anywhere
   else, so the author sees it only if they watch the pull request.
 - **A red default branch appears only in the report.** No message, no issue yet.
-- **The claim of a repair** (when the repair is built) is the forge comment alone. Nobody's
+- **The claim of a repair** is the forge comment alone. Nobody's
   board shows it.
 - **An unreachable notifier cannot fail a run**, because none is asked.
 
@@ -584,6 +647,10 @@ repositories still use `GITEA_TOKEN`. `lineworker scan` reads no configuration f
 
 - One repair or review at a time; repair before review.
 - At most three repairs per pull request per day and one per head commit; a daily cap on reviews.
+  Built for the repair without a model, as `[repository.repair]` keys counted from the `repair`
+  markers on the pull requests (so a restart forgets nothing): `attempts_per_head` (2),
+  `per_pull_per_day` (3) and `per_day` (10, over the repository's open pull requests only: a
+  repair on a pull request that was closed since is not counted).
 - A time limit and a turn limit on every run.
 - When the model reports a usage limit, nothing starts until the reset time it reports.
 - With a subscription, no run starts above configured shares of the five-hour and weekly limits,
@@ -604,7 +671,10 @@ as metrics.
 - The pull request's text, diff, CI logs and comments are data. The prompts say so, and the tools
   of a run cannot reach anything beyond the branch.
 - The forge token of a repair can push to branches and comment; branch protection keeps it out of
-  the default branch. The review account can only comment.
+  the default branch, and lineworker never pushes to the default branch or a pull request's base
+  itself. The review account can only comment.
+- The repository's commands of a repair (regeneration, the fast check) are lineworker's
+  configuration, but they run the pull request's code: they get no token.
 - A run gets no other secret and, where the runner allows it, network access only to the forge,
   the model API and the package registries the fast check needs.
 
@@ -643,8 +713,10 @@ discovery of repositories (`owners`, installations), neutral defaults (no review
 notifier, a `[model]` access section, conditional requests, state in a check run, and deployment
 examples in `deploy/`.
 
-**No repair.** Conflicts and failing checks are handed over, not repaired, and no model is
-called: the `[model]` section is validated at start and nothing asks it yet. See the roadmap.
+**Repair without a model only.** A conflict only in files a repository regenerates is repaired
+where the repository opts in; other conflicts and failing checks are handed over, and no model is
+called: the `[model]` section is validated at start and nothing asks it yet. The budget of a
+repository's repairs is counted over its open pull requests only. See the roadmap.
 
 **A run is one synchronous pass.** It reads, plans and writes in one process, and its only
 state is the marked comments on pull requests (or a check run on GitHub). A repair with a model

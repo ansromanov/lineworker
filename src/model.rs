@@ -95,6 +95,9 @@ pub struct Repair {
     pub from_head: String,
     /// The commit it pushed, if its check passed.
     pub pushed_head: Option<String>,
+    /// Why it pushed nothing, when the marker says (`unfit`: a conflict outside the files the
+    /// repository regenerates, which no retry on this head can fix).
+    pub why: Option<String>,
 }
 
 /// What lineworker already did for a pull request. It keeps no database: an adapter reads
@@ -133,6 +136,8 @@ pub struct PullRequest {
     pub head: String,
     /// The branch of the head, in [`PullRequest::head_repo`].
     pub head_branch: String,
+    /// The branch the pull request merges into; empty when the forge did not say.
+    pub base_branch: String,
     /// `owner/name` of the repository the head branch lives in; `None` when the forge no longer
     /// knows it (a deleted fork).
     pub head_repo: Option<String>,
@@ -183,6 +188,7 @@ pub(crate) mod tests {
             changes_requested: false,
             head: "h1".into(),
             head_branch: "fix/something".into(),
+            base_branch: "main".into(),
             head_repo: Some("acme/shop".into()),
             head_pushed_at: at,
             base_moved_at: at - 100,

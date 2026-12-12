@@ -38,6 +38,22 @@ are in the [design](design.md#configuration).
 | `infrastructure_jobs` | none | Check names (`*` is any text) that only prepare a runner. |
 | `infrastructure_log_patterns` | built-in | Texts, added to the built-in ones, that mark an infrastructure failure in a log. |
 | `chappe_project` | the name in lowercase | The chappe project, with `[chappe]`. |
+| `repair` | off | A `[repository.repair]` table: repair a conflict in regenerable files without a model (below). |
+
+### `[repository.repair]`
+
+Opt-in per repository; without it a conflict is handed over. See [Repair without a
+model](design.md#repair-without-a-model).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `regenerable` | required | Patterns of whole paths (`*` is any text, `/` included) of files the repository regenerates. Every conflicting file must match one. |
+| `regenerate` | required | The command that regenerates them, as argv (`["cargo", "generate-lockfile"]`); no shell. |
+| `fast_check` | required | The repository's fast check, as argv; a repair is pushed only when it passes. |
+| `attempts_per_head` | `2` | Failed attempts on one head before the pull request goes to a person. |
+| `per_pull_per_day` | `3` | Repairs of one pull request within 24 hours. |
+| `per_day` | `10` | Repairs of the repository within 24 hours, counted on its open pull requests. |
+| `timeout_secs` | `600` | The time each command may take. |
 
 ## `[[forge]]`
 

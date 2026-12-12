@@ -28,8 +28,9 @@ scan    What lineworker would do about each open pull request of a repository: w
         (see docs/design.md).
 
 run     For every repository of the configuration: the report of scan, then what lineworker
-        would write (queue a green pull request, rerun an infrastructure failure once, hand
-        the rest to a person with one label and one comment). With --apply it writes it.
+        would write (queue a green pull request, rerun an infrastructure failure once, repair
+        a conflict in files a repository's [repository.repair] regenerates, hand the rest to
+        a person with one label and one comment). With --apply it writes it.
         It never merges, approves, resolves a review thread or force-pushes.
         With [github.app] in the configuration lineworker acts as that GitHub App on every
         owner it is installed on (and skips a repository where it is not) instead of using
@@ -436,17 +437,24 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
                 continue;
             }
         };
-        let result = Ok(a).and_then(|a: Box<dyn Adapter>| {
-            lineworker::act::run(
-                a.as_ref(),
-                a.as_ref(),
-                notifier,
-                apply,
-                repo.name.trim(),
-                now(),
-                &config,
-            )
-        });
+        let repair = file.repair_for(repo.name.trim());
+        let executor = lineworker::executor::InProcess {
+            writer: a.as_ref(),
+            notifier,
+            reported: lineworker::store::reported(),
+            workspaces: Some(&lineworker::workspace::LocalGits),
+        };
+        let result = lineworker::pass::run_with(
+            a.as_ref(),
+            &executor,
+            notifier,
+            &lineworker::store::NoStore,
+            apply,
+            repo.name.trim(),
+            now(),
+            &config,
+            repair.as_ref(),
+        );
         match result {
             Ok(outcome) => {
                 print!("{}", outcome.report);

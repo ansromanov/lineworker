@@ -20,10 +20,11 @@ lineworker is the one who looks, on a timer. It works with **GitHub** (first) an
   or Gitea and wants the stuck ones noticed without watching them: maintainers of one repository
   and people running a fleet of them.
 - **What it never does:** merge, approve, resolve a review thread, force-push or change branch
-  protection. It queues a green pull request, reruns an infrastructure failure once, and hands the
-  rest to a person with one label and one comment.
-- **Status:** 0.x. Detection, queueing, reruns and hand-overs work; repairing a conflict or a
-  failing check (with or without a model) is not built yet. See the [roadmap](ROADMAP.md).
+  protection. It queues a green pull request, reruns an infrastructure failure once, repairs a
+  conflict that is only in files a repository regenerates (when the repository opts in), and
+  hands the rest to a person with one label and one comment.
+- **Status:** 0.x. Detection, queueing, reruns, hand-overs and conflict repair without a model
+  (opt-in) work; repair with a model is not built yet. See the [roadmap](ROADMAP.md).
 
 ## What it does
 
@@ -34,7 +35,7 @@ one into a class, without a model:
 |---|---|---|
 | Red | a required check failed | reruns an infrastructure failure once (GitHub Actions; Gitea has no API for it); otherwise hands it over |
 | Removed from the queue | the merge queue dropped the current head | does not put it back until something changed |
-| Conflict | the branch cannot merge | hands it over (conflict repair is planned) |
+| Conflict | the branch cannot merge | with `[repository.repair]`, when every conflict is in a file the repository regenerates (a lock file, a generated index): merges the base, regenerates, runs the fast check and pushes one merge commit; otherwise hands it over |
 | Not queued | green, but nobody queued it | queues it (GitHub auto-merge; other queues, such as `gitea-mq`, as optional adapters) |
 | Unresolved threads, not reviewed | green, but threads of a review bot you named are open, or (when configured) its author left no code-review marker | hands it over |
 | Moving, skipped | running checks, drafts, `WIP:`, a person's open "request changes", release pull requests (titles and labels of the usual release tools; configurable with `release_titles` and `release_labels`) | leaves it alone |
@@ -242,8 +243,10 @@ problem once at the top. The metrics, the stats page and a Grafana dashboard ([`
 Early (0.x) and honest about it. Today lineworker detects and classifies, queues green pull
 requests, reruns infrastructure failures, hands over what it cannot do, discovers repositories
 from owners or a GitHub App's installations, serves several forge servers, and can tell the
-author's session through chappe or post hand-overs to a webhook. Not built yet: conflict repair
-without a model, repair with Claude Code, a review step. The
+author's session through chappe or post hand-overs to a webhook, and repairs conflicts in
+regenerable files without a model where a repository opts in ([Repair without a
+model](docs/design.md#repair-without-a-model)). Not built yet: repair with Claude Code, a review
+step. The
 plan is in [ROADMAP.md](ROADMAP.md); the design and the reasoning are in
 [docs/design.md](docs/design.md) (see [Known gaps](docs/design.md#known-gaps) for what a public
 tool still lacks). `Retry-After` is accepted as seconds or as an HTTP date (RFC 9110), measured from now; a date already past waits one second. Without a notifier the only guard against acting on a branch someone is

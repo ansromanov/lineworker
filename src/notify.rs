@@ -114,6 +114,11 @@ pub trait Notifier {
         "lineworker"
     }
 
+    /// Whether [`Notifier::hold`] works here, so that a claim registers a session.
+    fn can_hold(&self) -> bool {
+        false
+    }
+
     /// Registers lineworker on `branch` of `project` while it changes the branch, so that the
     /// notifier's board shows who holds it; the handle to [`Notifier::leave`] with.
     fn hold(
@@ -158,6 +163,10 @@ impl Notifier for Counted<'_> {
 
     fn lock_marker(&self) -> &'static str {
         self.inner.lock_marker()
+    }
+
+    fn can_hold(&self) -> bool {
+        self.inner.can_hold()
     }
 
     fn hold(&self, project: &str, branch: &str, issue: &str, name: &str) -> Result<String, String> {

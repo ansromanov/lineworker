@@ -530,6 +530,7 @@ mod tests {
             at: T + 700,
             from_head: "h1".into(),
             pushed_head: None,
+            why: None,
         });
         assert_eq!(
             decide_now(&pr, &MainState::default(), LATER),
@@ -546,6 +547,7 @@ mod tests {
                 at: LATER - 3000 + i as Time,
                 from_head: head.to_string(),
                 pushed_head: Some(format!("{head}+fix")),
+                why: None,
             });
         }
         assert_eq!(

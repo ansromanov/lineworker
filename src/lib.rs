@@ -35,6 +35,8 @@ pub mod model;
 pub mod model_access;
 pub mod notify;
 pub mod pass;
+pub mod repair;
+pub mod repair_decide;
 pub mod retry;
 pub mod scan;
 pub mod serve;
@@ -43,6 +45,7 @@ pub mod stats_view;
 pub mod store;
 pub mod time;
 pub mod webhook;
+pub mod workspace;
 
 /// The version of this build.
 pub fn version() -> &'static str {

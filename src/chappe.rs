@@ -327,6 +327,10 @@ impl<H: Http> Notifier for Chappe<H> {
         "agent-lock"
     }
 
+    fn can_hold(&self) -> bool {
+        true
+    }
+
     fn hold(&self, project: &str, branch: &str, issue: &str, name: &str) -> Result<String, String> {
         self.register(
             project,
