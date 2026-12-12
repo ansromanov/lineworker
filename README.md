@@ -209,6 +209,10 @@ pull request's branch: a working session gets one notice (what is wrong, what li
 and when) and the pull request is left alone for a while; an idle author or nobody, and lineworker
 acts itself. A hand-over to a person also sends one chappe message, and a red default branch is
 one message about the merge it followed, once per red period.
+While lineworker changes a branch, its claim comment uses chappe's lock form
+(`<!-- agent-lock: claimed -->`); without chappe it is lineworker's own marker. A generic
+`[webhook]` notifier posts hand-overs as JSON instead (see
+[Configuration](docs/src/configuration.md#notifiers-choose-one)).
 
 ```toml
 [chappe]

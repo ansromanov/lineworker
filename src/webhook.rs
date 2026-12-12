@@ -172,5 +172,7 @@ mod tests {
                 .contains("HTTP 500")
         );
         assert_eq!(w.working_session("p", "b"), Ok(None));
+        // A claim on a repository it knows keeps lineworker's own marker.
+        assert_eq!(w.lock_marker(), "lineworker");
     }
 }

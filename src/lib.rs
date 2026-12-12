@@ -50,6 +50,10 @@ pub fn version() -> &'static str {
 }
 
 #[cfg(test)]
+#[path = "adapters_test.rs"]
+mod adapters_test;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn the_version_is_the_one_of_the_package() {

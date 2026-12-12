@@ -1,0 +1,384 @@
+== acme/shop
+Config {
+    rules: Rules {
+        not_ready_prefixes: [
+            "wip:",
+            "draft:",
+            "chore(release)",
+            "chore: release",
+            "chore(main): release",
+            "chore(master): release",
+        ],
+        skip_labels: [
+            "lineworker: off",
+            "lineworker: owner",
+            "autorelease: pending",
+        ],
+        review_bots: [
+            "review-bot",
+        ],
+        review_marker: None,
+    },
+    direct_pushes: DirectPushRules {
+        authors: [],
+        subjects: [],
+    },
+    infrastructure: InfraRules {
+        fast_failure_secs: 2,
+        jobs: [],
+        log_patterns: [
+            "remote not found",
+            "the runner has received a shutdown signal",
+            "lost communication with the server",
+            "toomanyrequests",
+        ],
+    },
+    act_after_secs: 600,
+    author_wait_secs: 600,
+    notify: Some(
+        NotifyTo {
+            project: "shop",
+            repo: "acme/shop",
+        },
+    ),
+    max_repairs_per_day: 3,
+    label: "lineworker: needs a person",
+    merge_method: "squash",
+    queue_enabled: true,
+}
+acme/shop · default branch main: green
+#1 feat: change 1
+  → would put it into the merge queue
+#2 feat: change 2
+  → would put it into the merge queue
+#3 feat: change 3
+  green, blocked by unresolved review threads for 1 h → would hand it to a person (lineworker cannot fix this itself yet)
+  1 unresolved review threads of review-bot
+#4 feat: change 4
+  red for 1 h → would repair the failure
+  failed: ci
+#5 feat: change 5
+  conflict for 2 h → would repair the conflict
+#6 feat: change 6
+  conflict for 2 h → would repair the conflict
+
+-- #1
+[
+    Queue {
+        number: 1,
+        head: "head1000000",
+        method: "squash",
+    },
+]
+-- #2
+[
+    Notice {
+        number: 2,
+        notice: Notice {
+            project: "shop",
+            to: Session(
+                "handle-two",
+            ),
+            pull: "acme/shop#2",
+            head: "head2000000",
+            reason: NotMerging,
+            what: "pull request #2 \"feat: change 2\": green, not queued for 1 h",
+            why: "you work on its branch `session/two`; lineworker leaves it alone until 10:10 UTC, then it will put it into the merge queue unless something changes",
+            link: Some(
+                "https://forge.example.com/acme/shop/pulls/2",
+            ),
+        },
+        required: true,
+    },
+    Comment {
+        number: 2,
+        body: "<!-- lineworker: notified head=head2000000 -->\n**lineworker** told the author's working session (green, not queued for 1 h) and leaves this pull request alone until 10:10 UTC.",
+    },
+]
+-- #3
+[
+    Comment {
+        number: 3,
+        body: "<!-- lineworker: handed head=head3000000 class=threads -->\n**lineworker** needs a person here: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet.\n\nIt will not write again about head `head300`; a new push starts over.",
+    },
+    Notice {
+        number: 3,
+        notice: Notice {
+            project: "shop",
+            to: Branch(
+                "feat/three",
+            ),
+            pull: "acme/shop#3",
+            head: "head3000000",
+            reason: NotMerging,
+            what: "pull request #3 \"feat: change 3\" needs a person: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet",
+            why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head300",
+            link: Some(
+                "https://forge.example.com/acme/shop/pulls/3",
+            ),
+        },
+        required: false,
+    },
+    Label {
+        number: 3,
+        label: "lineworker: needs a person",
+    },
+]
+-- #4
+[
+    Comment {
+        number: 4,
+        body: "<!-- lineworker: handed head=head4000000 class=red -->\n**lineworker** needs a person here: red for 1 h; repairing it needs a model, which this version of lineworker does not run.\n\nIt will not write again about head `head400`; a new push starts over.",
+    },
+    Notice {
+        number: 4,
+        notice: Notice {
+            project: "shop",
+            to: Branch(
+                "feat/four",
+            ),
+            pull: "acme/shop#4",
+            head: "head4000000",
+            reason: NotMerging,
+            what: "pull request #4 \"feat: change 4\" needs a person: red for 1 h; repairing it needs a model, which this version of lineworker does not run",
+            why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head400",
+            link: Some(
+                "https://forge.example.com/acme/shop/pulls/4",
+            ),
+        },
+        required: false,
+    },
+    Label {
+        number: 4,
+        label: "lineworker: needs a person",
+    },
+]
+-- #5
+[
+    Notice {
+        number: 5,
+        notice: Notice {
+            project: "shop",
+            to: Session(
+                "handle-five",
+            ),
+            pull: "acme/shop#5",
+            head: "head5000000",
+            reason: NotMerging,
+            what: "pull request #5 \"feat: change 5\": conflict for 2 h",
+            why: "you work on its branch `session/five`; lineworker leaves it alone until 10:10 UTC, then it will hand it to a person unless something changes",
+            link: Some(
+                "https://forge.example.com/acme/shop/pulls/5",
+            ),
+        },
+        required: true,
+    },
+    Comment {
+        number: 5,
+        body: "<!-- lineworker: notified head=head5000000 -->\n**lineworker** told the author's working session (conflict for 2 h) and leaves this pull request alone until 10:10 UTC.",
+    },
+]
+-- #6
+[
+    Comment {
+        number: 6,
+        body: "<!-- lineworker: handed head=head6000000 class=conflict -->\n**lineworker** needs a person here: conflict for 2 h; repairing it needs a model, which this version of lineworker does not run.\n\nIt will not write again about head `head600`; a new push starts over.",
+    },
+    Label {
+        number: 6,
+        label: "lineworker: needs a person",
+    },
+]
+== acme/infra
+Config {
+    rules: Rules {
+        not_ready_prefixes: [
+            "wip:",
+            "draft:",
+            "chore(release)",
+            "chore: release",
+            "chore(main): release",
+            "chore(master): release",
+        ],
+        skip_labels: [
+            "lineworker: off",
+            "lineworker: owner",
+            "autorelease: pending",
+        ],
+        review_bots: [
+            "review-bot",
+        ],
+        review_marker: Some(
+            "<!-- code-review: done -->",
+        ),
+    },
+    direct_pushes: DirectPushRules {
+        authors: [],
+        subjects: [],
+    },
+    infrastructure: InfraRules {
+        fast_failure_secs: 2,
+        jobs: [],
+        log_patterns: [
+            "remote not found",
+            "the runner has received a shutdown signal",
+            "lost communication with the server",
+            "toomanyrequests",
+        ],
+    },
+    act_after_secs: 600,
+    author_wait_secs: 600,
+    notify: Some(
+        NotifyTo {
+            project: "infra",
+            repo: "acme/infra",
+        },
+    ),
+    max_repairs_per_day: 3,
+    label: "lineworker: needs a person",
+    merge_method: "squash",
+    queue_enabled: true,
+}
+acme/infra · default branch main: green
+#1 feat: change 1
+  → would put it into the merge queue
+#2 feat: change 2
+  → would put it into the merge queue
+#3 feat: change 3
+  green, blocked by unresolved review threads for 1 h → would hand it to a person (lineworker cannot fix this itself yet)
+  1 unresolved review threads of review-bot
+#4 feat: change 4
+  red for 1 h → would repair the failure
+  failed: ci
+#5 feat: change 5
+  conflict for 2 h → would repair the conflict
+#6 feat: change 6
+  conflict for 2 h → would repair the conflict
+
+-- #1
+[
+    Queue {
+        number: 1,
+        head: "head1000000",
+        method: "squash",
+    },
+]
+-- #2
+[
+    Notice {
+        number: 2,
+        notice: Notice {
+            project: "infra",
+            to: Session(
+                "handle-two",
+            ),
+            pull: "acme/infra#2",
+            head: "head2000000",
+            reason: NotMerging,
+            what: "pull request #2 \"feat: change 2\": green, not queued for 1 h",
+            why: "you work on its branch `session/two`; lineworker leaves it alone until 10:10 UTC, then it will put it into the merge queue unless something changes",
+            link: Some(
+                "https://forge.example.com/acme/infra/pulls/2",
+            ),
+        },
+        required: true,
+    },
+    Comment {
+        number: 2,
+        body: "<!-- lineworker: notified head=head2000000 -->\n**lineworker** told the author's working session (green, not queued for 1 h) and leaves this pull request alone until 10:10 UTC.",
+    },
+]
+-- #3
+[
+    Comment {
+        number: 3,
+        body: "<!-- lineworker: handed head=head3000000 class=threads -->\n**lineworker** needs a person here: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet.\n\nIt will not write again about head `head300`; a new push starts over.",
+    },
+    Notice {
+        number: 3,
+        notice: Notice {
+            project: "infra",
+            to: Branch(
+                "feat/three",
+            ),
+            pull: "acme/infra#3",
+            head: "head3000000",
+            reason: NotMerging,
+            what: "pull request #3 \"feat: change 3\" needs a person: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet",
+            why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head300",
+            link: Some(
+                "https://forge.example.com/acme/infra/pulls/3",
+            ),
+        },
+        required: false,
+    },
+    Label {
+        number: 3,
+        label: "lineworker: needs a person",
+    },
+]
+-- #4
+[
+    Comment {
+        number: 4,
+        body: "<!-- lineworker: handed head=head4000000 class=red -->\n**lineworker** needs a person here: red for 1 h; repairing it needs a model, which this version of lineworker does not run.\n\nIt will not write again about head `head400`; a new push starts over.",
+    },
+    Notice {
+        number: 4,
+        notice: Notice {
+            project: "infra",
+            to: Branch(
+                "feat/four",
+            ),
+            pull: "acme/infra#4",
+            head: "head4000000",
+            reason: NotMerging,
+            what: "pull request #4 \"feat: change 4\" needs a person: red for 1 h; repairing it needs a model, which this version of lineworker does not run",
+            why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head400",
+            link: Some(
+                "https://forge.example.com/acme/infra/pulls/4",
+            ),
+        },
+        required: false,
+    },
+    Label {
+        number: 4,
+        label: "lineworker: needs a person",
+    },
+]
+-- #5
+[
+    Notice {
+        number: 5,
+        notice: Notice {
+            project: "infra",
+            to: Session(
+                "handle-five",
+            ),
+            pull: "acme/infra#5",
+            head: "head5000000",
+            reason: NotMerging,
+            what: "pull request #5 \"feat: change 5\": conflict for 2 h",
+            why: "you work on its branch `session/five`; lineworker leaves it alone until 10:10 UTC, then it will hand it to a person unless something changes",
+            link: Some(
+                "https://forge.example.com/acme/infra/pulls/5",
+            ),
+        },
+        required: true,
+    },
+    Comment {
+        number: 5,
+        body: "<!-- lineworker: notified head=head5000000 -->\n**lineworker** told the author's working session (conflict for 2 h) and leaves this pull request alone until 10:10 UTC.",
+    },
+]
+-- #6
+[
+    Comment {
+        number: 6,
+        body: "<!-- lineworker: handed head=head6000000 class=conflict -->\n**lineworker** needs a person here: conflict for 2 h; repairing it needs a model, which this version of lineworker does not run.\n\nIt will not write again about head `head600`; a new push starts over.",
+    },
+    Label {
+        number: 6,
+        label: "lineworker: needs a person",
+    },
+]

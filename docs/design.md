@@ -19,9 +19,13 @@ model), the use of a model (only its `[model]` section is checked at start), and
 The core depends on no particular merge queue, notifier or review bot. It asks three small
 interfaces: *can this pull request be queued, and how* (merge queue), *tell this person or
 session* (notifier), and *which review threads block* (review bots). The defaults are neutral:
-no queue adapter, notifier `none`, no review bots. `gitea-mq`, [chappe](https://github.com/ansromanov/chappe)
-and Kilo Code Review are examples of optional adapters, described below where they matter. The
-interfaces are not all in the code yet: see [Known gaps](#known-gaps).
+no queue adapter (on GitHub only the forge's own auto-merge, where the repository allows it),
+notifier `none`, no review bots, lineworker's own claim marker. `gitea-mq`,
+[chappe](https://github.com/ansromanov/chappe) and Kilo Code Review are examples of optional
+adapters, reachable only through their settings (`merge_queue = "gitea-mq"`, `[chappe]`,
+`review_bots`) and described below where they matter. A generic merge queue (one that reacts
+to a label) is not built yet: see [Known gaps](#known-gaps) and
+[#79](https://github.com/ansromanov/lineworker/issues/79).
 
 ## Why
 
@@ -225,9 +229,10 @@ notice to the project's developers" reaches only whoever works on the default br
 
 Before a repair changes a branch, lineworker posts a claim comment on the pull request. By
 default it is lineworker's own marker: `<!-- lineworker: claimed -->`, then `- agent:
-lineworker@<host>`, `- branch:` and `- time:` in UTC. For a repository a notifier knows (chappe),
-the first line is the standard lock the board reads, `<!-- agent-lock: claimed -->`, with the same
-lines, and lineworker registers a steward session on that branch (`POST /v1/sessions` with the
+lineworker@<host>`, `- branch:` and `- time:` in UTC. The notifier owns the form: only a notifier
+that reads another lock from the forge changes the first line. With chappe, for a repository it
+knows, the first line is the standard lock the board reads, `<!-- agent-lock: claimed -->`, with
+the same lines, and lineworker registers a steward session on that branch (`POST /v1/sessions` with the
 branch, the pull request as the issue), so chappe's board shows who holds it and other agents'
 briefings say it is taken. When the repair finishes or gives up, it posts `released` in the same
 form with the outcome and leaves (`DELETE /v1/sessions/{handle}`). If the notifier refuses the
@@ -646,7 +651,10 @@ Comments alone cannot be locked or counted atomically.
 
 **Adapters are choices in configuration, not plugins.** The core asks small interfaces, but a new
 merge queue, notifier or review bot needs code in this repository: the notifiers are chappe and
-the webhook. [#79](https://github.com/ansromanov/lineworker/issues/79) is still open.
+the webhook, and the claim's lock form belongs to the notifier (only chappe's is `agent-lock`).
+Left of [#79](https://github.com/ansromanov/lineworker/issues/79): a generic merge queue that
+reacts to a label, and the Gitea reader recognising `gitea-mq` statuses only where it is the
+configured queue.
 
 **The webhook does not carry a red default branch.** lineworker has no state that survives runs,
 so it cannot send that notice once per red period; only chappe, which answers "told before", does.

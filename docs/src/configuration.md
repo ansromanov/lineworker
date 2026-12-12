@@ -54,10 +54,14 @@ Describes a server a repository can name with `forge = "<name>"`. Without any, `
 
 ## Notifiers (choose one)
 
-`[chappe]`: `url`, `token_file`, optional `wait_secs` (how long a told session gets, default 600).
+Without either section the notifier is `none`: lineworker writes only to the forge, and a claim
+comment uses its own marker (`<!-- lineworker: claimed -->`).
+
+`[chappe]`: `url`, `token_file`, optional `wait_secs` (how long a told session gets, default 600). A claim on a repository chappe knows uses chappe's lock form,
+`<!-- agent-lock: claimed -->`.
 
 `[webhook]`: `url_file` (the URL, read from a file), optional `wait_secs`. Hand-overs only; see
-[A generic webhook](design.md#a-generic-webhook).
+[A generic webhook](design.md#a-generic-webhook). A claim keeps lineworker's own marker.
 
 ## Authentication
 

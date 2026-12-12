@@ -1,10 +1,11 @@
 //! Claiming a pull request's branch while lineworker changes it, and releasing it.
 //!
 //! Before lineworker pushes to a branch it posts a claim comment on the pull request. By
-//! default it is lineworker's own marker (`<!-- lineworker: claimed -->`); where a notifier
-//! knows the repository (chappe) it is the standard lock comment (`<!-- agent-lock: claimed -->`
-//! with `agent: lineworker@<host>`, the branch and the UTC time), which chappe reads from the
-//! forge so other agents' briefings say the branch is taken. A notifier also registers a short
+//! default it is lineworker's own marker (`<!-- lineworker: claimed -->`, then
+//! `agent: lineworker@<host>`, the branch and the UTC time). The notifier owns the form: where
+//! the notifier knows the repository and reads another lock form from the forge, the first line
+//! is that one ([`Notifier::lock_marker`]; chappe's is `<!-- agent-lock: claimed -->`, so other
+//! agents' briefings say the branch is taken). A notifier also registers a short
 //! session on the branch, so its board shows who holds it. When lineworker finishes or gives up
 //! it posts the release comment (`released`) and leaves.
 //!
@@ -36,6 +37,8 @@ pub struct Held {
     pub target: Target,
     /// The notifier's session on the branch, if one was registered.
     pub session: Option<String>,
+    /// The first word of the claim's marker, which its release repeats.
+    pub marker: &'static str,
 }
 
 /// Claims the branch: the forge comment, then the notifier's session. If the notifier refuses,
@@ -46,10 +49,13 @@ pub fn claim(
     target: Target,
     now: Time,
 ) -> Result<Held, String> {
+    let word = notifier
+        .filter(|_| target.project.is_some())
+        .map_or("lineworker", |n| n.lock_marker());
     let body = format!(
         "{}\n**lineworker** is changing this pull request's branch; \
          please leave the branch alone until it releases it.\n\n{}",
-        marker(&target, "claimed"),
+        marker(word, "claimed"),
         fields(&target, now)
     );
     writer.write(&target.repo, &comment(&target, body))?;
@@ -67,6 +73,7 @@ pub fn claim(
                     let held = Held {
                         target,
                         session: None,
+                        marker: word,
                     };
                     let why = format!("chappe refused the claim ({e}); nothing was changed");
                     return Err(match release(writer, None, held, &why, now) {
@@ -78,7 +85,11 @@ pub fn claim(
         }
         _ => None,
     };
-    Ok(Held { target, session })
+    Ok(Held {
+        target,
+        session,
+        marker: word,
+    })
 }
 
 /// Releases a claim: the release comment saying `outcome`, then the notifier's session leaves.
@@ -94,7 +105,7 @@ pub fn release(
     let body = format!(
         "{}\n**lineworker** has finished with this pull request's \
          branch: {outcome}.\n\n{}",
-        marker(t, "released"),
+        marker(held.marker, "released"),
         fields(t, now)
     );
     let mut errors = Vec::new();
@@ -113,17 +124,12 @@ pub fn release(
     }
 }
 
-/// The first line of a claim comment: chappe's standard lock where a notifier knows the
-/// repository, lineworker's own marker otherwise.
-fn marker(t: &Target, kind: &str) -> String {
-    if t.project.is_some() {
-        format!("<!-- agent-lock: {kind} -->")
-    } else {
-        format!("<!-- lineworker: {kind} -->")
-    }
+/// The first line of a claim comment, `word` being the notifier's lock form or `lineworker`.
+fn marker(word: &str, kind: &str) -> String {
+    format!("<!-- {word}: {kind} -->")
 }
 
-/// The `key: value` lines chappe reads.
+/// The `key: value` lines of a claim (the form chappe reads, too).
 fn fields(t: &Target, now: Time) -> String {
     format!(
         "- agent: {}\n- branch: {}\n- time: {}",
