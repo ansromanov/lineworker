@@ -41,6 +41,11 @@ pub trait ModelRunner {
     /// The run's final result; `Err` when it gave none (it could not start, timed out, or
     /// printed no result).
     fn run(&self, run: &ModelRun<'_>) -> Result<ModelReport, String>;
+    /// After a run: the first file of the working copy `dir` that holds this runner's
+    /// credential (see [`crate::secret_scan::find`]), never the credential itself. `Err` when
+    /// the credential cannot be read or the working copy cannot be searched: the attempt then
+    /// fails, as when a file is found.
+    fn scan(&self, dir: &Path) -> Result<Option<String>, String>;
 }
 
 /// The arguments of `claude` for `run`: headless, JSON output, the model, a turn limit, only
@@ -221,6 +226,10 @@ impl ModelRunner for LocalClaude {
                 None => format!("{e} (killed: {last})"),
             }
         })
+    }
+
+    fn scan(&self, dir: &Path) -> Result<Option<String>, String> {
+        crate::secret_scan::find(dir, self.credential()?.value())
     }
 }
 

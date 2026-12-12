@@ -127,6 +127,8 @@ impl Workspaces for Open {
 struct Runner {
     log: Log,
     answer: Result<ModelReport, String>,
+    /// What searching the working copy for the credential finds.
+    scan: Result<Option<String>, String>,
 }
 
 impl ModelRunner for Runner {
@@ -141,6 +143,10 @@ impl ModelRunner for Runner {
         assert!(run.prompt.contains("BEGIN DATA") && run.prompt.contains("src/lib.rs"));
         assert_eq!(run.dir, Path::new("/work"));
         self.answer.clone()
+    }
+    fn scan(&self, dir: &Path) -> Result<Option<String>, String> {
+        assert_eq!(dir, Path::new("/work"));
+        self.scan.clone()
     }
 }
 
@@ -216,6 +222,16 @@ fn attempt_on(
     change: impl FnOnce(&mut Fake),
     answer: Result<ModelReport, String>,
 ) -> (Report, Vec<String>, Vec<String>) {
+    attempt_scanning(task, change, answer, Ok(None))
+}
+
+/// [`attempt_on`] where searching the working copy for the credential gives `scan`.
+fn attempt_scanning(
+    task: &Task,
+    change: impl FnOnce(&mut Fake),
+    answer: Result<ModelReport, String>,
+    scan: Result<Option<String>, String>,
+) -> (Report, Vec<String>, Vec<String>) {
     let log: Log = Rc::default();
     let mut fake = Fake::new(&log);
     change(&mut fake);
@@ -223,6 +239,7 @@ fn attempt_on(
     let runner = Runner {
         log: log.clone(),
         answer,
+        scan,
     };
     let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
     let gate = crate::model_repair_decide::Gate::default();
@@ -435,6 +452,44 @@ fn a_symlink_or_a_gitlink_in_the_change_pushes_nothing() {
     );
 }
 
+#[test]
+fn a_model_that_leaves_its_credential_in_the_working_copy_pushes_nothing() {
+    let (r, log, comments) = attempt_scanning(
+        &task(),
+        |_| {},
+        Ok(report("LINEWORKER: RESOLVED")),
+        Ok(Some("src/lib.rs".into())),
+    );
+    assert_eq!(r.pushed, None);
+    // Nothing was checked or committed after it.
+    assert!(!log.iter().any(|l| l.starts_with("run ") || l == "commit"));
+    let body = comments.last().unwrap();
+    assert!(
+        body.starts_with("<!-- lineworker: model-repair from=h1 pushed=none why=unresolved -->"),
+        "{body}"
+    );
+    // The file is named; the credential is not (the fake never knew it).
+    assert!(
+        body.contains("src/lib.rs") && body.contains("working copy"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_working_copy_that_cannot_be_searched_for_the_credential_pushes_nothing() {
+    let (r, log, comments) = attempt_scanning(
+        &task(),
+        |_| {},
+        Ok(report("LINEWORKER: RESOLVED")),
+        Err("src: permission denied".into()),
+    );
+    assert_eq!(r.pushed, None);
+    assert!(!log.iter().any(|l| l.starts_with("run ") || l == "commit"));
+    let body = comments.last().unwrap();
+    assert!(body.contains("the model failed"), "{body}");
+    assert!(body.contains("src: permission denied"), "{body}");
+}
+
 /// A runner that counts its runs and answers with a usage limit.
 struct Limited(RefCell<usize>);
 
@@ -444,6 +499,9 @@ impl ModelRunner for Limited {
         let mut r = report("Claude AI usage limit reached|1800007200");
         r.is_error = true;
         Ok(r)
+    }
+    fn scan(&self, _dir: &Path) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -494,6 +552,7 @@ fn a_failed_login_is_a_configuration_problem_with_no_comment_and_no_push() {
     let runner = Runner {
         log: log.clone(),
         answer: Ok(failed),
+        scan: Ok(None),
     };
     let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
     let gate = crate::model_repair_decide::Gate::default();

@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Time;
 use crate::model_prompt::{PromptInput, TOOLS, prompt};
-use crate::model_repair::{ModelOutcome, judge};
+use crate::model_repair::{ModelOutcome, judge_scanned};
 use crate::model_repair_decide::Case;
 use crate::model_run::{ModelRun, ModelRunner};
 use crate::model_usage::ModelReport;
@@ -321,17 +321,7 @@ pub fn model(
             return state;
         }
     };
-    state.outcome = match scan(&dir) {
-        Ok(None) => judge(&m.model, &report, now).map(JobOutcome::from),
-        Ok(Some(file)) => Some(JobOutcome::Unresolved {
-            // Said without the words a comment drops as a possible secret.
-            why: format!("the model wrote what it signs in with into the working copy ({file})"),
-        }),
-        Err(e) => Some(failed(
-            "model",
-            format!("the working copy cannot be searched for the model's credential: {e}"),
-        )),
-    };
+    state.outcome = judge_scanned(scan(&dir), &m.model, &report, now).map(JobOutcome::from);
     state.report = Some(report);
     state
 }

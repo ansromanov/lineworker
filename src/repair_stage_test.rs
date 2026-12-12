@@ -268,6 +268,9 @@ struct Answers {
 }
 
 impl crate::model_run::ModelRunner for Answers {
+    fn scan(&self, _dir: &std::path::Path) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn ready(&self) -> Result<(), String> {
         self.ready.clone()
     }
