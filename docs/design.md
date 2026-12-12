@@ -567,10 +567,11 @@ configuration problem reported before" quietly.
 
 ### An isolated runner (Kubernetes Job)
 
-**Status: designed, configurable and checked at start; not runnable yet
+**Status: configurable and checked at start, the stages built; not runnable yet
 ([#154](https://github.com/ansromanov/lineworker/issues/154)).** This version builds the Job's
-manifest and its task (`src/repair_job.rs`, pure) but cannot start a Job, run its stages or
-read its result. A repository that names this runner fails closed: its repair is a configuration
+manifest and its task (`src/repair_job.rs`, pure) and runs the stages inside a Job
+(`lineworker repair-job`, `src/repair_stage.rs`; an example image in `deploy/repair-job`), but
+lineworker cannot start a Job or read its result yet. A repository that names this runner fails closed: its repair is a configuration
 problem (said once per repository and process, as an unreadable model credential is), nothing
 of it runs in lineworker's process, no attempt is recorded and nothing is handed over. A dry run
 says so. Without the table the repair runs in lineworker's process, as before.
@@ -624,7 +625,7 @@ mounts only what it needs:
 | `fetch` | clone the branch and the base, check the head, merge, take the base's side (no regeneration), seal | `work`, `state` | the attempt's read token, with `fetch_token` |
 | `model` | only with a model: Claude Code as today (`--restricted`, no shell), the prompt built in the Job | `work`, `state` | `model_secret` |
 | `commands` | `regenerate`, `fast_check`: **the pull request's code** | `work`, `out` | none |
-| `finish` | check the seal and the paths as today, commit, write the result | `work`, `state` and `out` read-only | none |
+| `finish` | check the seal, commit, write the result (lineworker checks the paths) | `work`, `state` and `out` read-only | none |
 
 `work` is the working copy (an emptyDir with `work_size` as its limit), `state` the seal and the
 model's report (the commands never see it), `out` the commands' results (both 64Mi); every stage
@@ -667,11 +668,30 @@ claim stays right before the push, and nothing the Job made reaches the branch u
 fast check's verdict is the pull request's code's own, as it is today; the checks after it are
 lineworker's.
 
+**How the stages hand over.** `fetch` writes the state (the seal, the conflicting files, the
+conflict diff for the model, or the outcome of an attempt that ended there) to `/state/state.json`;
+`model` adds the model's report, judged as in lineworker's process (a usage limit, a refused
+credential, another model, `UNRESOLVED`). The last stage before the commands writes a marker,
+`/work/.git/lineworker-ready`, when they may run: the commands stage reads that one file and
+nothing else of the earlier stages, runs the regeneration (without a model) and the fast check,
+and writes their status and the end of their output to `/out/commands.json`. `finish` checks the
+seal, stages what changed, commits it and prints the result line: `LINEWORKER-RESULT ` and JSON
+(version 1) with the outcome (`ready` with the commit, `unfit`, `unresolved`, `usage-limit`,
+`unauthenticated` or `failed` with a stage), the files, the fast check's status and end of output
+(scrubbed like a comment's), the model's report (its answer cut to its last 4000 bytes and
+scrubbed, the verdict kept) and the commit as a `git bundle` without the history of the head and
+the base, in base64, at most 4 MiB (a larger change fails the attempt). Reasons are cut to their
+last line, scrubbed, at most 500 characters. A stage exits non-zero only when it cannot read its
+task or write its files; the read token is given to git only in its environment, and no stage
+prints a credential.
+
 **The task** (`JobTask`, version 1) is JSON in the variable `LINEWORKER_TASK`, at most 120 KiB:
 the repository, the pull request's number, the remote's address (refused if it holds
 credentials), the branch, the head, the base, the case, `regenerable`, `regenerate`,
 `fast_check`, `timeout_secs`, the model's limits and path policy and the name of the variable its
-credential goes in, and the failed checks' logs for red checks. Every stage gets exactly
+credential goes in (only for a repair with a model: a repair without one carries no model, and
+its Job has no model stage, even in a repository that also repairs with one), and the failed
+checks' logs for red checks. Every stage gets exactly
 `LINEWORKER_TASK`, `HOME` and `TMPDIR`; `enableServiceLinks` is off, so the namespace's service
 variables are not added either. A stage refuses a task of another version.
 
@@ -763,11 +783,13 @@ node's measurement of ephemeral storage (see above). The image is trusted: whoev
 runs code next to the model's credential. The Kubernetes node and its runtime are the boundary;
 a container escape is out of scope.
 
-**Not verified yet**: everything past the manifest. No Job was started against a real cluster;
-the stages, the result line, its log limit, the read token's Secret and the import of the bundle
-are not built. Planned in this order: the `repair-job` stages and an example image; then the
-in-cluster client (the existing HTTP stack, behind a `JobApi` trait with a fake) and the
-controller's flow.
+**Not verified yet**: no Job was started against a real cluster. The stages are tested with
+fakes, and once in order on real git (a conflict repaired, its bundle accepted by `git bundle
+verify` and fetched as a merge of the head and the base); a stage with a real model in a Job was
+not run. CI builds the example image and runs its tools as the Job would (user 65532, read-only
+root file system). Not built: the in-cluster client (the existing HTTP stack, behind a `JobApi`
+trait with a fake), the read token's Secret, reading the result and importing the bundle in
+lineworker, the controller's flow.
 
 ### Review (optional)
 

@@ -1,0 +1,30 @@
+# An image for the repair Job
+
+`Dockerfile` is an example of the image one repository's repair Job runs
+(`[repository.repair.runner]` with `kind = "kubernetes-job"`; see
+[An isolated runner](https://github.com/ansromanov/lineworker/blob/main/docs/design.md#an-isolated-runner-kubernetes-job)). The Job runs every
+stage of an attempt in it, `lineworker repair-job fetch|model|commands|finish`, so it needs:
+
+- the repository's own CI toolchain, for `regenerate` and `fast_check` (the example is Rust);
+- `git`;
+- the `claude` CLI, for a repair with a model (pinned to the version lineworker's flags were
+  checked against);
+- the `lineworker` binary, of the same version as the lineworker that starts the Job.
+
+It holds no secret: the model's credential and the read token of a private repository are files
+the Job mounts into the one stage that needs each. It runs as user and group 65532 (the Job sets
+the same and refuses root) with a read-only root file system; `HOME` and the caches live in the
+stage's own emptyDir.
+
+Build it from the repository's root and push it to your registry, then name it by digest:
+
+```sh
+docker build -f deploy/repair-job/Dockerfile -t registry.example/acme/shop-repair:1 .
+docker push registry.example/acme/shop-repair:1   # then use …@sha256:<digest> in the config
+```
+
+For another repository, start from the image its CI uses and keep the last stage's `COPY` lines,
+`ENV` and `USER`. Whoever can push this image runs code next to the model's credential: keep its
+registry as tightly controlled as the cluster.
+
+The lineworker that starts the Job (the controller) is not built yet; see the design.
