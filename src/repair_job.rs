@@ -438,9 +438,11 @@ pub struct JobTask {
     pub logs: Vec<FailedLog>,
 }
 
-/// The task of a Job for `task`, pulled from `remote`. Only the remote's address is taken; one
-/// with credentials in it is refused.
-pub fn job_task(task: &Task, remote: &Remote) -> Result<JobTask, String> {
+/// The task of a Job for `task`, pulled from `remote`: a repair with a model when `with_model`
+/// (the stages then run the model and only the fast check), else the repair without one (the
+/// regeneration and the fast check). Only the remote's address is taken; one with credentials in
+/// it is refused.
+pub fn job_task(task: &Task, remote: &Remote, with_model: bool) -> Result<JobTask, String> {
     let authority = remote
         .url
         .split_once("://")
@@ -449,7 +451,8 @@ pub fn job_task(task: &Task, remote: &Remote) -> Result<JobTask, String> {
         return Err("the remote's address holds credentials; a Job is never given them".into());
     }
     let c = &task.config;
-    let model = c.model.as_ref().map(|m| JobModel {
+    // A repair without a model in a repository that also repairs with one carries no model.
+    let model = c.model.as_ref().filter(|_| with_model).map(|m| JobModel {
         model: m.model.clone(),
         max_turns: m.max_turns,
         timeout_secs: m.timeout_secs,

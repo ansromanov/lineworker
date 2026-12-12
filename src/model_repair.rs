@@ -371,58 +371,9 @@ fn attempt(
         }
     };
     a.report = Some(report.clone());
-    if let Some(limit) = limit_of(&report) {
-        a.outcome = match limit {
-            Limit::Until(t) => ModelOutcome::UsageLimit {
-                until: t.max(now),
-                read: true,
-            },
-            Limit::Unknown => ModelOutcome::UsageLimit {
-                until: now + LIMIT_BACKOFF,
-                read: false,
-            },
-        };
+    if let Some(o) = judge(&m.model, &report, now) {
+        a.outcome = o;
         return a;
-    }
-    if crate::model_usage::auth_failure(&report) {
-        a.outcome = ModelOutcome::Unauthenticated {
-            why: last_lines(report.result.trim(), 1),
-        };
-        return a;
-    }
-    if report.is_error {
-        // Claude Code marks some failures (a failed login) with the subtype "success": the
-        // answer is what says what went wrong.
-        let answer = last_lines(report.result.trim(), 1);
-        let why = match (report.subtype.as_str(), answer.is_empty()) {
-            ("" | "success", true) => "the run ended in an error".to_string(),
-            ("" | "success", false) => format!("the run ended in an error: {answer}"),
-            (sub, true) => format!("the run ended with {sub}"),
-            (sub, false) => format!("the run ended with {sub}: {answer}"),
-        };
-        a.outcome = failed("model", why);
-        return a;
-    }
-    if !model_matches(&m.model, &report.model) {
-        a.outcome = failed(
-            "model",
-            format!(
-                "the run used {:?}, not the configured {:?}",
-                report.model, m.model
-            ),
-        );
-        return a;
-    }
-    match verdict(&report.result) {
-        Verdict::Resolved => {}
-        Verdict::Unresolved(why) => {
-            a.outcome = ModelOutcome::Unresolved { why };
-            return a;
-        }
-        Verdict::Silent => {
-            a.outcome = failed("model", "the model did not say it was done");
-            return a;
-        }
     }
     // The repository's command runs the pull request's code: with the cleaned environment,
     // never the model's credential.
@@ -543,6 +494,56 @@ fn attempt(
         Err((stage, why)) => failed(stage, why),
     };
     a
+}
+
+/// What the report of a model run means for the attempt: `None` when the run reports that the
+/// configured model resolved it, so the attempt goes on; else how it ends (a usage limit, a
+/// refused credential, an error, another model, or the model's own `UNRESOLVED`). Shared with
+/// the model stage of a Job ([`crate::repair_stage`]).
+pub(crate) fn judge(model: &str, report: &ModelReport, now: Time) -> Option<ModelOutcome> {
+    if let Some(limit) = limit_of(report) {
+        return Some(match limit {
+            Limit::Until(t) => ModelOutcome::UsageLimit {
+                until: t.max(now),
+                read: true,
+            },
+            Limit::Unknown => ModelOutcome::UsageLimit {
+                until: now + LIMIT_BACKOFF,
+                read: false,
+            },
+        });
+    }
+    if crate::model_usage::auth_failure(report) {
+        return Some(ModelOutcome::Unauthenticated {
+            why: last_lines(report.result.trim(), 1),
+        });
+    }
+    if report.is_error {
+        // Claude Code marks some failures (a failed login) with the subtype "success": the
+        // answer is what says what went wrong.
+        let answer = last_lines(report.result.trim(), 1);
+        let why = match (report.subtype.as_str(), answer.is_empty()) {
+            ("" | "success", true) => "the run ended in an error".to_string(),
+            ("" | "success", false) => format!("the run ended in an error: {answer}"),
+            (sub, true) => format!("the run ended with {sub}"),
+            (sub, false) => format!("the run ended with {sub}: {answer}"),
+        };
+        return Some(failed("model", why));
+    }
+    if !model_matches(model, &report.model) {
+        return Some(failed(
+            "model",
+            format!(
+                "the run used {:?}, not the configured {model:?}",
+                report.model
+            ),
+        ));
+    }
+    match verdict(&report.result) {
+        Verdict::Resolved => None,
+        Verdict::Unresolved(why) => Some(ModelOutcome::Unresolved { why }),
+        Verdict::Silent => Some(failed("model", "the model did not say it was done")),
+    }
 }
 
 /// The one result comment of an attempt.

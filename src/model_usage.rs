@@ -4,12 +4,13 @@
 //! The cost is the one Claude Code reports (`total_cost_usd`, its list-price equivalent, also
 //! for a subscription). The price table below is used only for the estimate of a dry run.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::Time;
 
 /// Tokens of a run, summed over every model it used.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub input: u64,
     pub output: u64,
@@ -24,7 +25,7 @@ impl Usage {
 }
 
 /// The final result of a run.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelReport {
     /// The model that did the work: of the models the run used, the one that wrote the most
     /// (Claude Code may use a small model for background work). Empty when not reported.

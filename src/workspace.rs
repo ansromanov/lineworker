@@ -19,6 +19,7 @@ use crate::process::{spawn, spawn_raw};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
 
 /// How long one git command may take.
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -111,7 +112,7 @@ impl std::fmt::Debug for Remote {
 }
 
 /// How a command ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ran {
     pub ok: bool,
     pub timed_out: bool,
@@ -171,10 +172,15 @@ pub trait Workspace {
     fn special_paths(&mut self, _paths: &[String]) -> Result<Vec<String>, String> {
         Err("this workspace cannot read its files".into())
     }
+    /// A `git bundle` of HEAD without the history of `exclude` (commits or refs), to hand a
+    /// commit to another process that has those.
+    fn bundle(&mut self, _exclude: &[String]) -> Result<Vec<u8>, String> {
+        Err("this workspace cannot make a bundle".into())
+    }
 }
 
 /// The resolved merge and the state of the repository before the repository's commands ran.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seal {
     /// The tree of the resolved merge.
     pub tree: String,
@@ -196,10 +202,11 @@ impl Workspaces for LocalGits {
     }
 }
 
-/// A working copy in a fresh temporary directory, driven by the `git` binary; the directory is
-/// removed when it is dropped.
+/// A working copy driven by the `git` binary: in a fresh temporary directory, removed when it is
+/// dropped ([`LocalGit::new`]), or in a directory that outlives it ([`LocalGit::at`]).
 pub struct LocalGit {
-    root: PathBuf,
+    /// The directory removed on drop; `None` for [`LocalGit::at`].
+    root: Option<PathBuf>,
     dir: PathBuf,
     /// The home of the repository's commands, empty at the start.
     home: PathBuf,
@@ -223,13 +230,27 @@ impl LocalGit {
         let (dir, home) = (root.join("work"), root.join("home"));
         let made = std::fs::create_dir(&dir).and_then(|()| std::fs::create_dir(&home));
         let ws = LocalGit {
-            root,
+            root: Some(root),
             dir,
             home,
             remote: None,
         };
         made.map_err(|e| format!("cannot create a workspace: {e}"))?;
         Ok(ws)
+    }
+
+    /// A working copy in `dir` (made by an earlier stage of a Job, or empty), with `home` as the
+    /// home of git and of the repository's commands; neither is removed when it is dropped.
+    pub fn at(dir: &Path, home: &Path) -> Result<LocalGit, String> {
+        std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::create_dir_all(home))
+            .map_err(|e| format!("cannot open the working copy: {e}"))?;
+        Ok(LocalGit {
+            root: None,
+            dir: dir.to_path_buf(),
+            home: home.to_path_buf(),
+            remote: None,
+        })
     }
 
     /// The state the repository's commands must not change.
@@ -317,7 +338,9 @@ impl LocalGit {
 impl Drop for LocalGit {
     fn drop(&mut self) {
         // Only the directory this workspace created.
-        let _ = std::fs::remove_dir_all(&self.root);
+        if let Some(root) = &self.root {
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 }
 
@@ -543,6 +566,18 @@ impl Workspace for LocalGit {
         Ok(left)
     }
 
+    fn bundle(&mut self, exclude: &[String]) -> Result<Vec<u8>, String> {
+        let file = self.home.join("lineworker.bundle");
+        let path = file.to_string_lossy().into_owned();
+        let mut args = vec!["bundle", "create", "--quiet", path.as_str(), "HEAD"];
+        let excluded: Vec<String> = exclude.iter().map(|e| format!("^{e}")).collect();
+        args.extend(excluded.iter().map(String::as_str));
+        self.git_ok(&args, false)?;
+        let bytes = std::fs::read(&file).map_err(|e| format!("cannot read the bundle: {e}"));
+        let _ = std::fs::remove_file(&file);
+        bytes
+    }
+
     fn special_paths(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
         if paths.is_empty() {
             return Ok(Vec::new());
@@ -595,4 +630,4 @@ pub(crate) fn clean_env(cmd: &mut Command) {
 
 #[cfg(test)]
 #[path = "workspace_test.rs"]
-mod tests;
+pub(crate) mod tests;

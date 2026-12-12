@@ -225,7 +225,7 @@ fn job(case: Case) -> Value {
         RepairRunner::KubernetesJob(c) => c.clone(),
         RepairRunner::Local => panic!("local"),
     };
-    let spec = job_task(&t, &remote()).unwrap();
+    let spec = job_task(&t, &remote(), true).unwrap();
     manifest(&job_name(&t.repo, t.number, 1_800_000_000), &config, &spec).unwrap()
 }
 
@@ -274,19 +274,22 @@ fn the_job_runs_the_attempt_in_stages_and_only_the_last_one_reports() {
         assert_eq!(c["command"][2], c["name"]);
         assert_eq!(c["terminationMessagePolicy"], "FallbackToLogsOnError");
     }
-    // Without a model there is no model stage.
-    let mut t = task(Case::Conflict);
-    t.config.model = None;
-    let RepairRunner::KubernetesJob(mut config) = t.config.runner.clone() else {
+    // A repair without a model, in a repository that also repairs with one: no model stage and
+    // no model credential.
+    let t = task(Case::Conflict);
+    assert!(t.config.model.is_some());
+    let RepairRunner::KubernetesJob(config) = t.config.runner.clone() else {
         panic!("local")
     };
-    config.model_secret = None;
-    let j = manifest("n", &config, &job_task(&t, &remote()).unwrap()).unwrap();
+    let spec = job_task(&t, &remote(), false).unwrap();
+    assert!(spec.model.is_none());
+    let j = manifest("n", &config, &spec).unwrap();
     let names: Vec<&str> = containers(&j)
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["fetch", "commands", "finish"]);
+    assert!(!j.to_string().contains("model-credential"));
 }
 
 #[test]
@@ -425,7 +428,7 @@ fn the_job_receives_no_credential_and_only_the_allowed_environment() {
 #[test]
 fn the_task_carries_what_the_stages_need_and_no_credential() {
     let t = task(Case::RedChecks);
-    let spec = job_task(&t, &remote()).unwrap();
+    let spec = job_task(&t, &remote(), true).unwrap();
     assert_eq!(spec.version, TASK_VERSION);
     assert_eq!(spec.url, "https://github.com/acme/shop.git");
     assert_eq!(
@@ -454,10 +457,14 @@ fn the_task_carries_what_the_stages_need_and_no_credential() {
 fn a_remote_with_credentials_in_its_address_or_a_task_too_large_is_refused() {
     let t = task(Case::Conflict);
     let leaky = Remote::new("https://x-access-token:abc@github.com/acme/shop.git", None);
-    assert!(job_task(&t, &leaky).unwrap_err().contains("credentials"));
+    assert!(
+        job_task(&t, &leaky, true)
+            .unwrap_err()
+            .contains("credentials")
+    );
     let mut big = task(Case::RedChecks);
     big.logs[0].log = "x".repeat(MAX_TASK_BYTES);
-    let spec = job_task(&big, &remote()).unwrap();
+    let spec = job_task(&big, &remote(), true).unwrap();
     let RepairRunner::KubernetesJob(config) = big.config.runner.clone() else {
         panic!("local")
     };

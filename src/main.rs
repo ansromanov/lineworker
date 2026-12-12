@@ -17,6 +17,7 @@ use std::collections::HashMap;
 const USAGE: &str = "usage: lineworker scan (--github | --gitea) OWNER/REPO [--config FILE]
        lineworker run --config FILE [--apply] [--metrics-file PATH]
        lineworker serve --config FILE [--apply] [--interval 5m] [--listen ADDR] [--allow-remote]
+       lineworker repair-job (fetch | model | commands | finish)
        lineworker [--version | --help]
 
 scan    What lineworker would do about each open pull request of a repository: which are
@@ -44,7 +45,11 @@ run     For every repository of the configuration: the report of scan, then what
 serve   The same pass every --interval (default 5m; the configuration is read again each
         time) and, on --listen (default 127.0.0.1:9464), /metrics (Prometheus), /healthz and
         a page. A non-loopback address needs --allow-remote: the page has no authentication
-        of its own. See docs/adr/0002-observability-and-serve-mode.md.";
+        of its own. See docs/adr/0002-observability-and-serve-mode.md.
+
+repair-job  One stage of a repair inside a Kubernetes Job that lineworker started; the task is
+        read from LINEWORKER_TASK. Not for use by hand (see docs/design.md, \"An isolated
+        runner\").";
 
 /// A forge lineworker reads from and writes to.
 trait Adapter: Forge + Writer {}
@@ -82,6 +87,13 @@ fn main() -> ExitCode {
                 }
             }
         }
+        ["repair-job", stage] => match lineworker::repair_stage::main(stage) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("lineworker repair-job: {e}");
+                ExitCode::from(1)
+            }
+        },
         ["scan", forge, repo, rest @ ..] if matches!(*forge, "--github" | "--gitea") => {
             let setup = (|| {
                 let config = match rest {

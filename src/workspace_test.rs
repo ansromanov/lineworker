@@ -3,11 +3,11 @@ use std::path::Path;
 use std::process::Command;
 
 use super::*;
-use crate::process::{TAIL, Tail};
-use std::time::Instant;
 use crate::act::{Write, Writer};
+use crate::process::{TAIL, Tail};
 use crate::repair::{Task, run};
 use crate::repair_decide::RepairSection;
+use std::time::Instant;
 
 #[test]
 fn the_token_goes_only_into_the_environment_of_git_and_is_redacted() {
@@ -79,7 +79,7 @@ fn a_command_runs_with_a_timeout_and_without_lineworker_s_secrets() {
 }
 
 /// Runs git in `dir` for the test's own setup.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(args)
@@ -103,7 +103,7 @@ fn write(dir: &Path, file: &str, text: &str) {
 /// A bare remote with `main` and `feat`, both changing `Cargo.lock` (a conflict) and each
 /// adding a file of its own, plus `other.txt` changed on both when `other` is set. The head of
 /// `feat`.
-fn remote_with_conflict(root: &Path, other: bool) -> String {
+pub(crate) fn remote_with_conflict(root: &Path, other: bool) -> String {
     let bare = root.join("remote.git");
     let seed = root.join("seed");
     std::fs::create_dir_all(&bare).unwrap();
@@ -156,7 +156,7 @@ impl Writer for Comments {
     }
 }
 
-fn task(head: &str, fast_check: &str) -> Task {
+pub(crate) fn task(head: &str, fast_check: &str) -> Task {
     let sh = |s: &str| vec!["sh".to_string(), "-c".to_string(), s.to_string()];
     Task {
         repo: "acme/shop".into(),
@@ -181,7 +181,7 @@ fn task(head: &str, fast_check: &str) -> Task {
 }
 
 /// A fresh directory for one test.
-fn scratch(name: &str) -> std::path::PathBuf {
+pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("lineworker-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
