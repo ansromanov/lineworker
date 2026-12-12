@@ -196,6 +196,14 @@ fn stuck(pr: &PullRequest, class: Class, config: &Config, now: Time) -> (Class, 
     }
 }
 
+/// How many characters of the title a notice carries; the link has the rest.
+const NOTICE_TITLE: usize = 60;
+
+/// The title cut short, so that chappe's limit cuts the text after it, not the reason.
+fn title_of(pr: &PullRequest) -> String {
+    crate::chappe::shorten(&pr.title, NOTICE_TITLE)
+}
+
 /// The notice to the author's working session, then the record that starts the wait. `then`
 /// is what lineworker writes itself once the wait is over, to say so.
 fn notify_author(
@@ -230,7 +238,7 @@ fn notify_author(
                 pull: format!("{}#{}", to.repo, pr.number),
                 head: pr.head.clone(),
                 reason: Reason::of(class),
-                what: format!("pull request #{} {:?}: {stuck}", pr.number, pr.title),
+                what: format!("pull request #{} {:?}: {stuck}", pr.number, title_of(pr)),
                 why: format!(
                     "you work on its branch `{}`; lineworker leaves it alone until {until}, then \
                      it will {intent} unless something changes",
@@ -304,7 +312,8 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
                 reason: Reason::NotMerging,
                 what: format!(
                     "pull request #{} {:?} needs a person: {why}",
-                    pr.number, pr.title
+                    pr.number,
+                    title_of(pr)
                 ),
                 why: format!(
                     "lineworker gives up on it: it commented and is adding the label {:?}, and \

@@ -126,7 +126,7 @@ pub const NOTICE_LIMIT: usize = 600;
 const NOTICE_OVERHEAD: usize = 60;
 
 /// Cuts `text` to `max` characters, ending with an ellipsis when it was cut.
-fn shorten(text: &str, max: usize) -> String {
+pub(crate) fn shorten(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }

@@ -416,3 +416,96 @@ fn a_long_what_keeps_the_room_a_short_why_does_not_need() {
     );
     assert!(what.ends_with('…'));
 }
+
+/// Every notice the planner writes for a stuck pull request with a very long title and branch,
+/// sent through chappe: what chappe would count must fit, and the link must be whole.
+fn planned_notices(title: &str, branch: &str, author: Option<&str>) -> Vec<Notice> {
+    use crate::act::{Abilities, Write, plan};
+    use crate::decide::{Config, NotifyTo, decide};
+    use crate::model::{Mergeable, tests::pull};
+    let config = Config {
+        notify: Some(NotifyTo {
+            project: "shop".into(),
+            repo: "acme/shop".into(),
+        }),
+        ..Config::default()
+    };
+    let mut pr = pull(1_800_000_000);
+    pr.mergeable = Mergeable::Conflict;
+    pr.title = title.to_string();
+    pr.head_branch = branch.to_string();
+    pr.author_session = author.map(str::to_string);
+    pr.url = "https://github.com/acme/shop/pull/7".into();
+    let decision = decide(&pr, &Default::default(), 1_800_007_200, &config);
+    let can = Abilities {
+        queue: true,
+        rerun: true,
+    };
+    plan(&pr, &decision, can, &config, 1_800_007_200)
+        .into_iter()
+        .filter_map(|w| match w {
+            Write::Notice { notice, .. } => Some(notice),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn planned_notices_for_a_long_title_and_branch_fit_chappes_limit_with_the_link() {
+    let title = format!(
+        "fix(ядро): \"{}\" — «долгий» заголовок",
+        "очень длинный ".repeat(22)
+    );
+    assert!(title.chars().count() > 300);
+    let branch = format!("feature/{}", "ветка-".repeat(30));
+    for author in [None, Some("dev-2")] {
+        let notices = planned_notices(&title, &branch, author);
+        assert!(!notices.is_empty());
+        for n in notices {
+            let to = n.to.clone();
+            let fake = Fake::answering(&[
+                registered("steward-1a2b"),
+                (201, json!({"id": 1, "receivers": [], "route": "owner"})),
+            ]);
+            Chappe::new(&fake).notice(&n).unwrap();
+            let body = fake.requests.borrow()[1].2.clone().unwrap();
+            assert!(
+                counted(&body) <= NOTICE_LIMIT,
+                "{to:?}: {} characters",
+                counted(&body)
+            );
+            assert_eq!(body["link"], json!("https://github.com/acme/shop/pull/7"));
+        }
+    }
+}
+
+#[test]
+fn the_title_is_cut_before_the_reason_the_pull_request_is_stuck() {
+    let title = "очень длинный ".repeat(30);
+    let notices = planned_notices(&title, "fix/x", Some("dev-2"));
+    let what = &notices[0].what;
+    assert!(what.contains("conflict for"), "{what}");
+    assert!(
+        what.chars().count() < 200,
+        "{} characters",
+        what.chars().count()
+    );
+}
+
+#[test]
+fn when_the_address_and_link_leave_no_room_the_text_is_empty_not_over_the_limit() {
+    // Address and link take 560 of the 566 characters chappe leaves for text.
+    let mut tight = notice(To::Branch("b".repeat(500)));
+    tight.link = Some(format!(
+        "https://github.com/acme/shop/pull/{}",
+        "7".repeat(20)
+    ));
+    let fake = Fake::answering(&[
+        registered("steward-1a2b"),
+        (201, json!({"id": 1, "receivers": [], "route": "owner"})),
+    ]);
+    Chappe::new(&fake).notice(&tight).unwrap();
+    let body = fake.requests.borrow()[1].2.clone().unwrap();
+    assert!(counted(&body) <= NOTICE_LIMIT, "{}", counted(&body));
+    assert!(body["what"].as_str().unwrap().chars().count() <= 6);
+}
