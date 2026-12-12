@@ -234,8 +234,10 @@ fn fit(what: &str, why: &str, room: usize) -> (String, String) {
 /// What a notice is sent as: the address, the texts and the link, cut so that the text chappe
 /// composes is at most `NOTICE_LIMIT` characters whatever the address and the link are.
 /// Last resorts, in order: the link (the pull request line names the pull request), then the
-/// branch address (the notice goes to the owner and `what` names the branch).
-fn shaped(n: &Notice, to: &str) -> (String, String, String, Option<String>) {
+/// branch address (the notice goes to the owner and `what` names the branch). chappe takes
+/// `owner` for a hand-over only, so any other notice that still does not fit is not sent: the
+/// error says so and the report shows it.
+fn shaped(n: &Notice, to: &str) -> Result<(String, String, String, Option<String>), String> {
     let branch = matches!(n.to, To::Branch(_));
     let room = |link: Option<&str>, address: Option<&str>| {
         NOTICE_LIMIT.saturating_sub(composed(n, "", "", link, address).chars().count())
@@ -247,15 +249,21 @@ fn shaped(n: &Notice, to: &str) -> (String, String, String, Option<String>) {
         let room = room(link, address);
         if room >= 2 {
             let (what, why) = fit(&n.what, &n.why, room);
-            return (to.to_string(), what, why, link.map(str::to_string));
+            return Ok((to.to_string(), what, why, link.map(str::to_string)));
         }
+    }
+    if n.reason != Reason::HandedOver {
+        return Err(format!(
+            "the branch name is too long for a notice within chappe's {NOTICE_LIMIT} characters, \
+             and chappe takes `owner` for a hand-over only: not sent"
+        ));
     }
     let what = match &n.to {
         To::Branch(b) => format!("for branch {b}: {}", n.what),
         To::Session(_) => n.what.clone(),
     };
     let (what, why) = fit(&what, &n.why, room(None, None).max(2));
-    ("owner".to_string(), what, why, None)
+    Ok(("owner".to_string(), what, why, None))
 }
 
 /// The chappe notifier.
@@ -349,7 +357,7 @@ impl<H: Http> Notifier for Chappe<H> {
             To::Session(handle) => handle.clone(),
             To::Branch(branch) => format!("branch:{}/{branch}", notice.project),
         };
-        let (to, what, why, link) = shaped(notice, &to);
+        let (to, what, why, link) = shaped(notice, &to)?;
         let mut body = json!({
             "handle": "",
             "kind": "notice",

@@ -569,15 +569,25 @@ fn a_notice_that_leaves_no_room_for_text_drops_the_link_first() {
 }
 
 #[test]
-fn a_branch_too_long_for_any_text_sends_the_notice_to_the_owner_and_names_it() {
-    let branch = "b".repeat(700);
-    let mut absurd = notice(To::Branch(branch.clone()));
-    absurd.what = "the required check `test` failed".into();
-    let body = posted(&absurd);
-    assert_eq!(body["to"], json!("owner"));
-    assert!(body.get("link").is_none() || body["link"].is_string());
-    assert!(counted(&body) <= NOTICE_LIMIT, "{}", counted(&body));
-    assert!(body["what"].as_str().unwrap().starts_with("for branch bbb"));
+fn a_notice_that_is_no_hand_over_never_goes_to_the_owner_for_a_branch_too_long_for_any_text() {
+    use Reason::*;
+    for reason in [ChecksRed, MainRed, ReviewThreads, NotMerging] {
+        let mut absurd = notice(To::Branch("b".repeat(700)));
+        absurd.reason = reason;
+        let fake = Fake::answering(&[
+            registered("steward-1a2b"),
+            (201, json!({"id": 1, "receivers": [], "route": "owner"})),
+        ]);
+        let error = Chappe::new(&fake).notice(&absurd).unwrap_err();
+        assert!(error.contains("too long"), "{error}");
+        let requests = fake.requests.borrow();
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.2.as_ref().is_none_or(|b| b["to"] != json!("owner"))),
+            "{requests:?}"
+        );
+    }
 }
 
 /// A hand-over to a branch, with room used up to the last character.
