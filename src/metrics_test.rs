@@ -197,3 +197,108 @@ fn a_finished_pass_moves_the_success_timestamp_only_when_it_is_ok() {
         2_000_000_000.0
     );
 }
+
+#[test]
+fn an_endpoint_is_a_template_without_owners_repositories_numbers_or_commits() {
+    for (method, path, want) in [
+        (
+            "GET",
+            "/repos/acme/shop/branch_protections/main",
+            "GET /repos/{r}/branch_protections/{branch}",
+        ),
+        (
+            "GET",
+            "/repos/acme/shop/branch_protections/feat/x",
+            "GET /repos/{r}/branch_protections/{branch}",
+        ),
+        (
+            "GET",
+            "/repos/acme/shop/rules/branches/main",
+            "GET /repos/{r}/rules/branches/{branch}",
+        ),
+        ("GET", "/repos/acme/shop", "GET /repos/{r}"),
+        (
+            "GET",
+            "/repos/acme/shop/commits/0123456789abcdef0123456789abcdef01234567/status",
+            "GET /repos/{r}/commits/{sha}/status",
+        ),
+        (
+            "GET",
+            "/repos/acme/shop/commits?sha=main&limit=30",
+            "GET /repos/{r}/commits",
+        ),
+        (
+            "GET",
+            "/repos/acme/shop/git/commits/abc1234",
+            "GET /repos/{r}/git/commits/{sha}",
+        ),
+        (
+            "GET",
+            "/repos/acme/shop/issues/12/comments?&limit=50&page=2",
+            "GET /repos/{r}/issues/{n}/comments",
+        ),
+        (
+            "POST",
+            "/repos/acme/shop/pulls/12/merge",
+            "POST /repos/{r}/pulls/{n}/merge",
+        ),
+        (
+            "GET",
+            "/repos/acme/shop/actions/jobs/99/logs",
+            "GET /repos/{r}/actions/jobs/{n}/logs",
+        ),
+        (
+            "POST",
+            "https://api.github.com/repos/acme/shop/issues/7/labels",
+            "POST /repos/{r}/issues/{n}/labels",
+        ),
+        (
+            "POST",
+            "https://ghe.example/api/v3/repos/acme/shop/issues/7/labels",
+            "POST /repos/{r}/issues/{n}/labels",
+        ),
+        ("POST", "https://api.github.com/graphql", "POST /graphql"),
+        ("GET", "/user", "GET /user"),
+        (
+            "GET",
+            "/users/Acme.Org/repos?type=owner",
+            "GET /users/{owner}/repos",
+        ),
+        (
+            "GET",
+            "/orgs/acme/repos?type=all",
+            "GET /orgs/{owner}/repos",
+        ),
+        (
+            "POST",
+            "/app/installations/123/access_tokens",
+            "POST /app/installations/{n}/access_tokens",
+        ),
+        // A segment that is not a plain word never becomes part of the label.
+        ("GET", "/weird/Some.Thing/x", "GET /weird/{x}/x"),
+    ] {
+        assert_eq!(endpoint(method, path), want, "{path}");
+    }
+}
+
+#[test]
+fn only_forbidden_and_not_found_answers_are_counted_by_endpoint() {
+    let seen = |s: &str| {
+        global().sum(
+            FORGE_REFUSED,
+            &[
+                ("forge", "endpoint-test"),
+                ("status", s),
+                ("endpoint", "GET /repos/{r}/branch_protections/{branch}"),
+            ],
+        )
+    };
+    let path = "/repos/acme/shop/branch_protections/main";
+    for status in [200, 304, 403, 403, 404, 500] {
+        refused("endpoint-test", "GET", path, status);
+    }
+    assert_eq!(
+        (seen("403"), seen("404"), seen("200"), seen("500")),
+        (2.0, 1.0, 0.0, 0.0)
+    );
+}

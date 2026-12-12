@@ -44,6 +44,7 @@ A pass is `ok` when it ran to the end and no repository failed, `failed` otherwi
 | `lineworker_pull_requests` | gauge | `repo`, `class` |
 | `lineworker_actions_total` | counter | `action`, `outcome` (planned, done, refused, failed, skipped_budget, skipped_quiet) |
 | `lineworker_forge_requests_total` | counter | `forge`, `status`, `conditional` (hit, miss, none) |
+| `lineworker_forge_requests_refused_total` | counter | `forge`, `status` (403, 404), `endpoint` (a path template, issue #140) |
 | `lineworker_rate_limit_remaining` | gauge | `forge`, `owner` |
 | `lineworker_rate_limit_waits_total` | counter | `forge`, `outcome` (waited, too_long) |
 | `lineworker_notifications_total` | counter | `notifier` (chappe, webhook), `outcome` |

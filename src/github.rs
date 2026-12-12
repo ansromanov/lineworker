@@ -140,6 +140,7 @@ impl GitHub {
             .map_err(|e| format!("{method} {url}: {e}"))?;
         let status = res.status().as_u16();
         crate::metrics::request("github", status, crate::metrics::Conditional::None);
+        crate::metrics::refused("github", method, url, status);
         let text = res.body_mut().read_to_string().unwrap_or_default();
         let answer = serde_json::from_str(&text).unwrap_or(Value::Null);
         if !(200..300).contains(&status) {
@@ -344,6 +345,7 @@ impl Forge for GitHub {
             res.status().as_u16(),
             crate::metrics::Conditional::None,
         );
+        crate::metrics::refused("github", "GET", &path, res.status().as_u16());
         if !res.status().is_success() {
             return None;
         }

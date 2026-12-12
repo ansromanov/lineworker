@@ -117,6 +117,7 @@ impl Gitea {
             .map_err(|e| format!("POST {path}: {e}"))?;
         let status = res.status().as_u16();
         crate::metrics::request("gitea", status, crate::metrics::Conditional::None);
+        crate::metrics::refused("gitea", "POST", path, status);
         let text = res.body_mut().read_to_string().unwrap_or_default();
         let answer = serde_json::from_str(&text).unwrap_or(Value::Null);
         if !(200..300).contains(&status) {

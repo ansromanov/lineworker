@@ -1,0 +1,269 @@
+//! The parts of the stats page that answer what the owner opens it for (issue #140): which pull
+//! requests are stuck now, and each distinct problem once instead of on every pass. Everything
+//! here is a pure function of what the passes already recorded in [`crate::stats::Stats`].
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::act::{Write, describe};
+use crate::executor::{Done, Refused};
+use crate::model::Time;
+use crate::notify::{Sent, To};
+use crate::stats::{ActionRecord, PassRecord, PullRow, RepoStatus, esc, safe_link, short};
+use crate::time::{human, utc};
+
+/// One distinct error of the passes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// The text as it was last seen.
+    pub text: String,
+    pub first: Time,
+    pub last: Time,
+    /// The passes it was seen in.
+    pub passes: usize,
+}
+
+/// What makes two errors the same problem: the text with its spacing collapsed, and without the
+/// count of `N write(s) or notice(s) failed`, which changes from pass to pass.
+pub fn problem_key(error: &str) -> String {
+    let text = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    const FAILED: &str = " write(s) or notice(s) failed";
+    if let Some(head) = text.strip_suffix(FAILED)
+        && let Some((repo, count)) = head.rsplit_once(' ')
+        && !count.is_empty()
+        && count.chars().all(|c| c.is_ascii_digit())
+    {
+        return format!("{repo}{FAILED}");
+    }
+    text
+}
+
+/// Adds the errors of `pass` to `problems` (each once per pass), keeping at most `max`: the ones
+/// seen most recently.
+pub fn track(problems: &mut BTreeMap<String, Problem>, pass: &PassRecord, max: usize) {
+    let keys: BTreeMap<String, &String> = pass.errors.iter().map(|e| (problem_key(e), e)).collect();
+    for (key, text) in keys {
+        let p = problems.entry(key).or_insert(Problem {
+            text: String::new(),
+            first: pass.at,
+            last: pass.at,
+            passes: 0,
+        });
+        p.text = short(text, 300);
+        p.last = pass.at;
+        p.passes += 1;
+    }
+    while problems.len() > max {
+        let Some(oldest) = problems
+            .iter()
+            .min_by_key(|(_, p)| p.last)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        problems.remove(&oldest);
+    }
+}
+
+/// The errors of `current` that `previous` did not have (all of them without a previous pass).
+pub fn new_errors<'a>(previous: Option<&PassRecord>, current: &'a PassRecord) -> Vec<&'a str> {
+    let before: BTreeSet<String> = previous
+        .map(|p| p.errors.iter().map(|e| problem_key(e)).collect())
+        .unwrap_or_default();
+    current
+        .errors
+        .iter()
+        .filter(|e| !before.contains(&problem_key(e)))
+        .map(String::as_str)
+        .collect()
+}
+
+/// A stuck pull request and the last thing lineworker did about it.
+pub struct Attention<'a> {
+    pub repo: &'a str,
+    pub pull: &'a PullRow,
+    pub last: Option<&'a ActionRecord>,
+}
+
+/// The stuck pull requests of every repository, stuck longest first (unknown age last).
+pub fn needs_attention<'a>(
+    repos: &'a BTreeMap<String, RepoStatus>,
+    actions: &'a VecDeque<ActionRecord>,
+) -> Vec<Attention<'a>> {
+    let mut rows: Vec<Attention> = repos
+        .iter()
+        .flat_map(|(repo, r)| {
+            r.pulls.iter().map(move |pull| Attention {
+                repo,
+                pull,
+                last: actions
+                    .iter()
+                    .rev()
+                    .find(|a| a.number == pull.number && a.repo == *repo),
+            })
+        })
+        .collect();
+    rows.sort_by_key(|a| (a.pull.since.is_none(), a.pull.since));
+    rows
+}
+
+/// Who a batch of writes told. `sent` is what the notifier said about the notice, when it was
+/// sent; without it (a dry run, a notice that failed) the addressee is the planned one: the
+/// session the notice is for, the working session the planner found on the branch
+/// (`session`), or the owner when nobody works there.
+pub fn addressee(writes: &[Write], session: Option<&str>, sent: Option<Sent>) -> Option<String> {
+    let to = writes.iter().find_map(|w| match w {
+        Write::Notice { notice, .. } => Some(&notice.to),
+        _ => None,
+    })?;
+    let handle = match to {
+        To::Session(handle) => Some(handle.as_str()),
+        To::Branch(_) => session,
+    };
+    Some(match (sent, handle) {
+        (Some(Sent::Owner), Some(h)) if matches!(to, To::Session(_)) => {
+            format!("owner: session {h} is gone")
+        }
+        (Some(Sent::Owner), _) | (None, None) => "owner: nobody on the branch".to_string(),
+        (Some(Sent::Nobody), _) => "nobody: no one to deliver to".to_string(),
+        (Some(Sent::AlreadyTold), _) => "nobody now: told before".to_string(),
+        (Some(Sent::Session) | None, Some(h)) => format!("session {h}"),
+        (Some(Sent::Session), None) => "a session on the branch".to_string(),
+    })
+}
+
+/// What the notifier said about the notice of a batch that ran: its line is exactly
+/// `did <the notice> (<what became of it>)`, written by [`crate::act::execute`].
+pub fn sent_of(writes: &[Write], result: &Result<Done, Refused<'_>>) -> Option<Sent> {
+    let (lines, _) = result.as_ref().ok()?;
+    writes.iter().zip(lines).find_map(|(w, line)| {
+        let Write::Notice { .. } = w else {
+            return None;
+        };
+        [Sent::Session, Sent::Owner, Sent::Nobody, Sent::AlreadyTold]
+            .into_iter()
+            .find(|s| *line == format!("did {} ({})", describe(w), s.describe()))
+    })
+}
+
+/// Why a batch failed: the parts that failed without stopping the rest (their lines start with
+/// `failed to `; a label left out for a configuration problem is not a failure), then the error
+/// of the write that stopped the rest.
+pub fn reason_of(result: &Result<Done, Refused<'_>>) -> Option<String> {
+    let ((lines, _), stopped) = match result {
+        Ok(done) => (done, None),
+        Err(r) => (&r.done, Some(r.error.as_str())),
+    };
+    let failed: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.starts_with("failed to "))
+        .chain(stopped)
+        .collect();
+    (!failed.is_empty()).then(|| failed.join("; "))
+}
+
+fn pull_link(repo: &str, number: u64, url: &str) -> String {
+    let code = format!("<code>{}</code>", esc(repo));
+    match (number, safe_link(url)) {
+        (0, _) => code,
+        (n, Some(url)) => format!("{code} <a href=\"{}\">#{n}</a>", esc(url)),
+        (n, None) => format!("{code} #{n}"),
+    }
+}
+
+fn bad(text: &str) -> String {
+    format!("<span class=\"bad\">{}</span>", esc(text))
+}
+
+/// The rows of "Needs attention now".
+pub fn attention_rows(rows: &[Attention], now: Time) -> Vec<Vec<String>> {
+    rows.iter()
+        .map(|a| {
+            let age = a
+                .pull
+                .since
+                .map(|s| format!("{} (since {})", human(now - s), esc(&utc(s))))
+                .unwrap_or_default();
+            let (last, to) = match a.last {
+                None => ("none yet".to_string(), String::new()),
+                Some(l) => {
+                    let mut last = format!(
+                        "{}: {} — {}",
+                        esc(&utc(l.at)),
+                        esc(&short(&l.what, 120)),
+                        esc(&l.outcome)
+                    );
+                    if let Some(r) = &l.reason {
+                        last.push_str(&format!("<br>{}", bad(&short(r, 300))));
+                    }
+                    (last, l.to.as_deref().map(esc).unwrap_or_default())
+                }
+            };
+            vec![
+                pull_link(a.repo, a.pull.number, &a.pull.url),
+                esc(&short(&a.pull.title, 80)),
+                esc(&a.pull.class),
+                age,
+                last,
+                to,
+            ]
+        })
+        .collect()
+}
+
+/// The rows of "Problems": the ones of the last pass first, then by when they were last seen.
+pub fn problem_rows(
+    problems: &BTreeMap<String, Problem>,
+    last_pass: Option<Time>,
+) -> Vec<Vec<String>> {
+    let mut list: Vec<&Problem> = problems.values().collect();
+    list.sort_by_key(|p| (std::cmp::Reverse(p.last), std::cmp::Reverse(p.passes)));
+    list.iter()
+        .map(|p| {
+            let now = Some(p.last) == last_pass;
+            vec![
+                if now { bad(&p.text) } else { esc(&p.text) },
+                esc(&utc(p.first)),
+                if now {
+                    "in the last pass".to_string()
+                } else {
+                    esc(&utc(p.last))
+                },
+                p.passes.to_string(),
+            ]
+        })
+        .collect()
+}
+
+/// The rows of the passes, newest first, with only the errors that were new in each.
+pub fn pass_rows(passes: &VecDeque<PassRecord>) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = passes
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let previous = i.checked_sub(1).and_then(|j| passes.get(j));
+            let new = new_errors(previous, p)
+                .into_iter()
+                .map(bad)
+                .collect::<Vec<_>>()
+                .join("<br>");
+            vec![
+                esc(&utc(p.at)),
+                format!("{:.1} s", p.seconds),
+                p.repositories.to_string(),
+                if p.failed > 0 {
+                    format!("<span class=\"bad\">{}</span>", p.failed)
+                } else {
+                    "0".into()
+                },
+                new,
+            ]
+        })
+        .collect();
+    rows.reverse();
+    rows
+}
+
+#[cfg(test)]
+#[path = "stats_view_test.rs"]
+mod tests;
