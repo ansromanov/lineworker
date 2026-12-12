@@ -145,7 +145,10 @@ fn a_notice_registers_the_steward_once_and_says_where_it_went() {
     );
     assert_eq!(
         requests[0].2,
-        Some(json!({"roles": ["steward"], "project": "shop"}))
+        Some(json!({
+            "roles": ["steward"], "project": "shop",
+            "name": "lineworker", "name_by_hand": true
+        }))
     );
     assert_eq!(requests[1].1, "/v1/messages");
     assert_eq!(
@@ -235,6 +238,99 @@ fn a_steward_of_another_project_registers_again() {
 }
 
 #[test]
+fn passes_share_one_steward_handle_while_the_process_lives() {
+    let handles = StewardSlot::default();
+    let sent = (201, json!({"receivers": [{"handle": "dev-2"}]}));
+    let first = Fake::answering(&[registered("steward-1"), sent.clone()]);
+    let second = Fake::answering(std::slice::from_ref(&sent));
+    let n = notice(To::Session("dev-2".into()));
+    // Two passes: each builds its own client, as `pass` in main.rs does.
+    Chappe::with_slot(&first, handles.clone(), "https://c\ntoken")
+        .notice(&n)
+        .unwrap();
+    Chappe::with_slot(&second, handles, "https://c\ntoken")
+        .notice(&n)
+        .unwrap();
+    let requests = second.requests.borrow();
+    assert_eq!(requests.len(), 1, "the second pass registers nothing");
+    assert_eq!(
+        requests[0].2.as_ref().unwrap()["handle"],
+        json!("steward-1")
+    );
+}
+
+#[test]
+fn a_changed_service_or_identity_does_not_reuse_the_handle() {
+    let handles = StewardSlot::default();
+    let sent = (201, json!({"receivers": [{"handle": "dev-2"}]}));
+    let first = Fake::answering(&[registered("steward-1"), sent.clone()]);
+    let second = Fake::answering(&[registered("steward-2"), sent]);
+    let n = notice(To::Session("dev-2".into()));
+    Chappe::with_slot(&first, handles.clone(), "https://a\ntoken")
+        .notice(&n)
+        .unwrap();
+    // The configuration changed between passes: same project, another URL.
+    Chappe::with_slot(&second, handles, "https://b\ntoken")
+        .notice(&n)
+        .unwrap();
+    let requests = second.requests.borrow();
+    assert_eq!(requests[0].1, "/v1/sessions", "registers anew");
+    assert_eq!(
+        requests[1].2.as_ref().unwrap()["handle"],
+        json!("steward-2")
+    );
+}
+
+#[test]
+fn a_dropped_steward_registers_again_under_the_same_name() {
+    let fake = Fake::answering(&[
+        registered("steward-1"),
+        (
+            410,
+            json!({"error": "the session has ended; register again"}),
+        ),
+        registered("steward-2"),
+        (201, json!({"receivers": [{"handle": "dev-2"}]})),
+        (201, json!({"receivers": [{"handle": "dev-2"}]})),
+    ]);
+    let chappe = Chappe::new(&fake);
+    let n = notice(To::Session("dev-2".into()));
+    // The first send finds the session gone; the notice is sent again from the new one.
+    assert_eq!(chappe.notice(&n), Ok(Sent::Session));
+    // The new handle is kept: no third registration.
+    assert_eq!(chappe.notice(&n), Ok(Sent::Session));
+    let requests = fake.requests.borrow();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[0].2, requests[2].2, "same name and project");
+    assert_eq!(requests[2].2.as_ref().unwrap()["name"], json!("lineworker"));
+    assert_eq!(
+        requests[3].2.as_ref().unwrap()["handle"],
+        json!("steward-2")
+    );
+    assert_eq!(
+        requests[4].2.as_ref().unwrap()["handle"],
+        json!("steward-2")
+    );
+}
+
+#[test]
+fn a_session_chappe_does_not_know_is_dropped_too_but_a_gone_receiver_is_not() {
+    let fake = Fake::answering(&[
+        registered("steward-1"),
+        (404, json!({"error": "no such session"})),
+        registered("steward-2"),
+        (409, json!({"error": "dev-2 has ended"})),
+    ]);
+    let chappe = Chappe::new(&fake);
+    // 404 re-registers; the retry's 409 is the receiver and is not retried.
+    assert_eq!(
+        chappe.notice(&notice(To::Session("dev-2".into()))),
+        Ok(Sent::Nobody)
+    );
+    assert_eq!(fake.requests.borrow().len(), 4);
+}
+
+#[test]
 fn query_values_are_percent_encoded() {
     assert_eq!(encode("feat/a b&c=d#e%"), "feat%2Fa%20b%26c%3Dd%23e%25");
     assert_eq!(encode("fix-1.2_x~y"), "fix-1.2_x~y");
@@ -305,7 +401,10 @@ fn a_branch_is_held_by_a_steward_session_on_it_and_left() {
     );
     assert_eq!(
         requests[3].2,
-        Some(json!({"roles": ["steward"], "project": "shop"}))
+        Some(json!({
+            "roles": ["steward"], "project": "shop",
+            "name": "lineworker", "name_by_hand": true
+        }))
     );
     assert_eq!(
         requests[4].2.as_ref().unwrap()["handle"],
