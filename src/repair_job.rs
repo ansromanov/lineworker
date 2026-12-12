@@ -158,21 +158,91 @@ fn bytes(s: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(unit)
 }
 
-/// Whether `image` is pinned: by a digest (`@sha256:` and 64 hexadecimal digits), or by a tag
-/// other than `latest`. The tag is after the last `/`, so the port of a registry is no tag.
+/// Whether `image` is a reference a registry accepts and is pinned: by a digest (`@sha256:` and
+/// 64 lower-case hexadecimal digits, a tag before it allowed), or by a tag other than `latest`.
+/// The grammar of the distribution project's references: an optional registry host (a name with
+/// a `.` or a port, or `localhost`), then path components of lower-case letters and digits
+/// joined by `.`, `_`, `__` or dashes, then `:tag` (`[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`). The
+/// tag is after the last `/`, so the port of a registry is no tag.
 fn pinned(image: &str) -> bool {
-    if image.is_empty() || image.starts_with('-') || image.contains(char::is_whitespace) {
+    let (rest, digest) = match image.split_once('@') {
+        Some((rest, digest)) => (rest, Some(digest)),
+        None => (image, None),
+    };
+    if let Some(d) = digest {
+        let hex = d.strip_prefix("sha256:").unwrap_or("");
+        if hex.len() != 64
+            || !hex
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        {
+            return false;
+        }
+    }
+    let slash = rest.rfind('/').map_or(0, |i| i + 1);
+    let (name, tag) = match rest[slash..].find(':') {
+        Some(k) => (&rest[..slash + k], Some(&rest[slash + k + 1..])),
+        None => (rest, None),
+    };
+    let tag_ok = |t: &str| {
+        t.len() <= 128
+            && t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+    };
+    match (tag, digest) {
+        (Some(t), _) if !tag_ok(t) => return false,
+        (Some("latest"), None) | (None, None) => return false,
+        _ => {}
+    }
+    let mut parts: Vec<&str> = name.split('/').collect();
+    let host = parts.len() > 1 && (parts[0].contains(['.', ':']) || parts[0] == "localhost");
+    if host && !registry(parts.remove(0)) {
         return false;
     }
-    if let Some((name, digest)) = image.split_once('@') {
-        let hex = digest.strip_prefix("sha256:").unwrap_or("");
-        return !name.is_empty() && hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit());
+    parts.iter().all(|p| component(p))
+}
+
+/// A registry host as a reference names it: DNS-like labels joined by `.`, an optional port.
+fn registry(host: &str) -> bool {
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    name.split('.').all(label)
+        && port.is_none_or(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// One path component of a reference: `[a-z0-9]+` joined by `.`, `_`, `__` or dashes.
+fn component(part: &str) -> bool {
+    let alnum = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let mut runs = Vec::new();
+    let mut sep = String::new();
+    let mut word = false;
+    for c in part.chars() {
+        if alnum(c) {
+            if !word {
+                runs.push(std::mem::take(&mut sep));
+            }
+            word = true;
+        } else if "._-".contains(c) {
+            word = false;
+            sep.push(c);
+        } else {
+            return false;
+        }
     }
-    let last = image.rsplit('/').next().unwrap_or(image);
-    match last.split_once(':') {
-        Some((repo, tag)) => !repo.is_empty() && !tag.is_empty() && tag != "latest",
-        None => false,
-    }
+    // The first separator is what came before the first word: nothing.
+    word && runs.first().is_some_and(String::is_empty)
+        && runs[1..].iter().all(|s| {
+            s == "." || s == "_" || s == "__" || (!s.is_empty() && s.chars().all(|c| c == '-'))
+        })
 }
 
 /// A Kubernetes quantity as people write it: `2`, `500m`, `4Gi`, `1.5G`.
@@ -255,6 +325,12 @@ impl RunnerSection {
         else {
             return bad("has timeouts too large for a default deadline_secs".into());
         };
+        // activeDeadlineSeconds and ttlSecondsAfterFinished are an int64 and an int32.
+        if i64::try_from(deadline_secs).is_err() {
+            return bad(format!(
+                "has deadline_secs {deadline_secs}, more than Kubernetes reads"
+            ));
+        }
         if deadline_secs <= budget_secs {
             return bad(format!(
                 "has deadline_secs {deadline_secs}, not more than its commands and model may \
@@ -264,6 +340,11 @@ impl RunnerSection {
         let ttl_secs = self.ttl_secs.unwrap_or(600);
         if ttl_secs < 60 {
             return bad("has ttl_secs below 60: the result could not be read".into());
+        }
+        if i32::try_from(ttl_secs).is_err() {
+            return bad(format!(
+                "has ttl_secs {ttl_secs}, more than Kubernetes reads"
+            ));
         }
         let uid = self.uid.unwrap_or(65532);
         if uid == 0 {
@@ -405,12 +486,13 @@ fn tag(text: &str) -> u32 {
     })
 }
 
-/// The name of the Job of one attempt: `lineworker-repair-<repository tag>-<number>-<time>`
-/// (the number and the time in hexadecimal), a Kubernetes name of at most 63 characters, unique
-/// per repository, pull request and second. The Job's annotations name them for people.
+/// The name of the Job of one attempt: `lw-repair-<repository tag>-<number>-<time>` (the number
+/// and the time in hexadecimal), unique per repository, pull request and second. At most 52
+/// characters, so that the Secret of its read token ([`fetch_secret_name`]) is a DNS label too.
+/// The Job's annotations name them for people.
 pub fn job_name(repo: &str, number: u64, now: crate::model::Time) -> String {
     format!(
-        "lineworker-repair-{:08x}-{number:x}-{:x}",
+        "lw-repair-{:08x}-{number:x}-{:x}",
         tag(&repo.to_ascii_lowercase()),
         now.max(0)
     )

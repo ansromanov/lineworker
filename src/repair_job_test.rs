@@ -480,14 +480,17 @@ fn a_job_name_is_a_kubernetes_name_unique_per_attempt() {
         &c,
         &job_name("A-Very_Long/Name.With.Dots", u64::MAX, i64::MAX),
     ] {
-        assert!(n.len() <= 63, "{n}");
-        assert!(n.starts_with("lineworker-repair-"), "{n}");
-        assert!(
-            n.chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
-            "{n}"
-        );
-        assert!(!n.ends_with('-'));
+        assert!(n.starts_with("lw-repair-"), "{n}");
+        // The Job's name and its read token's Secret are both DNS labels.
+        for name in [n.clone(), fetch_secret_name(n)] {
+            assert!(name.len() <= 63, "{name}");
+            assert!(
+                name.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{name}"
+            );
+            assert!(!name.ends_with('-') && !name.starts_with('-'), "{name}");
+        }
     }
     // The repository and the pull request are in annotations, for people.
     let j = job(Case::Conflict);
@@ -597,6 +600,10 @@ fn an_image_must_be_pinned_by_a_digest_or_a_tag_other_than_latest() {
         "registry.example/acme/shop-repair:1.2".to_string(),
         "host:5000/img:v1".to_string(),
         "img:2026-12-12".to_string(),
+        "localhost:5000/team/img_x__y-z.w:V1_2.3-rc".to_string(),
+        format!("img@{DIGEST}"),
+        format!("img:{}", "t".repeat(128)),
+        "a.b-c/d---e:_tag".to_string(),
     ];
     let bad = [
         "registry.example/acme/shop-repair",
@@ -612,7 +619,25 @@ fn an_image_must_be_pinned_by_a_digest_or_a_tag_other_than_latest() {
         "",
         "-img:v1",
         "img:v 1",
+        "img:one:two",
+        "UPPER/img:v1",
+        "acme/Img:v1",
+        "acme//img:v1",
+        "/img:v1",
+        "img/:v1",
+        ":v1",
+        "img:-v1",
+        "img:.v1",
+        "acme/-img:v1",
+        "acme/img-:v1",
+        "acme/img..x:v1",
+        "host:port/img:v1",
+        "host:/img:v1",
+        "-host:5000/img:v1",
+        "img:v1@sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+        "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     ];
+    let long_tag = format!("img:{}", "t".repeat(129));
     let with = |image: &str| {
         TOML.replacen(
             &format!("image = \"registry.example/acme/shop-repair@{DIGEST}\""),
@@ -628,7 +653,7 @@ fn an_image_must_be_pinned_by_a_digest_or_a_tag_other_than_latest() {
             File::parse(&toml).err()
         );
     }
-    for image in bad {
+    for image in bad.iter().copied().chain([long_tag.as_str()]) {
         let e = error(&with(image));
         assert!(e.contains("image"), "{image}: {e}");
     }
@@ -766,4 +791,27 @@ fn a_job_runner_is_refused_on_gitea_and_a_read_token_needs_a_github_app() {
     assert!(e.contains("fetch_token") && e.contains("GitHub App"), "{e}");
     // A public repository needs no read token, and so no App.
     assert!(File::parse(&no_app.replace("fetch_token = true", "")).is_ok());
+}
+
+#[test]
+fn the_deadline_and_the_ttl_fit_the_integers_kubernetes_reads() {
+    let with = |key: &str, value: u128| {
+        TOML.replace(
+            "fetch_token = true",
+            &format!("fetch_token = true\n    {key} = {value}"),
+        )
+    };
+    // activeDeadlineSeconds is an int64, ttlSecondsAfterFinished an int32.
+    assert_eq!(
+        job_config(&with("deadline_secs", i64::MAX as u128)).deadline_secs,
+        i64::MAX as u64
+    );
+    let e = error(&with("deadline_secs", i64::MAX as u128 + 1));
+    assert!(e.contains("deadline_secs"), "{e}");
+    assert_eq!(
+        job_config(&with("ttl_secs", i32::MAX as u128)).ttl_secs,
+        i32::MAX as u64
+    );
+    let e = error(&with("ttl_secs", 2_147_483_648));
+    assert!(e.contains("ttl_secs"), "{e}");
 }

@@ -596,11 +596,14 @@ model_secret = "shop-repair-model" # a Secret with the key `token`; required wit
 ```
 
 The configuration is checked at start: an unknown kind or key, a missing namespace, an image that
-is not pinned (it needs a digest, `@sha256:` and 64 hexadecimal digits, or a tag other than
-`latest`; the tag is read after the last `/`, so `host:5000/img` has none and is refused), names
+is not a valid reference or not pinned (a digest, `@sha256:` and 64 lower-case hexadecimal
+digits, a tag before it allowed, or a tag other than `latest`; path components in lower case,
+a tag of `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`; the tag is read after the last `/`, so
+`host:5000/img` has none and is refused, `img:one:two` is refused too), names
 Kubernetes refuses, a model repair without `model_secret` (or a `model_secret` without one), a
 deadline not longer than the commands and the model may take, timeouts or sizes so large they
-cannot be added up, `uid = 0`, a TTL below 60 seconds, a CPU or memory quantity Kubernetes cannot
+cannot be added up, `uid = 0`, a TTL below 60 seconds, a deadline above what an int64 holds or a TTL above an
+int32 (the types Kubernetes reads them as), a CPU or memory quantity Kubernetes cannot
 read, or a `work_size` or `scratch_size` that is not a whole size (`10Gi`, `512Mi`, `1G`) is an
 error; `kind = "local"` takes no other key. **A Job runner on a Gitea repository is an error**: a
 Gitea token cannot yet be scoped to one repository for a Job, so repair on Gitea stays in
@@ -626,9 +629,12 @@ mounts only what it needs:
 model's report (the commands never see it), `out` the commands' results (both 64Mi); every stage
 also has a scratch emptyDir of its own (`scratch_size`) for its home and temporary files, so the
 model's home is never the commands' home. Every emptyDir has a size limit, and every container's
-ephemeral storage (request and limit) is all of them together plus 1 GiB for logs, so the pull
-request's code cannot fill the node's disk: past a limit the kubelet evicts the pod, a failed
-attempt. A credential is a file of a Secret volume with only its `token` key, mounted
+ephemeral storage (request and limit) is all of them together plus 1 GiB for logs. These limits
+are best effort: the kubelet enforces them only where it can measure the storage (local
+ephemeral storage on a supported layout, with its periodic scan or the file system's project
+quotas), and then by evicting the pod some time after a limit is passed, a failed attempt. On a
+node where it cannot measure, or between two scans, the pull request's code can still fill the
+node's disk; keep the node's ephemeral storage separate from what matters, or watch it. A credential is a file of a Secret volume with only its `token` key, mounted
 read-only (mode 0440) into the one stage that needs it, at `/var/run/lineworker/fetch` or
 `/var/run/lineworker/model`; it is never an environment variable, an argument or part of the
 task. The stage that runs the pull request's code has none: unlike in lineworker's process, it
@@ -674,7 +680,8 @@ container without privilege escalation, with all capabilities dropped and a read
 system (only the emptyDirs are writable), no host network, process namespace or path, CPU and
 memory and ephemeral-storage limits equal to the requests, `restartPolicy: Never`, `backoffLimit: 0` (a failed attempt
 is not retried by Kubernetes), `activeDeadlineSeconds` and `ttlSecondsAfterFinished`. The Job is
-named `lineworker-repair-<tag of the repository>-<number>-<time>` (hexadecimal) and annotated
+named `lw-repair-<tag of the repository>-<number>-<time>` (hexadecimal, at most 52 characters,
+so that `<job name>-fetch` is a DNS label too) and annotated
 with the repository, the pull request and the head.
 
 **Failure modes.** An attempt that fails the ordinary way (a conflict outside `regenerable`, a
@@ -749,7 +756,8 @@ policy allows, and a policy that allows public HTTPS wholesale also allows a pub
 API endpoint. It holds no credential to use there (no service-account token, no forge token). It can change the working copy, and so what
 `finish` commits, the fast check's verdict and the end of its output; lineworker checks the
 commit, not the verdict. The model stage holds the model's credential while it reads the pull
-request's text, as today (no shell, no network tools). The image is trusted: whoever can push it
+request's text, as today (no shell, no network tools). The disk limits are only as good as the
+node's measurement of ephemeral storage (see above). The image is trusted: whoever can push it
 runs code next to the model's credential. The Kubernetes node and its runtime are the boundary;
 a container escape is out of scope.
 
