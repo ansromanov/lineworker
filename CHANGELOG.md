@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.10.0 (2026-12-12)
+
+### Bug fixes
+- **chappe:** Count the notice the way chappe does and fit it exactly (#141)
+- **act:** Attempt each part of a hand-off on its own and create a missing label (#142)
+
+### Features
+- **stats:** Show stuck pull requests and each problem once (#143)
+
 ## v0.9.1 (2026-12-11)
 
 ### Bug fixes
