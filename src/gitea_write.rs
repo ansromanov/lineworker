@@ -2,8 +2,10 @@
 //! lineworker decided for (`head_commit_id`), which `gitea-mq` picks up; the plan does this only
 //! where `gitea-mq` is a required check, so Gitea cannot merge at once, and the head's statuses
 //! are read again right before, in case the queue passed it meanwhile. Labels are added by id;
-//! a label missing on the repository is an error (Gitea does not create it). Gitea 1.2x has no
-//! API to rerun an Actions job, so reruns are handed to a person.
+//! a label missing on the repository is created first (Gitea does not create it when adding),
+//! and when the token may not create it, that is a problem of the configuration
+//! ([`crate::act::CONFIG`]). Gitea 1.2x has no API to rerun an Actions job, so reruns are
+//! handed to a person.
 
 use serde_json::{Value, json};
 
@@ -17,6 +19,42 @@ pub fn label_id(labels: &[Value], name: &str) -> Option<u64> {
         .iter()
         .find(|l| l["name"].as_str() == Some(name))
         .and_then(|l| l["id"].as_u64())
+}
+
+/// The colour and description of a label lineworker creates.
+pub const LABEL_COLOR: &str = "#d93f0b";
+pub const LABEL_DESCRIPTION: &str = "lineworker handed this pull request to a person";
+
+/// The request that creates the label `name` on `repo`: path (under `/api/v1`) and body, `POST`.
+pub fn create_label_request(repo: &str, name: &str) -> (String, Value) {
+    (
+        format!("/repos/{repo}/labels"),
+        json!({"name": name, "color": LABEL_COLOR, "description": LABEL_DESCRIPTION}),
+    )
+}
+
+/// The id of the label `name` among `labels` (the repository's), created through `post` when
+/// the repository has none. A creation the forge refuses as not allowed (HTTP 4xx) is a problem
+/// of the configuration; any other error is the forge's.
+pub fn label_or_create(
+    repo: &str,
+    name: &str,
+    labels: &[Value],
+    post: &dyn Fn(&str, &Value) -> Result<Value, String>,
+) -> Result<u64, String> {
+    if let Some(id) = label_id(labels, name) {
+        return Ok(id);
+    }
+    let (path, body) = create_label_request(repo, name);
+    match post(&path, &body) {
+        Ok(created) => created["id"]
+            .as_u64()
+            .ok_or(format!("the label {name:?} was created without an id")),
+        Err(e) if e.contains(" HTTP 4") => Err(crate::act::config_problem(&format!(
+            "{repo} has no label {name:?} and the token may not create it ({e})"
+        ))),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether the queue already passed a head (its combined status): scheduling a merge would
@@ -68,7 +106,9 @@ impl Writer for Gitea {
         let label = match write {
             Write::Label { label, .. } => {
                 let labels = self.get_all(&format!("/repos/{repo}/labels?"))?;
-                label_id(&labels, label)
+                Some(label_or_create(repo, label, &labels, &|path, body| {
+                    self.post(path, body)
+                })?)
             }
             Write::Queue { head, .. } => {
                 let combined = self.get(&format!("/repos/{repo}/commits/{head}/status"))?;
@@ -94,6 +134,8 @@ impl Writer for Gitea {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
 
     #[test]
@@ -169,6 +211,67 @@ mod tests {
             checks: vec![],
         };
         assert!(requests("acme/shop", &rerun, None).is_err());
+    }
+
+    #[test]
+    fn a_missing_label_is_created_then_added_by_its_id() {
+        let name = "lineworker: needs a person";
+        assert_eq!(
+            create_label_request("acme/shop", name),
+            (
+                "/repos/acme/shop/labels".to_string(),
+                json!({"name": name, "color": LABEL_COLOR, "description": LABEL_DESCRIPTION})
+            )
+        );
+        let sent = RefCell::new(vec![]);
+        // Trimmed from the answer of `POST /repos/{repo}/labels`.
+        let created = |path: &str, body: &Value| {
+            sent.borrow_mut().push((path.to_string(), body.clone()));
+            Ok(json!({"id": 14, "name": name}))
+        };
+        let labels = [json!({"id": 3, "name": "bug"})];
+        assert_eq!(
+            label_or_create("acme/shop", name, &labels, &created),
+            Ok(14)
+        );
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[create_label_request("acme/shop", name)]
+        );
+        // A label the repository has is not created again.
+        let present = [json!({"id": 9, "name": name})];
+        sent.borrow_mut().clear();
+        assert_eq!(
+            label_or_create("acme/shop", name, &present, &created),
+            Ok(9)
+        );
+        assert!(sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_label_the_token_may_not_create_is_a_problem_of_the_configuration() {
+        let name = "lineworker: needs a person";
+        let refused = |path: &str, _: &Value| -> Result<Value, String> {
+            Err(format!(
+                "POST {path}: HTTP 403 token does not have the required scope"
+            ))
+        };
+        let error = label_or_create("acme/shop", name, &[], &refused).unwrap_err();
+        assert!(
+            error.starts_with(
+                "config: acme/shop has no label \"lineworker: needs a person\" and the token may \
+                 not create it"
+            ),
+            "{error}"
+        );
+        assert!(error.contains("HTTP 403"), "{error}");
+        // The forge failing is not the configuration: said as it is, each time.
+        let down = |path: &str, _: &Value| -> Result<Value, String> {
+            Err(format!("POST {path}: HTTP 502"))
+        };
+        let error = label_or_create("acme/shop", name, &[], &down).unwrap_err();
+        assert!(!error.starts_with("config: "), "{error}");
+        assert!(error.contains("HTTP 502"), "{error}");
     }
 
     #[test]

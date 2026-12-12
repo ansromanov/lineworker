@@ -16,6 +16,7 @@
 
 use crate::classify::{Class, State, classify};
 use crate::decide::{Action, Config, Decision, HandReason, NotifyTo};
+use crate::executor::{Done, Refused};
 use crate::forge::Forge;
 use crate::markers::marker;
 use crate::model::{CheckState, PullRequest, Time};
@@ -378,17 +379,31 @@ fn quoted(names: &[String]) -> String {
         .join(", ")
 }
 
-/// Performs the writes of one pull request in order and stops at the first that fails: the
-/// write that failed and the error. A notice that did not reach the session it was for stops the writes
-/// after it too (its record must not start a wait for nobody), without failing. On success,
-/// a line about each write performed and the number of notices that failed without stopping
-/// the writes.
+/// How a writer's error starts when the configuration, not the forge, is at fault (a label the
+/// repository lacks and the token may not create): it is said once per repository and process,
+/// not on every pass.
+pub const CONFIG: &str = "config: ";
+
+/// A writer's error for a problem of the configuration (see [`CONFIG`]).
+pub fn config_problem(what: &str) -> String {
+    format!("{CONFIG}{what}")
+}
+
+/// Performs the writes of one pull request in order, each part on its own: a line about each
+/// (`did …`, `failed to …: why`) and the number of parts that failed without stopping the
+/// rest. A label the forge refuses stops nothing; one the configuration lacks is a failure the
+/// first time `reported` sees it for `repo` and a quiet line afterwards. A comment (the record
+/// that keeps lineworker from repeating itself), a queue or a rerun that fails stops the writes
+/// after it: the lines so far, the write and the error. A notice that did not reach the session
+/// it was for stops the writes after it too (its record must not start a wait for nobody),
+/// without failing.
 pub fn execute<'a>(
     writer: &dyn Writer,
     notifier: Option<&dyn Notifier>,
+    reported: &crate::store::Reported,
     repo: &str,
     writes: &'a [Write],
-) -> Result<(Vec<String>, usize), (&'a Write, String)> {
+) -> Result<Done, Refused<'a>> {
     let mut done = Vec::new();
     let mut failed = 0;
     for w in writes {
@@ -396,8 +411,28 @@ pub fn execute<'a>(
             notice, required, ..
         } = w
         else {
-            writer.write(repo, w).map_err(|e| (w, e))?;
-            done.push(describe(w));
+            match (w, writer.write(repo, w)) {
+                (_, Ok(())) => done.push(format!("did {}", describe(w))),
+                // Said the first time this process sees it for the repository, then quietly.
+                (Write::Label { label, .. }, Err(e))
+                    if e.starts_with(CONFIG) && !reported.first(&format!("{repo}: {e}")) =>
+                {
+                    done.push(format!(
+                        "left out the label {label:?} (a configuration problem reported before)"
+                    ));
+                }
+                (Write::Label { .. }, Err(e)) => {
+                    failed += 1;
+                    done.push(format!("failed to {}: {e}", describe(w)));
+                }
+                (_, Err(error)) => {
+                    return Err(Refused {
+                        done: (done, failed),
+                        write: w,
+                        error,
+                    });
+                }
+            }
             continue;
         };
         let sent = match notifier
@@ -410,9 +445,15 @@ pub fn execute<'a>(
                 done.push(format!("failed to {}: {e}", describe(w)));
                 continue;
             }
-            Err(e) => return Err((w, e)),
+            Err(error) => {
+                return Err(Refused {
+                    done: (done, failed),
+                    write: w,
+                    error,
+                });
+            }
         };
-        done.push(format!("{} ({})", describe(w), sent.describe()));
+        done.push(format!("did {} ({})", describe(w), sent.describe()));
         // A session that did not get a required notice must not be waited for; a message that
         // nobody took keeps nothing else back.
         let missed = *required
@@ -472,7 +513,11 @@ pub fn run(
     now: Time,
     config: &Config,
 ) -> Result<Outcome, String> {
-    let executor = crate::executor::InProcess { writer, notifier };
+    let executor = crate::executor::InProcess {
+        writer,
+        notifier,
+        reported: crate::store::reported(),
+    };
     crate::pass::run(
         forge,
         &executor,

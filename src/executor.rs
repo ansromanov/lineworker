@@ -8,13 +8,21 @@
 use crate::act::{Write, Writer, execute};
 use crate::notify::{Notice, Notifier, Sent};
 
-/// What an executor reports for a list of writes: a line about each write done and the number
-/// of notices that failed without stopping the rest; or the write that failed and the error.
+/// What an executor reports for a list of writes: a line about each write attempted (`did …`,
+/// `failed to …`) and the number of parts that failed without stopping the rest.
 pub type Done = (Vec<String>, usize);
-pub type Refused<'a> = (&'a Write, String);
+
+/// A write whose failure stopped the writes after it, with what was done before.
+#[derive(Debug)]
+pub struct Refused<'a> {
+    pub done: Done,
+    pub write: &'a Write,
+    pub error: String,
+}
 
 pub trait Executor {
-    /// Performs `writes` of `repo` in order, stopping at the first that fails.
+    /// Performs `writes` of `repo` in order, each on its own, stopping at a failed write that
+    /// the rest depends on (see [`execute`]).
     fn run<'a>(&self, repo: &str, writes: &'a [Write]) -> Result<Done, Refused<'a>>;
     /// Whether [`Write::Rerun`] is supported.
     fn can_rerun(&self) -> bool;
@@ -26,11 +34,13 @@ pub trait Executor {
 pub struct InProcess<'a> {
     pub writer: &'a dyn Writer,
     pub notifier: Option<&'a dyn Notifier>,
+    /// Configuration problems already reported by this process.
+    pub reported: &'a crate::store::Reported,
 }
 
 impl Executor for InProcess<'_> {
     fn run<'a>(&self, repo: &str, writes: &'a [Write]) -> Result<Done, Refused<'a>> {
-        execute(self.writer, self.notifier, repo, writes)
+        execute(self.writer, self.notifier, self.reported, repo, writes)
     }
 
     fn can_rerun(&self) -> bool {
