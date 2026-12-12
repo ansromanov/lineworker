@@ -347,18 +347,20 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
         ),
         Handoff::WriteFailed(error) => format!("{stuck}, and the forge refused: {error}"),
     };
-    match before_handover(pr, class, now, config) {
-        BeforeHandover::HandOver => {}
+    let quiet = match before_handover(pr, class, now, config) {
+        BeforeHandover::HandOver => false,
+        BeforeHandover::HandOverQuietly => true,
         BeforeHandover::Wait { .. } => return vec![],
         BeforeHandover::Offer => return offer(pr, class, &why, config, now),
-    }
+    };
     let short = &pr.head[..pr.head.len().min(7)];
     // One message: to whoever works on the branch now, or the owner when nobody does. A fork's
-    // branch is nobody's here, so the forge comment alone tells about it.
+    // branch is nobody's here, so the forge comment alone tells about it; an owner who got the
+    // offer is not told again.
     let message = config
         .notify
         .as_ref()
-        .filter(|to| !pr.from_fork(&to.repo))
+        .filter(|to| !quiet && !pr.from_fork(&to.repo))
         .map(|to| Write::Notice {
             number: pr.number,
             notice: Notice {
@@ -500,7 +502,8 @@ pub fn config_problem(what: &str) -> String {
 /// that keeps lineworker from repeating itself), a queue or a rerun that fails stops the writes
 /// after it: the lines so far, the write and the error. A notice that did not reach the session
 /// it was for stops the writes after it too (its record must not start a wait for nobody),
-/// without failing.
+/// without failing. An offer chappe gave to the owner is recorded as such (`to=owner` in the
+/// `offered` record after it), so that the hand-over does not wait for it or tell the owner again.
 pub fn execute<'a>(
     writer: &dyn Writer,
     notifier: Option<&dyn Notifier>,
@@ -510,12 +513,25 @@ pub fn execute<'a>(
 ) -> Result<Done, Refused<'a>> {
     let mut done = Vec::new();
     let mut failed = 0;
+    let mut owner_got_it = false;
     for w in writes {
         let Write::Notice {
             notice, required, ..
         } = w
         else {
-            match (w, writer.write(repo, w)) {
+            let to_owner = match w {
+                Write::Comment { number, body }
+                    if owner_got_it
+                        && crate::markers::kind_of(body).as_deref() == Some("offered") =>
+                {
+                    Some(Write::Comment {
+                        number: *number,
+                        body: crate::markers::with_field(body, "to", "owner"),
+                    })
+                }
+                _ => None,
+            };
+            match (w, writer.write(repo, to_owner.as_ref().unwrap_or(w))) {
                 (_, Ok(())) => done.push(format!("did {}", describe(w))),
                 // Said the first time this process sees it for the repository, then quietly.
                 (Write::Label { label, .. }, Err(e))
@@ -558,6 +574,7 @@ pub fn execute<'a>(
             }
         };
         done.push(format!("did {} ({})", describe(w), sent.describe()));
+        owner_got_it = sent == Sent::Owner && matches!(notice.to, To::Branch(_));
         // A session that did not get a required notice must not be waited for; a message that
         // nobody took keeps nothing else back.
         let missed = *required

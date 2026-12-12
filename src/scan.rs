@@ -79,12 +79,41 @@ pub fn report(snapshot: &Snapshot, now: Time, config: &Config) -> String {
             _ => None,
         };
         let _ = writeln!(out, "#{} {}", pr.number, pr.title);
-        let _ = writeln!(out, "  {}", describe(&decision, since, now));
+        let line = match offered_until(pr, &decision, now, config) {
+            Some((class, until)) => format!(
+                "{} for {} → offered to developers until {}",
+                class_name(class),
+                human(now - since.unwrap_or(now)),
+                clock(until)
+            ),
+            None => describe(&decision, since, now),
+        };
+        let _ = writeln!(out, "  {line}");
         if let Some(detail) = detail(pr, config) {
             let _ = writeln!(out, "  {detail}");
         }
     }
     out
+}
+
+/// Until when a stuck pull request that lineworker would act on is offered to the project's
+/// developers (its offer's record and `offer_secs`), if it is, with its class.
+fn offered_until(
+    pr: &PullRequest,
+    decision: &Decision,
+    now: Time,
+    config: &Config,
+) -> Option<(Class, Time)> {
+    if !matches!(decision, Decision::Act(_) | Decision::HandToOwner { .. }) {
+        return None;
+    }
+    let State::Stuck { class, .. } = classify(pr, &config.rules) else {
+        return None;
+    };
+    match crate::decide::before_handover(pr, class, now, config) {
+        crate::decide::BeforeHandover::Wait { until } => Some((class, until)),
+        _ => None,
+    }
 }
 
 /// What makes a stuck pull request's class concrete: the failed checks, the open threads.
@@ -387,6 +416,51 @@ mod tests {
                 .unwrap_err()
                 .contains("OWNER/REPO")
         );
+    }
+
+    #[test]
+    fn a_pull_request_offered_to_the_developers_says_until_when() {
+        let mut pr = pull(T);
+        pr.review_threads = vec![crate::model::ReviewThread {
+            author: "review-bot".into(),
+            resolved: false,
+            created_at: None,
+        }];
+        pr.history.offered.push(crate::model::Offered {
+            head: "h1".into(),
+            class: "threads".into(),
+            at: T + 1200,
+            to_owner: false,
+        });
+        let mut config = Config {
+            notify: Some(crate::decide::NotifyTo {
+                project: "shop".into(),
+                repo: "acme/shop".into(),
+            }),
+            offer_secs: Some(3600),
+            ..Config::default()
+        };
+        config.rules.review_bots = vec!["review-bot".into()];
+        let snapshot = crate::forge::Snapshot {
+            repo: "acme/shop".into(),
+            default_branch: "main".into(),
+            pulls: vec![pr],
+            main: MainInput::default(),
+            can_queue: true,
+            warnings: vec![],
+        };
+        let out = report(&snapshot, T + 1800, &config);
+        assert!(
+            out.contains(&format!(
+                "offered to developers until {}",
+                clock(T + 1200 + 3600)
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("would hand it to a person"), "{out}");
+        // Once the grace is over it says the hand-over again.
+        let out = report(&snapshot, T + 1200 + 3600, &config);
+        assert!(out.contains("would hand it to a person"), "{out}");
     }
 
     #[test]

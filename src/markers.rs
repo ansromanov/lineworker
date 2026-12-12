@@ -11,8 +11,9 @@
 //! - `<!-- lineworker: handed head=SHA class=CLASS -->`: the pull request was handed to a person
 //!   at SHA while it was in CLASS;
 //! - `<!-- lineworker: queued head=SHA -->`: SHA was put into a label queue;
-//! - `<!-- lineworker: offered head=SHA class=CLASS -->`: nobody worked on the branch, so SHA
-//!   in CLASS was offered to the project's developers before a hand-over.
+//! - `<!-- lineworker: offered head=SHA class=CLASS [to=owner] -->`: nobody worked on the
+//!   branch, so SHA in CLASS was offered to the project's developers before a hand-over
+//!   (`to=owner`: chappe gave it to the owner, as no developer could take it).
 
 use crate::model::{Handed, History, ModelRepairRecord, Offered, QueueRecord, Repair, Time};
 
@@ -24,6 +25,20 @@ pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
     }
     out.push_str(" -->");
     out
+}
+
+/// `body` with one more field in its marker line (`k=v` before ` -->`); unchanged without one.
+pub fn with_field(body: &str, k: &str, v: &str) -> String {
+    let (first, rest) = body
+        .split_once('\n')
+        .map_or((body, None), |(f, r)| (f, Some(r)));
+    match first.strip_suffix(" -->") {
+        Some(head) if parse(first).is_some() => {
+            let line = format!("{head} {k}={v} -->");
+            rest.map_or(line.clone(), |r| format!("{line}\n{r}"))
+        }
+        _ => body.to_string(),
+    }
 }
 
 /// Reads the history of a pull request from its comments: `(body, created_at)`.
@@ -56,7 +71,13 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
             }
             "offered" => {
                 if let (Some(head), Some(class)) = (field("head"), field("class")) {
-                    h.offered.push(Offered { head, class, at });
+                    let to_owner = field("to").as_deref() == Some("owner");
+                    h.offered.push(Offered {
+                        head,
+                        class,
+                        at,
+                        to_owner,
+                    });
                 }
             }
             "queued" => {
@@ -212,8 +233,23 @@ mod tests {
             vec![crate::model::Offered {
                 head: "abc".into(),
                 class: "conflict".into(),
-                at: 30
+                at: 30,
+                to_owner: false,
             }]
+        );
+        // chappe gave the offer to the owner (no developer to offer it to).
+        let owner = with_field(&offer, "to", "owner");
+        assert_eq!(
+            owner,
+            "<!-- lineworker: offered head=abc class=conflict to=owner -->"
+        );
+        assert!(history([(owner.as_str(), 50)]).offered[0].to_owner);
+        // A marker of anybody else is not trusted, so nobody can skip the grace by posting one.
+        let spoof = [("someone", owner.as_str(), 50)];
+        assert!(
+            history(trusted(&spoof, Some("lineworker-bot")))
+                .offered
+                .is_empty()
         );
         assert_eq!(kind_of(&offer).as_deref(), Some("offered"));
         // State only, like the author told: it may live in a check run.

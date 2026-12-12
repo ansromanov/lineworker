@@ -140,6 +140,9 @@ pub struct Offered {
     pub class: String,
     /// When the offer's record was written: the grace before the hand-over counts from here.
     pub at: Time,
+    /// chappe gave the offer to the owner (no developer to offer it to; `to=owner`): the
+    /// hand-over follows at once and sends no second notice. `false` for a record without it.
+    pub to_owner: bool,
 }
 
 /// A head lineworker put into a label queue (`merge_queue = "label"`), read back from its

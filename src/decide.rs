@@ -287,6 +287,9 @@ pub enum BeforeHandover {
     /// Hand it over now: somebody works on the branch (told as before), the grace is over, or
     /// there is no offer (no notifier that offers, a fork's branch).
     HandOver,
+    /// chappe gave the offer to the owner (no developer could take it): hand it over now, with
+    /// the comment and the label but no second notice to the owner.
+    HandOverQuietly,
 }
 
 /// Whether a pull request in `class` that lineworker would hand to a person is first offered to
@@ -304,14 +307,16 @@ pub fn before_handover(
     if pr.author_session.is_some() || pr.from_fork(&to.repo) {
         return BeforeHandover::HandOver;
     }
-    let offered = pr
-        .history
-        .offered
-        .iter()
-        .filter(|o| o.head == pr.head && o.class == class.slug())
-        .map(|o| o.at)
-        .min();
-    match offered {
+    let offers = || {
+        pr.history
+            .offered
+            .iter()
+            .filter(|o| o.head == pr.head && o.class == class.slug())
+    };
+    if offers().any(|o| o.to_owner) {
+        return BeforeHandover::HandOverQuietly;
+    }
+    match offers().map(|o| o.at).min() {
         None => BeforeHandover::Offer,
         Some(at) if now - at < grace => BeforeHandover::Wait { until: at + grace },
         Some(_) => BeforeHandover::HandOver,
@@ -652,6 +657,7 @@ mod tests {
             head: head.into(),
             class: class.slug().into(),
             at,
+            to_owner: false,
         });
     }
 
@@ -723,6 +729,24 @@ mod tests {
         assert_eq!(
             before_handover(&conflicting(), Class::Conflict, LATER, &Config::default()),
             BeforeHandover::HandOver
+        );
+    }
+
+    #[test]
+    fn an_offer_chappe_gave_to_the_owner_is_handed_over_at_once_without_a_second_notice() {
+        let config = offering();
+        let mut pr = conflicting();
+        offered(&mut pr, "h1", Class::Conflict, LATER);
+        pr.history.offered[0].to_owner = true;
+        // No developer could take it: the owner has it already, so no grace and no notice.
+        assert_eq!(
+            before_handover(&pr, Class::Conflict, LATER + 1, &config),
+            BeforeHandover::HandOverQuietly
+        );
+        // Only for that head and class.
+        assert_eq!(
+            before_handover(&pr, Class::UnresolvedThreads, LATER + 1, &config),
+            BeforeHandover::Offer
         );
     }
 }

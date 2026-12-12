@@ -23,6 +23,7 @@ fn offered_at(pr: &mut PullRequest, at: Time) {
         head: pr.head.clone(),
         class: "conflict".into(),
         at,
+        to_owner: false,
     });
 }
 
@@ -174,4 +175,61 @@ fn a_refused_offer_still_starts_the_clock() {
     assert_eq!(out.failures, 1);
     assert!(out.report.contains("chappe: HTTP 400"), "{}", out.report);
     assert!(comment_of(&writer.done.borrow()).contains("offered head=h1"));
+}
+
+#[test]
+fn an_offer_the_owner_already_got_is_handed_over_at_once_without_a_notice() {
+    let mut pr = conflict();
+    offered_at(&mut pr, LATER);
+    pr.history.offered[0].to_owner = true;
+    let writes = plan_offering(&pr, LATER + 60);
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(comment_of(&writes).contains("needs a person"));
+    assert!(matches!(writes[1], Write::Label { .. }));
+}
+
+/// The history the forge would read back from what `writer` wrote.
+fn read_back(writer: &Fake, at: Time) -> crate::model::History {
+    let bodies: Vec<String> = writer
+        .done
+        .borrow()
+        .iter()
+        .filter_map(|w| match w {
+            Write::Comment { body, .. } => Some(body.clone()),
+            _ => None,
+        })
+        .collect();
+    crate::markers::history(bodies.iter().map(|b| (b.as_str(), at)))
+}
+
+#[test]
+fn an_offer_chappe_gives_to_the_owner_is_recorded_and_then_handed_over_quietly() {
+    // No developer to offer it to: chappe routes the notice to the owner.
+    let bus = Bus::with(Ok(None), Sent::Owner);
+    let (writer, out) = run_offering(&bus, vec![conflict()], LATER);
+    assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
+    let history = read_back(&writer, LATER);
+    assert!(history.offered[0].to_owner, "{:?}", writer.done.borrow());
+    // The next pass hands it over at once: the comment and the label, no second notice.
+    let mut pr = conflict();
+    pr.history = history;
+    let (writer, out) = run_offering(&bus, vec![pr], LATER + 300);
+    assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
+    let done = writer.done.borrow();
+    assert_eq!(done.len(), 2, "{}", out.report);
+    assert!(comment_of(&done).contains("needs a person"));
+    assert!(matches!(done[1], Write::Label { .. }));
+}
+
+#[test]
+fn an_offer_to_the_developers_is_recorded_as_such_and_waits() {
+    let bus = Bus::with(Ok(None), Sent::Developers);
+    let (writer, _) = run_offering(&bus, vec![conflict()], LATER);
+    let history = read_back(&writer, LATER);
+    assert!(!history.offered[0].to_owner);
+    let mut pr = conflict();
+    pr.history = history;
+    let (writer, _) = run_offering(&bus, vec![pr], LATER + 300);
+    assert!(writer.done.borrow().is_empty());
+    assert_eq!(bus.sent.borrow().len(), 1);
 }

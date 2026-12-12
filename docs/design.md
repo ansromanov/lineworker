@@ -218,13 +218,18 @@ when it will hand the pull request over, then writes the record `offered head=SH
 (a state record: in the check run with `state = "checks"`). chappe 0.10.0 or later offers such a
 notice to the project's developers (dev sessions heard from in the last 30 minutes); the first
 to run `chappe take` owns it, and when nobody takes it within 15 minutes chappe gives it to the
-owner itself. With no developer to offer it to, chappe gives it to the owner at once.
+owner itself. With no developer to offer it to, chappe gives it to the owner at once (its answer
+says `route: owner`): lineworker then writes the record as `offered head=SHA class=CLASS
+to=owner` and hands the pull request over on the next pass without waiting, with the comment
+and the label but no second message to the owner. A record without `to` is an offer to the
+developers.
 
 lineworker then leaves the pull request alone for `offer_secs` (an hour by default, at most a
 day), counted from the record's time. A new push (a developer who took the offer pushed a fix)
 voids the record, as a working session's would: the new head is stuck again only after the quiet
 time, and is offered again. When the grace is over with the same head still stuck in the same
-class, the hand-over below follows. The decision is one pure function
+class, the hand-over below follows. Meanwhile the run report says `offered to developers until
+HH:MM UTC` for the pull request. The decision is one pure function
 (`decide::before_handover`) of the pull request's records, the time and the configuration.
 
 - A repair with a model, where configured, runs first; only what it cannot fix is offered.
