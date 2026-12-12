@@ -115,7 +115,7 @@ pub fn unfit(conflicts: &[String], config: &RepairConfig) -> Vec<String> {
         .collect()
 }
 
-fn ran_ok(ran: &Ran) -> Result<(), String> {
+pub(crate) fn ran_ok(ran: &Ran) -> Result<(), String> {
     match (ran.ok, ran.timed_out, ran.code) {
         (true, _, _) => Ok(()),
         (_, true, _) => Err("it timed out".into()),
@@ -181,7 +181,7 @@ pub fn scrub(text: &str) -> String {
 }
 
 /// The last `n` lines of `text`.
-fn last_lines(text: &str, n: usize) -> String {
+pub(crate) fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.trim_end().lines().collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
@@ -338,11 +338,7 @@ fn attempt(
     unreleased: &mut Option<String>,
 ) -> Attempt {
     // The decision refuses these; checked again where the push happens.
-    if task.branch == task.base
-        || task.branch.eq_ignore_ascii_case(&task.default_branch)
-        || !safe_branch(&task.branch)
-        || !safe_branch(&task.base)
-    {
+    if !may_change(task) {
         return Attempt {
             outcome: Outcome::Failed {
                 stage: "checkout",
@@ -370,15 +366,54 @@ fn attempt(
         Err(attempt) => return attempt,
     };
     let passed = Some((true, String::new()));
-    let failed = |stage, why| Attempt {
-        outcome: Outcome::Failed { stage, why },
-        files: files.clone(),
-        check: passed.clone(),
-    };
-    let commit = match ws.commit(&commit_message(task, &files)) {
-        Ok(commit) => commit,
-        Err(why) => return failed("commit", why),
-    };
+    let message = commit_message(task, &files);
+    match push_with_claim(
+        ws.as_mut(),
+        writer,
+        notifier,
+        task,
+        agent,
+        now,
+        &message,
+        unreleased,
+    ) {
+        Ok(commit) => Attempt {
+            outcome: Outcome::Pushed { commit },
+            files,
+            check: passed,
+        },
+        Err((stage, why)) => Attempt {
+            outcome: Outcome::Failed { stage, why },
+            files,
+            check: passed,
+        },
+    }
+}
+
+/// Whether the decision's rules still let lineworker change `task`'s branch: not the base,
+/// not the default branch, names git cannot misread. Checked again where the push happens.
+pub(crate) fn may_change(task: &Task) -> bool {
+    task.branch != task.base
+        && !task.branch.eq_ignore_ascii_case(&task.default_branch)
+        && safe_branch(&task.branch)
+        && safe_branch(&task.base)
+}
+
+/// Commits what `ws` has staged with `message`, reads the default branch again, claims the
+/// branch, pushes (never forced) and releases the claim. The commit pushed, or the stage that
+/// failed and why. A release that fails is left in `unreleased`; the push stands either way.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_with_claim(
+    ws: &mut dyn Workspace,
+    writer: &dyn Writer,
+    notifier: Option<&dyn Notifier>,
+    task: &Task,
+    agent: &str,
+    now: Time,
+    message: &str,
+    unreleased: &mut Option<String>,
+) -> Result<String, (&'static str, String)> {
+    let commit = ws.commit(message).map_err(|why| ("commit", why))?;
     let target = Target {
         repo: task.repo.clone(),
         number: task.number,
@@ -390,49 +425,38 @@ fn attempt(
     // nothing when it cannot be read (by any writer, so fail closed) or is this branch now.
     match writer.default_branch(&task.repo) {
         Some(Ok(d)) if d.eq_ignore_ascii_case(&task.branch) => {
-            return failed(
+            return Err((
                 "claim",
                 "the branch is the repository's default branch now".into(),
-            );
+            ));
         }
         Some(Err(e)) => {
-            return failed(
+            return Err((
                 "claim",
                 format!("cannot read the default branch again: {e}"),
-            );
+            ));
         }
         Some(Ok(_)) => {}
         None => {
-            return failed(
+            return Err((
                 "claim",
                 "this forge cannot read the default branch again".into(),
-            );
+            ));
         }
     }
     // Only a notifier that holds branches registers a session for the claim.
     let holder = notifier.filter(|n| n.can_hold());
-    let held = match claim(writer, holder, target, now) {
-        Ok(held) => held,
-        Err(why) => return failed("claim", why),
-    };
+    let held = claim(writer, holder, target, now).map_err(|why| ("claim", why))?;
     let pushed = ws.push(&task.branch);
     let outcome = match &pushed {
         Ok(()) => format!("pushed {}", short(&commit)),
         Err(_) => "the push failed; nothing was changed".to_string(),
     };
-    // A release that fails is reported; the push stands either way.
     *unreleased = release(writer, holder, held, &outcome, now).err();
-    match pushed {
-        Ok(()) => Attempt {
-            outcome: Outcome::Pushed { commit },
-            files,
-            check: passed,
-        },
-        Err(why) => failed("push", why),
-    }
+    pushed.map(|()| commit).map_err(|why| ("push", why))
 }
 
-fn short(sha: &str) -> &str {
+pub(crate) fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
 }
 

@@ -44,6 +44,11 @@ const ALLOWED_ENV: &[&str] = &[
     "SSL_CERT_DIR",
 ];
 
+/// The variables a repository's command (and a model run) gets from lineworker's environment.
+pub fn allowed_env() -> &'static [&'static str] {
+    ALLOWED_ENV
+}
+
 /// Where a repository's git remote is and the token that may push to it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Remote {
@@ -150,6 +155,23 @@ pub trait Workspace {
     fn commit(&mut self, message: &str) -> Result<String, String>;
     /// Pushes the commit to `branch`, never forced.
     fn push(&mut self, branch: &str) -> Result<(), String>;
+    /// The working copy's directory, where a model runs; `None` where there is none.
+    fn path(&self) -> Option<PathBuf> {
+        None
+    }
+    /// `git diff` of the conflicted merge (at most 64 KiB of its end), for a model's prompt.
+    fn conflict_diff(&mut self) -> Result<String, String> {
+        Ok(String::new())
+    }
+    /// The paths of `paths` whose working copy still holds a conflict marker.
+    fn conflict_markers(&mut self, _paths: &[String]) -> Result<Vec<String>, String> {
+        Err("this workspace cannot read its files".into())
+    }
+    /// The paths of `paths` that are symlinks, lie under a symlinked directory or are
+    /// submodules (gitlinks), in the working copy or the index.
+    fn special_paths(&mut self, _paths: &[String]) -> Result<Vec<String>, String> {
+        Err("this workspace cannot read its files".into())
+    }
 }
 
 /// The resolved merge and the state of the repository before the repository's commands ran.
@@ -474,10 +496,90 @@ impl Workspace for LocalGit {
         self.git_ok(&args.iter().map(String::as_str).collect::<Vec<_>>(), true)
             .map(drop)
     }
+
+    fn path(&self) -> Option<PathBuf> {
+        Some(self.dir.clone())
+    }
+
+    fn conflict_diff(&mut self) -> Result<String, String> {
+        let mut cmd = Command::new("git");
+        cmd.args([
+            "-c",
+            "core.fsmonitor=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+        ]);
+        clean_env(&mut cmd);
+        cmd.env("HOME", &self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let raw = spawn_raw(cmd, &self.dir, GIT_TIMEOUT, None)?;
+        Ok(self.redact(&String::from_utf8_lossy(&raw.stdout)))
+    }
+
+    fn conflict_markers(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
+        let mut left = Vec::new();
+        for p in paths {
+            if p.starts_with('/') || p.split('/').any(|c| c == "..") {
+                return Err(format!("an unexpected path: {p}"));
+            }
+            match std::fs::read(self.dir.join(p)) {
+                Ok(bytes) => {
+                    if crate::model_prompt::has_conflict_markers(&String::from_utf8_lossy(&bytes)) {
+                        left.push(p.clone());
+                    }
+                }
+                // A conflicted file the change deleted holds no marker.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("cannot read {p}: {e}")),
+            }
+        }
+        Ok(left)
+    }
+
+    fn special_paths(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["ls-files", "--stage", "-z", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let entries = self.paths_z(&args)?;
+        // `<mode> <object> <stage>\t<path>`: 120000 is a symlink, 160000 a gitlink.
+        let staged: Vec<String> = entries
+            .iter()
+            .filter_map(|e| e.split_once('\t'))
+            .filter(|(meta, _)| meta.starts_with("120000 ") || meta.starts_with("160000 "))
+            .map(|(_, p)| p.to_string())
+            .collect();
+        let mut special = Vec::new();
+        for p in paths {
+            if p.starts_with('/') || p.split('/').any(|c| c == "..") {
+                return Err(format!("an unexpected path: {p}"));
+            }
+            let mut at = self.dir.clone();
+            let mut odd = staged.contains(p);
+            for part in p.split('/') {
+                at.push(part);
+                match std::fs::symlink_metadata(&at) {
+                    Ok(m) if m.file_type().is_symlink() => odd = true,
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(e) => return Err(format!("cannot read {p}: {e}")),
+                }
+            }
+            // A directory where a file changed is a nested repository.
+            odd |= at.is_dir() && !at.is_symlink();
+            if odd {
+                special.push(p.clone());
+            }
+        }
+        Ok(special)
+    }
 }
 
 /// Leaves only [`ALLOWED_ENV`] of lineworker's environment to a command.
-fn clean_env(cmd: &mut Command) {
+pub(crate) fn clean_env(cmd: &mut Command) {
     cmd.env_clear();
     for key in ALLOWED_ENV {
         if let Ok(value) = std::env::var(key) {
@@ -553,19 +655,65 @@ fn kill_tree(pid: u32) {
         .status();
 }
 
-/// Runs `cmd` in `dir` for at most `timeout`; the output is read while it runs. The command
-/// gets a process group of its own (unix), which is killed when it ends or times out, so that
-/// nothing it started in the background outlives it or keeps the run waiting.
-fn spawn(mut cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String> {
+/// How a process ended, with the last [`KEEP`] bytes of each of its streams.
+pub(crate) struct Raw {
+    pub ok: bool,
+    pub timed_out: bool,
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Runs `cmd` in `dir` for at most `timeout`; the output is read while it runs.
+fn spawn(cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String> {
+    let raw = spawn_raw(cmd, dir, timeout, None)?;
+    if raw.timed_out {
+        return Ok(Ran {
+            ok: false,
+            timed_out: true,
+            code: None,
+            output: format!("timed out after {} s", timeout.as_secs()),
+        });
+    }
+    let mut text = String::from_utf8_lossy(&raw.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&raw.stderr));
+    Ok(Ran {
+        ok: raw.ok,
+        timed_out: false,
+        code: raw.code,
+        output: tail(&text),
+    })
+}
+
+/// Runs `cmd` in `dir` for at most `timeout`, with `input` on its standard input (else none);
+/// the output is read while it runs. The command gets a process group of its own (unix), which
+/// is killed when it ends or times out, so that nothing it started in the background outlives
+/// it or keeps the run waiting.
+pub(crate) fn spawn_raw(
+    mut cmd: Command,
+    dir: &Path,
+    timeout: Duration,
+    input: Option<Vec<u8>>,
+) -> Result<Raw, String> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd
         .current_dir(dir)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start {:?}: {e}", cmd.get_program()))?;
+    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+        // Written from its own thread, so a child that does not read cannot block the run.
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, &bytes);
+        });
+    }
     let (send, received) = std::sync::mpsc::channel();
     let reader = |pipe: Pipe, which: usize| {
         let send = send.clone();
@@ -615,22 +763,23 @@ fn spawn(mut cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String>
             Err(_) => break,
         }
     }
+    let [stdout, stderr] = streams;
     if timed_out {
-        return Ok(Ran {
+        return Ok(Raw {
             ok: false,
             timed_out: true,
             code: None,
-            output: format!("timed out after {} s", timeout.as_secs()),
+            stdout,
+            stderr,
         });
     }
     let status = status.ok_or("no exit status")?;
-    let mut text = String::from_utf8_lossy(&streams[0]).into_owned();
-    text.push_str(&String::from_utf8_lossy(&streams[1]));
-    Ok(Ran {
+    Ok(Raw {
         ok: status.success(),
         timed_out: false,
         code: status.code(),
-        output: tail(&text),
+        stdout,
+        stderr,
     })
 }
 

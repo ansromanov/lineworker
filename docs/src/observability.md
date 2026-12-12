@@ -47,8 +47,13 @@ labels. Counters count from the process start (they restart at zero with every r
 | `lineworker_forge_requests_total` | counter | `forge`, `status`, `conditional` | API requests by HTTP status (`error` when there was no answer) |
 | `lineworker_forge_requests_refused_total` | counter | `forge`, `status`, `endpoint` | the answers `403` and `404` by endpoint: the method and a path template such as `GET /repos/{r}/branch_protections/{branch}` (no owner, repository, number, commit or branch) |
 | `lineworker_notifications_total` | counter | `notifier`, `outcome` | hand-over notices (`chappe`, `webhook`) |
+| `lineworker_model_runs_total` | counter | `step`, `outcome` | model runs (`step` is `repair`); `outcome` is `pushed`, `unresolved`, `usage_limit` or `failed` |
+| `lineworker_model_tokens_total` | counter | `step`, `kind` | tokens of model runs as they reported them; `kind` is `input`, `output`, `cache_read` or `cache_write` |
+| `lineworker_model_cost_usd_total` | counter | `step` | the list-price equivalent of model runs in US dollars, as Claude Code reported it (also for a subscription) |
 | `lineworker_rate_limit_remaining` | gauge | `forge`, `owner` | requests left, as the forge last said (`owner` is `-` when the request is not for an owner) |
 | `lineworker_rate_limit_waits_total` | counter | `forge`, `outcome` | waits for a rate limit: `waited`, or `gave_up` |
+
+A model run is also one row of the stats page's recent actions (`repair the conflict with a model`, with its outcome); its usage line is in the pull request's comment, and the totals are the metrics above.
 
 The classes of `lineworker_pull_requests` are `healthy`, `skipped`, `conflict`, `removed`, `red`,
 `not-queued`, `threads` and `not-reviewed`, and every class is present (with `0`) for a repository

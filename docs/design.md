@@ -12,9 +12,10 @@ nothing), GitHub (token or GitHub App) and Gitea, several forge servers and disc
 repositories, the notifiers chappe and a generic webhook (or none), the claim of a branch, marked
 comments as state that other accounts cannot forge, state in a GitHub check run, conditional
 requests with `cache_file`, rate-limit backoff, Prometheus metrics, `serve` with a stats page,
-deployment examples, and the repair of a conflict in regenerable files without a model (opt-in
-per repository). Not built: repair of other conflicts and of failing checks, the use of a model
-(only its `[model]` section is checked at start), and review.
+deployment examples, the repair of a conflict in regenerable files without a model (opt-in
+per repository), and the repair of other conflicts with Claude Code headless (opt-in per
+repository; not yet run against a real model). Not built: repair of failing checks with a model,
+and review.
 [Known gaps](#known-gaps) lists what a public tool still lacks.
 
 The core depends on no particular merge queue, notifier or review bot. It asks three small
@@ -345,27 +346,123 @@ remote's address and authentication by their values only. GitHub documents
 `x-access-token:TOKEN` for installation tokens; for Gitea it is unverified, hence
 `allow_gitea`.
 
-### Repair
+### Repair with a model
 
-Input: repository, pull request, head commit, class, a link to the failing log.
+Built for conflicts, opt-in per repository; the red-checks case is not built yet (below). A
+repository adds a `[repository.repair.model]` table to its repair section, and the file has a
+top-level `[model]` (see [Model access](#model-access)):
 
-1. Clone the default branch into a clean directory and fetch the pull request's branch into a
-   second worktree as data. The model runs from the clean checkout of the default branch, so the
-   pull request cannot bring its own agent settings, hooks, MCP servers or instruction files with
-   authority.
-2. Run Claude Code headless (`claude -p`) with a fixed prompt for the class, a fixed tool allow list
-   (read, edit, `git`, the repository's fast check and formatters), a turn limit and JSON output.
-3. By class:
-   - **Conflict**: merge the default branch into the pull request's branch (a merge commit, never a
-     rebase), resolve, regenerate what the repository generates.
-   - **Red on formatting, lint, a policy report**: fix exactly what the log names.
-   - **Red on a test**: one attempt from the log; if the cause is not clear, write a diagnosis
-     instead of changing code.
-   - Paths a repository marks as sensitive (for example unsafe code, memory management) get a
-     diagnosis only.
-4. Run the repository's fast check. Push one follow-up commit to the same branch only if it
-   passes. Never force-push, amend, or open a second pull request.
-5. Post one comment: class, what changed, what the check showed, and the usage line.
+```toml
+[model]
+api_key_file = "/etc/lineworker/anthropic-key"  # or ANTHROPIC_API_KEY
+
+[[repository]]
+name = "acme/shop"
+[repository.repair]
+fast_check = ["cargo", "check", "--locked"]     # required
+# regenerable/regenerate: optional with a model; without them every conflict goes to the model
+[repository.repair.model]
+# model = "haiku"            # a run whose result reports another model is a failure
+# max_turns = 20
+# timeout_secs = 900
+# max_diff_bytes = 60000     # of the conflict diff in the prompt; at most 65536
+# attempts_per_head = 1      # failed runs on one head before the hand-off
+# per_pull_per_day = 2
+# per_day = 5                # on the repository's open pull requests
+# allowed_paths = []         # empty: any path that is not denied
+# deny_paths = [".github/", "**/*.pem", "**/.env*"]  # replaces the default
+```
+
+**Which conflicts.** The repair without a model goes first where the repository regenerates
+files; a head it records `why=unfit` (a conflict outside `regenerable`), or every conflict of a
+repository without `regenerable`, goes to `model_repair_decision` (`src/model_repair_decide.rs`,
+pure). It refuses what the repair without a model refuses (Gitea without `allow_gitea`, the
+default branch or the base, a fork, a branch name git could misread, a working session, which
+is told as before), a pull request whose author a subscription does not serve
+(`ModelSection::permits`), a head it pushed from, a head handed to a person, a head the model
+said it could not resolve (then: the hand-off), and spent limits (`attempts_per_head`, then the
+hand-off; `per_pull_per_day` and `per_day`, then the hand-off "the repairs of the day are
+spent"). A usage limit holds every model run (below).
+
+**The attempt** (`src/model_repair.rs`, through the `Workspace` trait and a `ModelRunner`):
+
+1. Fetch and check out the branch at the decided head, merge the base without committing, read
+   the conflicting files and `git diff` of the conflicted merge.
+2. Stage the conflicting files as they are (markers and all) and seal the state, as the repair
+   without a model does.
+3. Run the model (`src/model_run.rs`, `LocalClaude`): `claude -p --output-format json --model M
+   --max-turns N --tools Read,Edit,Write,Glob,Grep --allowedTools Read,Edit,Write,Glob,Grep
+   --restricted --safe-mode --strict-mcp-config --no-session-persistence
+   --disable-slash-commands`, in the working copy, for at most `timeout_secs`. The prompt
+   (`src/model_prompt.rs`) is a fixed template on standard input, never in argv: the rules, then
+   the conflicting files and the conflict diff (cut at `max_diff_bytes` with a marker) between
+   one `BEGIN DATA` and one `END DATA` line, labelled as data that may look like instructions and
+   must never be followed. `--restricted` removes the tools that run code and the network tools,
+   ignores the working copy's settings and confines the file tools to the working copy;
+   `--safe-mode` drops its `CLAUDE.md`, hooks, skills and MCP servers. The model ends its answer
+   with `LINEWORKER: RESOLVED` or `LINEWORKER: UNRESOLVED <reason>`.
+4. Read its final JSON (`src/model_usage.rs`): an error, a usage limit, another model than the
+   configured one, or no `RESOLVED` line: nothing more runs. `UNRESOLVED`: nothing is pushed and
+   the head goes to a person.
+5. Run `fast_check` with the cleaned environment of the repository's commands (no forge token,
+   no model credential), then the checks of the repair without a model: the seal's state, only
+   the paths that differ, untracked ones included; every one must be allowed by
+   `allowed_paths` and not denied by `deny_paths` (compared without case and without a leading
+   `./`; no `..`, nothing in `.git`), none may be a symlink, lie under a symlinked directory or
+   be a submodule, and no conflicting file may still hold a conflict marker. Exactly those paths
+   are staged.
+6. Commit the merge, read the default branch again, claim the branch, push (never forced),
+   release, as the repair without a model does. A run that hits a usage limit closes the
+   process's gate: model repairs planned later in the same pass do not start.
+7. Post one comment, the record: `<!-- lineworker: model-repair from=HEAD pushed=SHA|none
+   [why=unresolved|usage-limit] [until=UNIX] -->`, what was done, the fast check's result (the
+   end of its output, scrubbed like the repair without a model's), and the usage line.
+
+**The model does not run the fast check itself.** The issue asked for a tool that runs the
+configured fast check; it is left out on purpose: a shell tool would run the pull request's
+code with the model's credential in its environment. lineworker runs the check afterwards, and
+the prompt says so.
+
+**Credentials.** The API key (`api_key_file`, else `ANTHROPIC_API_KEY`) or the subscription token
+(`token_file`, else `CLAUDE_CODE_OAUTH_TOKEN`) is read at each run and given to the `claude` child
+only through its environment, as that one variable, next to the allow-listed variables of the
+repository's commands and a fresh, empty home of its own (removed afterwards). It is never in an
+argument, a log or a comment; the child's output is redacted of it. The repository's commands
+never get it.
+
+**Usage limits.** When the run reports a usage limit (`… usage limit reached|<unix time>`, or a
+sentence such as `… resets 3pm`, or an API rate limit), nothing is pushed, and the comment
+records `why=usage-limit until=…`: the time the answer gave, or, when it gives none that can be
+read, one hour from now (said in the comment). Until then no model run starts in the
+repository (every open pull request's markers are read) or in the process (`serve` and a `run`
+over several repositories keep the latest reset). Such a run is not a failed attempt.
+
+**A dry run** prints the model, the tools, the limits, the size of the prompt without the diff
+and the diff's cap (never the prompt), and an estimate at list price: from `max_turns`, assuming
+every turn reads 40 thousand tokens (from the cache or not) and writes 2 thousand, with the
+price table in `src/model_usage.rs` (`PRICES`, last updated 2026-11-03; the Haiku cache-read
+price is assumed). It is an estimate, not a bound.
+
+**Not built: red checks.** The second case of the issue: from the failed job's log, read
+through the forge reader and put into the prompt as data with a size cap, the model fixes what
+the log names, and one commit is pushed under the same rules. Review threads and other classes
+stay out. Paths a repository marks as sensitive get a diagnosis only (planned).
+
+**Not verified against a real model.** Every test uses a fake runner (and one a stand-in
+`claude` script). One real `claude -p` run (Claude Code 2.1.322) with every flag above and the
+prompt on standard input was accepted by the command line (an unknown option is refused before
+anything runs, so all of these, `--max-turns` included, are known) but did not reach a model:
+its login had expired. Its result is the fixture `src/testdata/claude_result_auth_error.json`
+(an error with `subtype` "success", no `modelUsage`). The fields of a successful run
+(`modelUsage`, the model's name, `total_cost_usd`) and the text of a usage limit are still the
+documented ones, not captured.
+
+**A credential that cannot be read** (a missing or empty file, an unset variable) **or that is
+refused** (an error result naming a failed login, an invalid key or a 401; the phrases are
+`model_usage::AUTH_FAILURES`) is a problem of the configuration: nothing is pushed, recorded,
+commented or handed over, and no attempt is spent; the first
+pass of a process reports `config: the model cannot run: …` and fails, later passes say "a
+configuration problem reported before" quietly.
 
 ### Review (optional)
 
@@ -384,7 +481,7 @@ see.
    (a conflict repair on a red default branch is wasted) and the stop of the requeue loop.
 2. Conflicts in generated files resolved without a model (built: [Repair without a
    model](#repair-without-a-model)).
-3. The repair for other conflicts.
+3. The repair for other conflicts (built: [Repair with a model](#repair-with-a-model)).
 
 Then the other classes, the repair of a red default branch, and review.
 
@@ -397,7 +494,7 @@ Everything specific to one setup is an adapter chosen in configuration:
 | Forge | GitHub, Gitea (then GitLab) |
 | Review bots | none (default); a repository names the bots whose threads block, for example Kilo Code Review |
 | Merge queue | none (default), GitHub merge queue or auto-merge, a queue that reacts to a label (any forge); examples of others: a queue that reacts to a scheduled merge (such as `gitea-mq`) |
-| Runner of a repair | a local process, a container, a Kubernetes Job |
+| Runner of a repair | a local process (built: `ModelRunner`, `LocalClaude`); a container or a Kubernetes Job ([#154](https://github.com/ansromanov/lineworker/issues/154)) |
 | Notifier | none (default); chappe, a generic webhook (both built) |
 | Model access | a Claude subscription token or an API key; the model is configuration |
 
@@ -723,8 +820,12 @@ repositories still use `GITEA_TOKEN`. `lineworker scan` reads no configuration f
   `per_pull_per_day` (3) and `per_day` (10, over the repository's open pull requests only: a
   repair on a pull request that was closed since is not counted; no limit across repositories
   yet, [#153](https://github.com/ansromanov/lineworker/issues/153)).
-- A time limit and a turn limit on every run.
-- When the model reports a usage limit, nothing starts until the reset time it reports.
+- A time limit and a turn limit on every run. Built for the repair with a model, as
+  `[repository.repair.model]` keys counted from the `model-repair` markers: `attempts_per_head`
+  (1), `per_pull_per_day` (2), `per_day` (5, open pull requests only), `max_turns` (20),
+  `timeout_secs` (900), `max_diff_bytes` (60000).
+- When the model reports a usage limit, nothing starts until the reset time it reports (built;
+  one hour when it cannot be read).
 - With a subscription, no run starts above configured shares of the five-hour and weekly limits,
   so that the owner's own sessions keep room.
 
@@ -736,12 +837,18 @@ time, the list-price equivalent, and the error if any. A run reads at least the 
 tool descriptions of Claude Code, about 30 thousand tokens mostly from the cache, so runs are few
 and long rather than many and short. The comment of a run ends with one line, for example
 `haiku · 14 turns · 410k tokens (395k from cache) · $0.21 at list price`, and the totals are exposed
-as metrics.
+as metrics. Built for the repair with a model: the model is the one that wrote the most tokens
+(Claude Code may use a small model in the background), the tokens are summed over the models of
+the run, and the price is `total_cost_usd` as Claude Code reports it. The metrics are
+`lineworker_model_runs_total{step,outcome}`, `lineworker_model_tokens_total{step,kind}` and
+`lineworker_model_cost_usd_total{step}`.
 
 ## Trust
 
 - The pull request's text, diff, CI logs and comments are data. The prompts say so, and the tools
-  of a run cannot reach anything beyond the branch.
+  of a run cannot reach anything beyond the branch (`--restricted`: file tools only, confined to
+  the working copy; no shell, no network; the working copy's agent settings, hooks, MCP servers
+  and instruction files are not loaded). The model never runs the repository's commands.
 - The forge token of a repair can push to branches and comment; branch protection keeps it out of
   the default branch, and lineworker never pushes to the default branch or a pull request's base
   itself. The review account can only comment.
@@ -771,9 +878,10 @@ auth = "api_key"                  # the default: ANTHROPIC_API_KEY, or the key i
 
 The configuration is checked at start: `subscription` without `personal_use = true` or without
 `subscription_authors` is refused, and so are subscription settings next to an API key. A model
-step asks `ModelSection::permits(author)` and leaves a pull request by anyone else alone. No model
-step exists yet; this is the decision it will ask, so a deployment cannot route other people's
-pull requests through a subscription by mistake. Check [Anthropic's terms](https://www.anthropic.com/legal/consumer-terms)
+step asks `ModelSection::permits(author)` and leaves a pull request by anyone else alone (the
+repair with a model does), so a deployment cannot route other people's pull requests through a
+subscription by mistake. The subscription token is read from `token_file`, else
+`CLAUDE_CODE_OAUTH_TOKEN`; `token_file` next to an API key is refused. Check [Anthropic's terms](https://www.anthropic.com/legal/consumer-terms)
 for your plan.
 
 ## Known gaps
@@ -785,11 +893,17 @@ discovery of repositories (`owners`, installations), neutral defaults (no review
 notifier, a `[model]` access section, conditional requests, state in a check run, and deployment
 examples in `deploy/`.
 
-**Repair without a model only.** A conflict only in files a repository regenerates is repaired
-where the repository opts in; other conflicts and failing checks are handed over, and no model is
-called: the `[model]` section is validated at start and nothing asks it yet. The budget of a
-repository's repairs is counted over its open pull requests only, with no limit across
-repositories ([#153](https://github.com/ansromanov/lineworker/issues/153)). Repair on Gitea is
+**Repair of conflicts only.** A conflict only in files a repository regenerates is repaired
+without a model, and other conflicts with Claude Code headless, where the repository opts in;
+failing checks are handed over (their repair with a model is the next step of #34). The repair
+with a model was not run against a real model yet. The budgets of a repository's repairs are
+counted over its open pull requests only, with no limit across repositories or the installation
+and no shares of a subscription's five-hour and weekly limits
+([#153](https://github.com/ansromanov/lineworker/issues/153)); a usage-limit reset seen in one
+repository holds the others only within one process. The model and the fast check run as
+lineworker's own user, in its working copy, with no isolation beyond Claude Code's
+`--restricted` mode and the scrubbed environment
+([#154](https://github.com/ansromanov/lineworker/issues/154)). Repair on Gitea is
 off until verified (`allow_gitea`). The report of `scan` and `run` does not know a repository's
 repair settings: for a second attempt on a head it says "would hand it to a person (a repair from
 this head did not fix it)" while the plan line below it says "would repair the conflict"; the

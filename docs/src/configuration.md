@@ -58,6 +58,26 @@ model](design.md#repair-without-a-model).
 | `per_day` | `10` | Repairs of the repository within 24 hours, counted from the markers on its **open** pull requests (closed ones are not counted; no installation-wide limit yet, [#153](https://github.com/ansromanov/lineworker/issues/153)). |
 | `allow_gitea` | `false` | Repair on a Gitea forge; off until pushing with the token is verified there. GitHub ignores it. |
 | `timeout_secs` | `600` | The time each command may take. |
+| `model` | off | A `[repository.repair.model]` table: repair other conflicts with a model (below). With it, `regenerable` and `regenerate` may both be left out: then every conflict goes to the model. |
+
+### `[repository.repair.model]`
+
+Repairs, with Claude Code headless (`claude -p`), a conflict the repair without a model cannot
+take (a conflict in code). Needs a top-level `[model]`. See [Repair with a
+model](design.md#repair-with-a-model). The same trust warning as above applies: the fast check
+runs the pull request's code, and the model reads it.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `model` | `haiku` | The model; a run whose result reports another model is a failure. |
+| `max_turns` | `20` | Turns of one run. |
+| `timeout_secs` | `900` | The time one run may take. |
+| `max_diff_bytes` | `60000` | The most of the conflict diff the prompt holds (at most 65536); a longer one is cut with a marker. |
+| `attempts_per_head` | `1` | Failed runs on one head before the pull request goes to a person. |
+| `per_pull_per_day` | `2` | Runs on one pull request within 24 hours. |
+| `per_day` | `5` | Runs in the repository within 24 hours, counted on its **open** pull requests (no installation-wide limit yet, [#153](https://github.com/ansromanov/lineworker/issues/153)). |
+| `allowed_paths` | any | Paths the change may touch. A pattern ending in `/` is a directory; one starting with `**/` matches at any depth; otherwise the whole path, `*` being any text. Case does not count, nor a leading `./`; a symlink or submodule in the change is always refused. |
+| `deny_paths` | `[".github/", "**/*.pem", "**/.env*"]` | Paths it may never touch; a list replaces the default. |
 
 ## `[[forge]]`
 
@@ -97,5 +117,6 @@ comment uses its own marker (`<!-- lineworker: claimed -->`).
 | Key | Default | Meaning |
 |---|---|---|
 | `auth` | `api_key` | `api_key` or `subscription`. |
-| `api_key_file` | environment | A file with the API key (`api_key` only). |
+| `api_key_file` | environment | A file with the API key (`api_key` only); without it `ANTHROPIC_API_KEY` is read. |
+| `token_file` | environment | A file with the token of `claude setup-token` (`subscription` only); without it `CLAUDE_CODE_OAUTH_TOKEN` is read. |
 | `personal_use`, `subscription_authors` | off | Required for `subscription`: you state it is individual use and name the authors whose pull requests may use it. |

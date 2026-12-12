@@ -438,11 +438,21 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
             }
         };
         let repair = file.repair_for_on(repo.name.trim(), &repo.forge);
+        let claude = file
+            .model
+            .clone()
+            .map(|section| lineworker::model_run::LocalClaude {
+                section,
+                program: "claude".into(),
+            });
         let executor = lineworker::executor::InProcess {
             writer: a.as_ref(),
             notifier,
             reported: lineworker::store::reported(),
             workspaces: Some(&lineworker::workspace::LocalGits),
+            runner: claude
+                .as_ref()
+                .map(|c| c as &dyn lineworker::model_run::ModelRunner),
         };
         let result = lineworker::pass::run_with(
             a.as_ref(),

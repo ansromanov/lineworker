@@ -3,8 +3,8 @@
 //! The default is an API key. A Claude subscription is an explicit personal mode: it must be
 //! declared `personal_use = true` and names the authors whose pull requests may go through it,
 //! so a deployment serving other people's pull requests never routes them through a
-//! subscription (a subscription is for individual use). No model step exists yet; this is the
-//! decision it will ask, and the validation that fails a bad configuration at start.
+//! subscription (a subscription is for individual use). The repair with a model
+//! (`src/model_repair.rs`) asks [`ModelSection::permits`]; the configuration is checked at start.
 
 use serde::Deserialize;
 
@@ -34,6 +34,9 @@ pub struct ModelSection {
     /// With a subscription: the authors (logins) whose pull requests may use it.
     #[serde(default)]
     pub subscription_authors: Vec<String>,
+    /// With a subscription: a file with the token of `claude setup-token`; without it
+    /// `CLAUDE_CODE_OAUTH_TOKEN` is read.
+    pub token_file: Option<String>,
 }
 
 impl ModelSection {
@@ -41,9 +44,13 @@ impl ModelSection {
     pub fn check(&self) -> Result<(), String> {
         match self.auth {
             Auth::ApiKey => {
-                if self.personal_use || !self.subscription_authors.is_empty() {
+                if self.personal_use
+                    || !self.subscription_authors.is_empty()
+                    || self.token_file.is_some()
+                {
                     return Err(
-                        "personal_use and subscription_authors belong to auth = \"subscription\""
+                        "personal_use, subscription_authors and token_file belong to auth = \
+                         \"subscription\""
                             .into(),
                     );
                 }

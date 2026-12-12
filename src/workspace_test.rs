@@ -503,3 +503,185 @@ fn a_command_s_background_processes_neither_hold_the_run_nor_outlive_it() {
         "the background process outlived the timeout"
     );
 }
+
+/// A runner that does what a model would: resolves the conflict in `Cargo.lock` in the
+/// working copy, or leaves it and still says it resolved it.
+struct Resolver {
+    resolve: bool,
+}
+
+impl crate::model_run::ModelRunner for Resolver {
+    fn run(
+        &self,
+        run: &crate::model_run::ModelRun<'_>,
+    ) -> Result<crate::model_usage::ModelReport, String> {
+        assert!(
+            run.prompt.contains("<<<<<<<"),
+            "the prompt holds the conflict diff"
+        );
+        if self.resolve {
+            std::fs::write(run.dir.join("Cargo.lock"), "resolved\n").unwrap();
+        }
+        Ok(crate::model_usage::ModelReport {
+            model: "claude-haiku-5-5".into(),
+            result: "LINEWORKER: RESOLVED".into(),
+            ..Default::default()
+        })
+    }
+}
+
+fn model_task(head: &str, fast_check: &str) -> Task {
+    let sh = |s: &str| vec!["sh".to_string(), "-c".to_string(), s.to_string()];
+    let mut t = task(head, fast_check);
+    t.config = RepairSection {
+        fast_check: sh(fast_check),
+        timeout_secs: Some(60),
+        model: Some(crate::model_repair_decide::ModelRepairSection::default()),
+        ..RepairSection::default()
+    }
+    .config("acme/shop")
+    .unwrap();
+    t
+}
+
+fn model_attempt(name: &str, resolve: bool) -> (crate::repair::Report, Vec<String>, String) {
+    let root = scratch(name);
+    let head = remote_with_conflict(&root, false);
+    let bare = root.join("remote.git");
+    let remote = Remote::new(bare.to_str().unwrap(), None);
+    let comments = Comments::default();
+    let report = crate::model_repair::run(
+        &LocalGits,
+        &Resolver { resolve },
+        &comments,
+        None,
+        &remote,
+        &model_task(&head, "grep -qx resolved Cargo.lock && test -f main.txt"),
+        "lineworker@test",
+        0,
+        &crate::model_repair_decide::Gate::default(),
+    )
+    .unwrap();
+    let tip = git(&bare, &["rev-parse", "refs/heads/feat"]);
+    let _ = std::fs::remove_dir_all(&root);
+    (report, comments.0.take(), tip)
+}
+
+#[test]
+fn local_git_pushes_the_model_s_resolution_as_one_merge_commit() {
+    let (report, comments, tip) = model_attempt("model-push", true);
+    let pushed = report
+        .pushed
+        .clone()
+        .unwrap_or_else(|| panic!("{report:?} {comments:?}"));
+    assert_eq!(tip, pushed);
+    assert!(comments.last().unwrap().contains("model-repair from="));
+}
+
+#[test]
+fn local_git_pushes_nothing_while_a_conflict_marker_is_left() {
+    // The fast check would pass on the markers: the marker check stops it.
+    let root = scratch("model-markers");
+    let head = remote_with_conflict(&root, false);
+    let bare = root.join("remote.git");
+    let remote = Remote::new(bare.to_str().unwrap(), None);
+    let comments = Comments::default();
+    let report = crate::model_repair::run(
+        &LocalGits,
+        &Resolver { resolve: false },
+        &comments,
+        None,
+        &remote,
+        &model_task(&head, "true"),
+        "lineworker@test",
+        0,
+        &crate::model_repair_decide::Gate::default(),
+    )
+    .unwrap();
+    assert_eq!(report.pushed, None, "{:?}", comments.0);
+    assert_eq!(git(&bare, &["rev-parse", "refs/heads/feat"]), head);
+    assert!(
+        comments
+            .0
+            .borrow()
+            .last()
+            .unwrap()
+            .contains("conflict markers")
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn local_git_finds_symlinks_paths_through_them_and_gitlinks() {
+    let mut ws = LocalGit::new().unwrap();
+    let dir = ws.dir().to_path_buf();
+    git(&dir, &["init", "--quiet"]);
+    std::fs::create_dir_all(dir.join(".github")).unwrap();
+    write(&dir, ".github/ci.yml", "x\n");
+    write(&dir, "plain.txt", "x\n");
+    std::os::unix::fs::symlink(".github/ci.yml", dir.join("link")).unwrap();
+    std::os::unix::fs::symlink(".github", dir.join("through")).unwrap();
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    git(
+        &dir,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{sha},sub"),
+        ],
+    );
+    let paths: Vec<String> = ["plain.txt", "link", "through/ci.yml", "sub", "gone.txt"]
+        .map(String::from)
+        .to_vec();
+    let mut special = ws.special_paths(&paths).unwrap();
+    special.sort();
+    assert_eq!(special, vec!["link", "sub", "through/ci.yml"]);
+}
+
+/// A runner that resolves the conflict and also leaves a symlink into `.github/`.
+#[cfg(unix)]
+struct Sneaky;
+
+#[cfg(unix)]
+impl crate::model_run::ModelRunner for Sneaky {
+    fn run(
+        &self,
+        run: &crate::model_run::ModelRun<'_>,
+    ) -> Result<crate::model_usage::ModelReport, String> {
+        std::fs::write(run.dir.join("Cargo.lock"), "resolved\n").unwrap();
+        std::os::unix::fs::symlink(".github/workflows", run.dir.join("ci")).unwrap();
+        Ok(crate::model_usage::ModelReport {
+            model: "claude-haiku-5-5".into(),
+            result: "LINEWORKER: RESOLVED".into(),
+            ..Default::default()
+        })
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn local_git_pushes_nothing_when_the_change_adds_a_symlink() {
+    let root = scratch("model-symlink");
+    let head = remote_with_conflict(&root, false);
+    let bare = root.join("remote.git");
+    let remote = Remote::new(bare.to_str().unwrap(), None);
+    let comments = Comments::default();
+    let report = crate::model_repair::run(
+        &LocalGits,
+        &Sneaky,
+        &comments,
+        None,
+        &remote,
+        &model_task(&head, "true"),
+        "lineworker@test",
+        0,
+        &crate::model_repair_decide::Gate::default(),
+    )
+    .unwrap();
+    assert_eq!(report.pushed, None, "{:?}", comments.0);
+    assert_eq!(git(&bare, &["rev-parse", "refs/heads/feat"]), head);
+    assert!(comments.0.borrow().last().unwrap().contains("symlink"));
+    let _ = std::fs::remove_dir_all(&root);
+}

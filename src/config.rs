@@ -56,6 +56,9 @@
 //! regenerate = ["cargo", "generate-lockfile"]
 //! fast_check = ["cargo", "check", "--locked"]  # a repair is pushed only when it passes
 //! # attempts_per_head = 2, per_pull_per_day = 3, per_day = 10, timeout_secs = 600
+//! # Optional, beside a top-level [model]: other conflicts go to Claude Code headless.
+//! [repository.repair.model]
+//! model = "haiku"   # max_turns = 20, timeout_secs = 900, per_day = 5, deny_paths = [...]
 //!
 //! # Optional: tell the author's working session through chappe first and wait `wait_secs`
 //! # (default 600, at most a day) before acting. The token is read from `token_file`; without this section
@@ -470,6 +473,12 @@ impl File {
             }
             if let Some(repair) = &r.repair {
                 repair.config(&r.name)?;
+                if repair.model.is_some() && file.model.is_none() {
+                    return Err(format!(
+                        "the repair of {:?} has a model section but the file has no [model]",
+                        r.name
+                    ));
+                }
             }
             let label_queue = r.merge_queue == Some(MergeQueue::Label);
             match r.queue_label.as_deref().map(str::trim) {
@@ -636,6 +645,9 @@ impl File {
         let r = self.repository(repo)?;
         let mut config = r.repair.as_ref()?.config(&r.name).ok()?;
         config.on_gitea = self.resolve(forge).map(|(k, _)| k) == Some(ForgeKind::Gitea);
+        if let (Some(m), Some(access)) = (&mut config.model, &self.model) {
+            m.access = access.clone();
+        }
         Some(config)
     }
 

@@ -1,0 +1,514 @@
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use super::*;
+use crate::act::{Write, Writer};
+use crate::model_repair_decide::ModelRepairSection;
+use crate::model_usage::{ModelReport, Usage};
+use crate::repair_decide::RepairSection;
+use crate::workspace::{Ran, Remote, Seal, Workspace, Workspaces};
+
+const T: Time = 1_800_000_000;
+
+type Log = Rc<RefCell<Vec<String>>>;
+
+#[derive(Clone)]
+struct Fake {
+    log: Log,
+    conflicts: Vec<String>,
+    /// What the working copy differs in after the model ran.
+    changed: Vec<String>,
+    markers_left: Vec<String>,
+    /// Changed paths that are symlinks, go through one, or are gitlinks.
+    special: Vec<String>,
+    check_ok: bool,
+}
+
+impl Fake {
+    fn new(log: &Log) -> Fake {
+        Fake {
+            log: log.clone(),
+            conflicts: vec!["src/lib.rs".into()],
+            changed: vec!["src/lib.rs".into()],
+            markers_left: vec![],
+            special: vec![],
+            check_ok: true,
+        }
+    }
+    fn note(&self, s: String) {
+        self.log.borrow_mut().push(s);
+    }
+}
+
+impl Workspace for Fake {
+    fn checkout(
+        &mut self,
+        _r: &Remote,
+        branch: &str,
+        head: &str,
+        base: &str,
+    ) -> Result<(), String> {
+        self.note(format!("checkout {branch}@{head} {base}"));
+        Ok(())
+    }
+    fn merge(&mut self, base: &str) -> Result<Vec<String>, String> {
+        self.note(format!("merge {base}"));
+        Ok(self.conflicts.clone())
+    }
+    fn take_theirs(&mut self, _paths: &[String]) -> Result<(), String> {
+        self.note("theirs".into());
+        Ok(())
+    }
+    fn seal(&mut self) -> Result<Seal, String> {
+        self.note("seal".into());
+        Ok(Seal {
+            tree: "t".into(),
+            state: "s".into(),
+        })
+    }
+    fn run(&mut self, argv: &[String], _timeout: Duration) -> Result<Ran, String> {
+        self.note(format!("run {}", argv.join(" ")));
+        Ok(Ran {
+            ok: self.check_ok,
+            timed_out: false,
+            code: Some(if self.check_ok { 0 } else { 1 }),
+            output: if self.check_ok {
+                "ok"
+            } else {
+                "error[E0425]: oops"
+            }
+            .into(),
+        })
+    }
+    fn changes(&mut self, _seal: &Seal) -> Result<Vec<String>, String> {
+        self.note("changes".into());
+        Ok(self.changed.clone())
+    }
+    fn stage(&mut self, paths: &[String]) -> Result<(), String> {
+        self.note(format!("stage {}", paths.join(",")));
+        Ok(())
+    }
+    fn commit(&mut self, _message: &str) -> Result<String, String> {
+        self.note("commit".into());
+        Ok("beefcafe99".into())
+    }
+    fn push(&mut self, branch: &str) -> Result<(), String> {
+        self.note(format!("push {branch}"));
+        Ok(())
+    }
+    fn path(&self) -> Option<PathBuf> {
+        Some(PathBuf::from("/work"))
+    }
+    fn conflict_diff(&mut self) -> Result<String, String> {
+        self.note("diff".into());
+        Ok("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n".into())
+    }
+    fn conflict_markers(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
+        self.note(format!("markers {}", paths.join(",")));
+        Ok(self.markers_left.clone())
+    }
+    fn special_paths(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
+        self.note(format!("special {}", paths.join(",")));
+        Ok(self.special.clone())
+    }
+}
+
+struct Open(Fake);
+
+impl Workspaces for Open {
+    fn open(&self) -> Result<Box<dyn Workspace>, String> {
+        Ok(Box::new(self.0.clone()))
+    }
+}
+
+/// A runner that answers with a set report and logs what it was asked.
+struct Runner {
+    log: Log,
+    answer: Result<ModelReport, String>,
+}
+
+impl ModelRunner for Runner {
+    fn run(&self, run: &ModelRun<'_>) -> Result<ModelReport, String> {
+        self.log.borrow_mut().push(format!(
+            "model {} turns={} dir={} prompt={}B",
+            run.model,
+            run.max_turns,
+            run.dir.display(),
+            run.prompt.len()
+        ));
+        assert!(run.prompt.contains("BEGIN DATA") && run.prompt.contains("src/lib.rs"));
+        assert_eq!(run.dir, Path::new("/work"));
+        self.answer.clone()
+    }
+}
+
+struct Forge(Log, RefCell<Vec<String>>);
+
+impl Writer for Forge {
+    fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
+        Some(Ok("main".into()))
+    }
+    fn write(&self, _repo: &str, write: &Write) -> Result<(), String> {
+        if let Write::Comment { body, .. } = write {
+            let first = body.lines().next().unwrap_or_default().to_string();
+            self.0.borrow_mut().push(format!("comment {first}"));
+            self.1.borrow_mut().push(body.clone());
+        }
+        Ok(())
+    }
+    fn can_rerun(&self) -> bool {
+        false
+    }
+}
+
+fn task() -> Task {
+    let mut config = RepairSection {
+        fast_check: vec!["check".into()],
+        model: Some(ModelRepairSection::default()),
+        ..RepairSection::default()
+    }
+    .config("acme/shop")
+    .unwrap();
+    config.on_gitea = false;
+    Task {
+        repo: "acme/shop".into(),
+        number: 7,
+        head: "h1".into(),
+        branch: "fix/login".into(),
+        base: "main".into(),
+        default_branch: "main".into(),
+        project: None,
+        config,
+    }
+}
+
+fn report(result: &str) -> ModelReport {
+    ModelReport {
+        model: "claude-haiku-5-5".into(),
+        result: result.into(),
+        turns: 6,
+        cost_usd: 0.04,
+        usage: Usage {
+            input: 2000,
+            output: 1000,
+            cache_read: 120_000,
+            cache_write: 7000,
+        },
+        ..ModelReport::default()
+    }
+}
+
+/// Runs one attempt; the report, the log and the comments written.
+fn attempt(
+    change: impl FnOnce(&mut Fake),
+    answer: Result<ModelReport, String>,
+) -> (Report, Vec<String>, Vec<String>) {
+    let log: Log = Rc::default();
+    let mut fake = Fake::new(&log);
+    change(&mut fake);
+    let forge = Forge(log.clone(), RefCell::default());
+    let runner = Runner {
+        log: log.clone(),
+        answer,
+    };
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let gate = crate::model_repair_decide::Gate::default();
+    let r = run(
+        &Open(fake),
+        &runner,
+        &forge,
+        None,
+        &remote,
+        &task(),
+        "lineworker@test",
+        T,
+        &gate,
+    )
+    .unwrap();
+    let log = log.borrow().clone();
+    let comments = forge.1.borrow().clone();
+    (r, log, comments)
+}
+
+#[test]
+fn a_resolved_conflict_whose_check_passes_is_pushed_as_one_merge_commit() {
+    let (r, log, comments) = attempt(|_| {}, Ok(report("fixed\nLINEWORKER: RESOLVED")));
+    assert_eq!(r.pushed.as_deref(), Some("beefcafe99"));
+    let model_line = log
+        .iter()
+        .find(|l| l.starts_with("model "))
+        .unwrap()
+        .clone();
+    assert!(
+        model_line.starts_with("model haiku turns=20 dir=/work"),
+        "{model_line}"
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|l| !l.starts_with("model "))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            "checkout fix/login@h1 main",
+            "merge main",
+            "diff",
+            "stage src/lib.rs",
+            "seal",
+            "run check",
+            "changes",
+            "special src/lib.rs",
+            "markers src/lib.rs",
+            "stage src/lib.rs",
+            "commit",
+            "comment <!-- lineworker: claimed -->",
+            "push fix/login",
+            "comment <!-- lineworker: released -->",
+            "comment <!-- lineworker: model-repair from=h1 pushed=beefcafe99 -->",
+        ]
+    );
+    let body = comments.last().unwrap();
+    assert!(body.contains("`check` passed"), "{body}");
+    assert!(
+        body.contains(
+            "claude-haiku-5-5 · 6 turns · 130k tokens (120k from cache) · $0.04 at list price"
+        ),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_model_that_says_it_cannot_resolve_pushes_nothing_and_is_marked_unresolved() {
+    let (r, log, comments) = attempt(
+        |_| {},
+        Ok(report("LINEWORKER: UNRESOLVED both sides changed the API")),
+    );
+    assert_eq!(r.pushed, None);
+    assert!(!log.iter().any(|l| l.starts_with("run ") || l == "commit"));
+    let body = comments.last().unwrap();
+    assert!(
+        body.starts_with("<!-- lineworker: model-repair from=h1 pushed=none why=unresolved -->")
+    );
+    assert!(body.contains("both sides changed the API") && body.contains("needs a person"));
+}
+
+#[test]
+fn another_model_a_failed_run_or_silence_is_a_failed_attempt() {
+    let mut sonnet = report("LINEWORKER: RESOLVED");
+    sonnet.model = "claude-sonnet-5-5".into();
+    let mut errored = report("Error: max turns");
+    errored.is_error = true;
+    errored.subtype = "error_max_turns".into();
+    for (answer, says) in [
+        (Ok(sonnet), "claude-sonnet-5-5"),
+        (Ok(errored), "error_max_turns"),
+        (Ok(report("I changed some things")), "did not say"),
+        (Err("timed out after 900 s".to_string()), "timed out"),
+    ] {
+        let (r, log, comments) = attempt(|_| {}, answer);
+        assert_eq!(r.pushed, None);
+        assert!(!log.iter().any(|l| l == "commit"), "{log:?}");
+        let body = comments.last().unwrap();
+        assert!(
+            body.starts_with("<!-- lineworker: model-repair from=h1 pushed=none -->"),
+            "{body}"
+        );
+        assert!(body.contains(says), "{says}: {body}");
+    }
+}
+
+#[test]
+fn a_failed_run_says_what_the_model_answered() {
+    // As Claude Code reports an API error: an error whose subtype is "success".
+    let mut failed = report("API Error: 529 overloaded");
+    failed.is_error = true;
+    failed.subtype = "success".into();
+    let (_, _, comments) = attempt(|_| {}, Ok(failed));
+    let body = comments.last().unwrap();
+    assert!(body.contains("API Error: 529 overloaded"), "{body}");
+    assert!(!body.contains("ended with success"), "{body}");
+}
+
+#[test]
+fn a_usage_limit_is_recorded_with_its_reset_and_pushes_nothing() {
+    let mut limited = report("Claude AI usage limit reached|1800007200");
+    limited.is_error = true;
+    let (r, _, comments) = attempt(|_| {}, Ok(limited));
+    assert_eq!(r.pushed, None);
+    assert_eq!(
+        r.line,
+        "tried to repair the conflict with a model: the model's usage limit holds model runs until 2027-01-15 10:00 UTC; nothing was pushed"
+    );
+    let body = comments.last().unwrap();
+    assert!(
+        body.starts_with(
+            "<!-- lineworker: model-repair from=h1 pushed=none why=usage-limit until=1800007200 -->"
+        ),
+        "{body}"
+    );
+    let mut unknown = report("You've hit your limit · resets 3pm");
+    unknown.is_error = true;
+    let (_, _, comments) = attempt(|_| {}, Ok(unknown));
+    let body = comments.last().unwrap();
+    assert!(
+        body.contains(&format!("until={}", T + crate::model_usage::LIMIT_BACKOFF)),
+        "{body}"
+    );
+    assert!(body.contains("could not be read"), "{body}");
+}
+
+#[test]
+fn a_failed_check_a_denied_path_or_a_marker_left_pushes_nothing() {
+    let resolved = || Ok(report("LINEWORKER: RESOLVED"));
+    let (r, _, comments) = attempt(|f| f.check_ok = false, resolved());
+    assert_eq!(r.pushed, None);
+    assert!(comments.last().unwrap().contains("E0425"));
+    let (r, log, comments) = attempt(
+        |f| f.changed = vec!["src/lib.rs".into(), ".github/workflows/ci.yml".into()],
+        resolved(),
+    );
+    assert_eq!(r.pushed, None);
+    assert!(!log.iter().any(|l| l == "commit"));
+    assert!(
+        comments
+            .last()
+            .unwrap()
+            .contains(".github/workflows/ci.yml")
+    );
+    let (r, _, comments) = attempt(|f| f.markers_left = vec!["src/lib.rs".into()], resolved());
+    assert_eq!(r.pushed, None);
+    assert!(comments.last().unwrap().contains("conflict markers"));
+}
+
+#[test]
+fn a_merge_without_a_conflict_runs_no_model() {
+    let (r, log, _) = attempt(|f| f.conflicts = vec![], Ok(report("LINEWORKER: RESOLVED")));
+    assert_eq!(r.pushed, None);
+    assert!(!log.iter().any(|l| l.starts_with("model ")));
+}
+
+#[test]
+fn the_dry_run_says_what_would_run_but_not_the_prompt() {
+    let d = describe(&task());
+    for part in [
+        "claude -p",
+        "haiku",
+        "Read, Edit, Write, Glob, Grep",
+        "20 turns",
+        "900 s",
+        "bytes",
+        "estimate",
+        "`check`",
+    ] {
+        assert!(d.contains(part), "{part}: {d}");
+    }
+    assert!(!d.contains("BEGIN DATA"));
+}
+
+#[test]
+fn a_symlink_or_a_gitlink_in_the_change_pushes_nothing() {
+    let (r, log, comments) = attempt(
+        |f| {
+            f.changed = vec!["src/lib.rs".into(), "docs".into()];
+            f.special = vec!["docs".into()];
+        },
+        Ok(report("LINEWORKER: RESOLVED")),
+    );
+    assert_eq!(r.pushed, None);
+    assert!(!log.iter().any(|l| l == "commit"));
+    let body = comments.last().unwrap();
+    assert!(
+        body.contains("symlink") && body.contains("`docs`") || body.contains("docs"),
+        "{body}"
+    );
+}
+
+/// A runner that counts its runs and answers with a usage limit.
+struct Limited(RefCell<usize>);
+
+impl ModelRunner for Limited {
+    fn run(&self, _run: &ModelRun<'_>) -> Result<ModelReport, String> {
+        *self.0.borrow_mut() += 1;
+        let mut r = report("Claude AI usage limit reached|1800007200");
+        r.is_error = true;
+        Ok(r)
+    }
+}
+
+#[test]
+fn after_a_usage_limit_the_next_planned_repair_does_not_run_the_model() {
+    let log: Log = Rc::default();
+    let forge = Forge(log.clone(), RefCell::default());
+    let runner = Limited(RefCell::new(0));
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let gate = crate::model_repair_decide::Gate::default();
+    let open = Open(Fake::new(&log));
+    let go = || {
+        run(
+            &open,
+            &runner,
+            &forge,
+            None,
+            &remote,
+            &task(),
+            "lineworker@test",
+            T,
+            &gate,
+        )
+        .unwrap()
+    };
+    let first = go();
+    assert_eq!(first.pushed, None);
+    let comments = forge.1.borrow().len();
+    let second = go();
+    assert_eq!(
+        *runner.0.borrow(),
+        1,
+        "the model ran again after its usage limit"
+    );
+    assert_eq!(second.pushed, None);
+    assert!(second.line.starts_with("left out "), "{}", second.line);
+    // Nothing is written for the skipped one.
+    assert_eq!(forge.1.borrow().len(), comments);
+}
+
+#[test]
+fn a_failed_login_is_a_configuration_problem_with_no_comment_and_no_push() {
+    let failed =
+        crate::model_usage::parse_report(include_str!("testdata/claude_result_auth_error.json"))
+            .unwrap();
+    let log: Log = Rc::default();
+    let forge = Forge(log.clone(), RefCell::default());
+    let runner = Runner {
+        log: log.clone(),
+        answer: Ok(failed),
+    };
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let gate = crate::model_repair_decide::Gate::default();
+    let e = run(
+        &Open(Fake::new(&log)),
+        &runner,
+        &forge,
+        None,
+        &remote,
+        &task(),
+        "lineworker@test",
+        T,
+        &gate,
+    )
+    .unwrap_err();
+    assert!(e.starts_with(crate::act::CONFIG), "{e}");
+    assert!(e.contains("Failed to authenticate"), "{e}");
+    assert!(
+        forge.1.borrow().is_empty(),
+        "no comment: {:?}",
+        forge.1.borrow()
+    );
+    let log = log.borrow();
+    assert!(
+        !log.iter().any(|l| l == "commit" || l.starts_with("push")),
+        "{log:?}"
+    );
+    assert_eq!(gate.until(), None);
+}

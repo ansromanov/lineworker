@@ -38,6 +38,9 @@ pub struct RepairSection {
     pub timeout_secs: Option<u64>,
     /// Repair on a Gitea forge, where pushing with the token was not verified (default false).
     pub allow_gitea: Option<bool>,
+    /// Repairing with a model what the repair without one cannot (needs a top-level
+    /// `[model]`); with it, `regenerable` and `regenerate` may be left out.
+    pub model: Option<crate::model_repair_decide::ModelRepairSection>,
 }
 
 /// What a repair of a repository may do, with the defaults filled in.
@@ -53,18 +56,23 @@ pub struct RepairConfig {
     /// The repository lives on a Gitea forge.
     pub on_gitea: bool,
     pub allow_gitea: bool,
+    /// The repair with a model, when configured.
+    pub model: Option<crate::model_repair_decide::ModelRepairConfig>,
 }
 
 impl RepairSection {
     /// The section checked and with its defaults; the error names `repo`.
     pub fn config(&self, repo: &str) -> Result<RepairConfig, String> {
         let blank = |v: &[String]| v.is_empty() || v.iter().any(|s| s.trim().is_empty());
-        for (key, v) in [
-            ("regenerable", &self.regenerable),
-            ("regenerate", &self.regenerate),
-            ("fast_check", &self.fast_check),
+        // With a model, the repair without one is optional: both of its keys or neither.
+        let without_model =
+            self.model.is_none() || !self.regenerable.is_empty() || !self.regenerate.is_empty();
+        for (key, v, required) in [
+            ("regenerable", &self.regenerable, without_model),
+            ("regenerate", &self.regenerate, without_model),
+            ("fast_check", &self.fast_check, true),
         ] {
-            if blank(v) {
+            if required && blank(v) {
                 return Err(format!(
                     "the repair of {repo:?} needs a non-empty {key} without empty entries"
                 ));
@@ -87,6 +95,7 @@ impl RepairSection {
             timeout_secs: self.timeout_secs.unwrap_or(600),
             on_gitea: false,
             allow_gitea: self.allow_gitea.unwrap_or(false),
+            model: self.model.as_ref().map(|m| m.config(repo)).transpose()?,
         })
     }
 }
