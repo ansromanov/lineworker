@@ -21,7 +21,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::notify::{Notice, Notifier, Sent, To};
+use crate::notify::{Notice, Notifier, Reason, Sent, To};
 
 /// One request to chappe; tests use a fake.
 pub trait Http {
@@ -121,9 +121,48 @@ struct Steward {
 /// The details live in the forge comment; the notice is a short summary and the link.
 pub const NOTICE_LIMIT: usize = 600;
 
-/// What chappe adds to the text it counts: the labels ("Изменилось: ", "Кому важно: ",
-/// "Ссылка: ") and two newlines are 34 characters; the rest is slack for the address.
-const NOTICE_OVERHEAD: usize = 60;
+/// The label chappe's steward notices put after the pull request (`REASONS` in its steward module).
+fn label(reason: Reason) -> &'static str {
+    match reason {
+        Reason::ChecksRed => "a check is red",
+        Reason::MainRed => "the default branch went red after the merge",
+        Reason::ReviewThreads => "review threads are unresolved",
+        Reason::NotMerging => "green but not merging",
+    }
+}
+
+/// The text chappe composes for a notice, and so counts against `NOTICE_LIMIT` (`compose` in
+/// its messaging module). For a notice to a branch it counts the note it appends when nobody
+/// works on the branch (`Meant for: ...`), assumed present: the worst case.
+///
+/// ```text
+/// Changed: {what}
+/// Who needs to know: {why}
+/// Pull request: {pull} at {first 12 of head}: {label}
+/// Link: {link}
+/// Meant for: {address}, where nobody works now
+/// ```
+fn composed(
+    n: &Notice,
+    what: &str,
+    why: &str,
+    link: Option<&str>,
+    address: Option<&str>,
+) -> String {
+    let head: String = n.head.chars().take(12).collect();
+    let mut text = format!(
+        "Changed: {what}\nWho needs to know: {why}\nPull request: {} at {head}: {}",
+        n.pull,
+        label(n.reason)
+    );
+    if let Some(link) = link {
+        text.push_str(&format!("\nLink: {link}"));
+    }
+    if let Some(address) = address {
+        text.push_str(&format!("\nMeant for: {address}, where nobody works now"));
+    }
+    text
+}
 
 /// Cuts `text` to `max` characters, ending with an ellipsis when it was cut.
 pub(crate) fn shorten(text: &str, max: usize) -> String {
@@ -137,20 +176,44 @@ pub(crate) fn shorten(text: &str, max: usize) -> String {
     cut
 }
 
-/// `what` and `why` cut so that with the address and the link they fit `NOTICE_LIMIT`:
-/// `why` gives way first, then `what`; the link is kept whole.
-fn fit(what: &str, why: &str, spent: usize) -> (String, String) {
-    let room = NOTICE_LIMIT.saturating_sub(NOTICE_OVERHEAD + spent);
-    let what_len = what.chars().count();
-    let why_len = why.chars().count();
+/// `what` and `why` cut to `room` characters together (at least one each, chappe refuses an
+/// empty field): `why` gives way first, but keeps up to a quarter of the room.
+fn fit(what: &str, why: &str, room: usize) -> (String, String) {
+    let (what_len, why_len) = (what.chars().count(), why.chars().count());
     if what_len + why_len <= room {
         return (what.to_string(), why.to_string());
     }
-    // `why` is cut first, but keeps up to a quarter of the room.
-    let what_room = what_len.min(room - why_len.min(room / 4));
-    let what = shorten(what, what_room);
-    let why = shorten(why, room.saturating_sub(what.chars().count()));
+    let what_room = what_len.min(room - why_len.min((room / 4).max(1)));
+    let what = shorten(what, what_room.max(1));
+    let why = shorten(why, room.saturating_sub(what.chars().count()).max(1));
     (what, why)
+}
+
+/// What a notice is sent as: the address, the texts and the link, cut so that the text chappe
+/// composes is at most `NOTICE_LIMIT` characters whatever the address and the link are.
+/// Last resorts, in order: the link (the pull request line names the pull request), then the
+/// branch address (the notice goes to the owner and `what` names the branch).
+fn shaped(n: &Notice, to: &str) -> (String, String, String, Option<String>) {
+    let branch = matches!(n.to, To::Branch(_));
+    let room = |link: Option<&str>, address: Option<&str>| {
+        NOTICE_LIMIT.saturating_sub(composed(n, "", "", link, address).chars().count())
+    };
+    let link = n.link.as_deref();
+    let address = branch.then_some(to);
+    // Two characters at least: one for each of `what` and `why`.
+    for link in [link, None] {
+        let room = room(link, address);
+        if room >= 2 {
+            let (what, why) = fit(&n.what, &n.why, room);
+            return (to.to_string(), what, why, link.map(str::to_string));
+        }
+    }
+    let what = match &n.to {
+        To::Branch(b) => format!("for branch {b}: {}", n.what),
+        To::Session(_) => n.what.clone(),
+    };
+    let (what, why) = fit(&what, &n.why, room(None, None).max(2));
+    ("owner".to_string(), what, why, None)
 }
 
 /// The chappe notifier.
@@ -228,8 +291,7 @@ impl<H: Http> Notifier for Chappe<H> {
             To::Session(handle) => handle.clone(),
             To::Branch(branch) => format!("branch:{}/{branch}", notice.project),
         };
-        let spent = to.chars().count() + notice.link.as_ref().map_or(0, |l| l.chars().count());
-        let (what, why) = fit(&notice.what, &notice.why, spent);
+        let (to, what, why, link) = shaped(notice, &to);
         let mut body = json!({
             "handle": handle,
             "kind": "notice",
@@ -240,7 +302,7 @@ impl<H: Http> Notifier for Chappe<H> {
             "head": notice.head,
             "reason": notice.reason.as_str(),
         });
-        if let Some(link) = &notice.link {
+        if let Some(link) = &link {
             body["link"] = json!(link);
         }
         let (status, answer) = self.call("POST", "/v1/messages", Some(&body))?;
