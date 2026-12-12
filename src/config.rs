@@ -626,10 +626,23 @@ impl File {
             })
     }
 
-    /// The repair without a model of `repo`, when its entry has a `[repository.repair]`.
-    pub fn repair_for(&self, repo: &str) -> Option<crate::repair_decide::RepairConfig> {
+    /// The repair without a model of `repo` served on the forge named `forge`, when its entry
+    /// has a `[repository.repair]`.
+    pub fn repair_for_on(
+        &self,
+        repo: &str,
+        forge: &str,
+    ) -> Option<crate::repair_decide::RepairConfig> {
         let r = self.repository(repo)?;
-        r.repair.as_ref()?.config(&r.name).ok()
+        let mut config = r.repair.as_ref()?.config(&r.name).ok()?;
+        config.on_gitea = self.resolve(forge).map(|(k, _)| k) == Some(ForgeKind::Gitea);
+        Some(config)
+    }
+
+    /// [`File::repair_for_on`] on the forge the repository's entry names.
+    pub fn repair_for(&self, repo: &str) -> Option<crate::repair_decide::RepairConfig> {
+        let forge = self.repository(repo)?.forge.clone();
+        self.repair_for_on(repo, &forge)
     }
 
     /// The configuration of one repository: the defaults with what the file says about it.

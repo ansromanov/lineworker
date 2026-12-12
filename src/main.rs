@@ -437,7 +437,7 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
                 continue;
             }
         };
-        let repair = file.repair_for(repo.name.trim());
+        let repair = file.repair_for_on(repo.name.trim(), &repo.forge);
         let executor = lineworker::executor::InProcess {
             writer: a.as_ref(),
             notifier,

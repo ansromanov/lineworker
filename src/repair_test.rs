@@ -67,6 +67,7 @@ impl Workspace for Fake {
         Ok(Ran {
             ok,
             timed_out: false,
+            code: Some(if ok { 0 } else { 1 }),
             output: if ok {
                 "fine".into()
             } else {
@@ -74,7 +75,15 @@ impl Workspace for Fake {
             },
         })
     }
-    fn changed(&mut self) -> Result<Vec<String>, String> {
+    fn seal(&mut self) -> Result<crate::workspace::Seal, String> {
+        self.note("seal".into());
+        Ok(crate::workspace::Seal {
+            tree: "t".into(),
+            state: "s".into(),
+        })
+    }
+    fn changes(&mut self, _seal: &crate::workspace::Seal) -> Result<Vec<String>, String> {
+        self.note("changes".into());
         Ok(self.regenerated.clone())
     }
     fn stage(&mut self, paths: &[String]) -> Result<(), String> {
@@ -168,9 +177,11 @@ fn a_conflict_in_regenerable_files_is_merged_regenerated_checked_and_pushed_once
             "checkout https://forge.example.com/acme/shop.git fix/login@h1 main",
             "merge main",
             "theirs Cargo.lock",
+            "seal",
             "run regen",
-            "stage Cargo.lock",
             "run check --fast",
+            "changes",
+            "stage Cargo.lock",
             "commit",
             "comment <!-- lineworker: claimed -->",
             "push fix/login",
@@ -221,7 +232,12 @@ fn regeneration_that_touches_other_files_pushes_nothing() {
         &task(),
     );
     assert_eq!(report.pushed, None);
-    assert!(!log.iter().any(|l| l.starts_with("run check")), "{log:?}");
+    // Checked after the commands ran; nothing is staged, committed or pushed.
+    assert!(
+        !log.iter()
+            .any(|l| l.starts_with("stage") || l == "commit" || l.starts_with("push")),
+        "{log:?}"
+    );
     assert!(report.line.contains("not regenerable"), "{}", report.line);
 }
 
@@ -292,4 +308,35 @@ fn the_comment_says_what_was_done() {
     };
     let body = comment(&t, &failed);
     assert!(body.contains("```\nboom\n```"), "{body}");
+}
+
+#[test]
+fn the_output_of_a_failed_check_is_scrubbed_before_it_is_posted() {
+    let t = task();
+    let out = [
+        "compiling shop",
+        "token ghp_0123456789abcdefghijABCDEFGHIJ012345",
+        "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
+        "Authorization: Bearer abc",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "blob QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9w",
+        "error: tests failed",
+    ]
+    .join("\n");
+    let failed = Attempt {
+        outcome: Outcome::Failed {
+            stage: "fast check",
+            why: "it exited with status 1".into(),
+        },
+        files: vec!["Cargo.lock".into()],
+        check: Some((false, out)),
+    };
+    let body = comment(&t, &failed);
+    for secret in ["ghp_", "github_pat_", "Bearer", "BEGIN", "QUJDREVG"] {
+        assert!(!body.contains(secret), "{secret} in {body}");
+    }
+    assert!(
+        body.contains("error: tests failed") && body.contains("status 1"),
+        "{body}"
+    );
 }

@@ -36,6 +36,8 @@ pub struct RepairSection {
     pub per_day: Option<usize>,
     /// The time each command may take, in seconds (default 600).
     pub timeout_secs: Option<u64>,
+    /// Repair on a Gitea forge, where pushing with the token was not verified (default false).
+    pub allow_gitea: Option<bool>,
 }
 
 /// What a repair of a repository may do, with the defaults filled in.
@@ -48,6 +50,9 @@ pub struct RepairConfig {
     pub per_pull_per_day: usize,
     pub per_day: usize,
     pub timeout_secs: u64,
+    /// The repository lives on a Gitea forge.
+    pub on_gitea: bool,
+    pub allow_gitea: bool,
 }
 
 impl RepairSection {
@@ -80,6 +85,8 @@ impl RepairSection {
             per_pull_per_day: self.per_pull_per_day.unwrap_or(3),
             per_day: self.per_day.unwrap_or(10),
             timeout_secs: self.timeout_secs.unwrap_or(600),
+            on_gitea: false,
+            allow_gitea: self.allow_gitea.unwrap_or(false),
         })
     }
 }
@@ -119,6 +126,9 @@ pub enum Skip {
     LiveSession,
     /// lineworker already pushed a repair from this head; the forge has not caught up.
     AlreadyPushed,
+    /// The repository is on Gitea, where a repair's push is not verified yet, and its section
+    /// does not say `allow_gitea = true`.
+    GiteaUnverified,
     /// The head was handed to a person in conflict already: nothing more is written about it.
     Handed,
     /// A conflict of this head is outside the regenerable files: no retry can help.
@@ -136,6 +146,9 @@ impl Skip {
     pub fn describe(self) -> &'static str {
         match self {
             Skip::Off => "repair is off for this repository",
+            Skip::GiteaUnverified => {
+                "repair on Gitea is not verified yet; allow_gitea = true turns it on"
+            }
             Skip::ProtectedBranch => "its branch is the default branch or its base",
             Skip::Fork => "its branch is in a fork, where lineworker cannot push",
             Skip::BadBranchName => "a branch name git could misread",
@@ -187,6 +200,9 @@ pub fn repair_decision(
         return RepairDecision::Skip(Skip::Off);
     };
     let skip = RepairDecision::Skip;
+    if config.on_gitea && !config.allow_gitea {
+        return skip(Skip::GiteaUnverified);
+    }
     let (head, base) = (pr.head_branch.as_str(), pr.base_branch.as_str());
     if head.is_empty()
         || base.is_empty()

@@ -19,6 +19,10 @@ use crate::notify::Notifier;
 use crate::repair_decide::{RepairConfig, safe_branch};
 use crate::workspace::{Ran, Remote, Workspace, Workspaces};
 
+/// How many lines of a failed check's output a comment shows, at most, and how long each.
+const SHOWN_LINES: usize = 10;
+const SHOWN_WIDTH: usize = 200;
+
 /// One repair to attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
@@ -110,13 +114,68 @@ pub fn unfit(conflicts: &[String], config: &RepairConfig) -> Vec<String> {
 }
 
 fn ran_ok(ran: &Ran) -> Result<(), String> {
-    if ran.ok {
-        Ok(())
-    } else if ran.timed_out {
-        Err("it timed out".into())
-    } else {
-        Err(format!("it failed: {}", last_lines(&ran.output, 20)))
+    match (ran.ok, ran.timed_out, ran.code) {
+        (true, _, _) => Ok(()),
+        (_, true, _) => Err("it timed out".into()),
+        (_, _, Some(code)) => Err(format!("it exited with status {code}")),
+        _ => Err("it was killed by a signal".into()),
     }
+}
+
+/// Whether a line of output may hold a secret: a token's prefix, an authorization header, a
+/// key, or a long run of characters a token is made of.
+fn sensitive(line: &str) -> bool {
+    const MARKS: &[&str] = &[
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "bearer",
+        "authorization",
+        "-----begin",
+        "private key",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "credential",
+        "x-access-token",
+        "***",
+    ];
+    let lower = line.to_lowercase();
+    if MARKS.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    let mut run = 0;
+    for c in line.chars() {
+        if c.is_ascii_alphanumeric() || "+/=_-".contains(c) {
+            run += 1;
+            if run >= 32 {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
+/// The end of a command's output that a public comment may show: lines that may hold a secret
+/// are dropped, at most [`SHOWN_LINES`] lines of at most [`SHOWN_WIDTH`] characters.
+pub fn scrub(text: &str) -> String {
+    let kept: Vec<String> = text
+        .lines()
+        .filter(|l| !sensitive(l))
+        .map(|l| l.chars().take(SHOWN_WIDTH).collect())
+        .collect();
+    kept[kept.len().saturating_sub(SHOWN_LINES)..].join("\n")
 }
 
 /// The last `n` lines of `text`.
@@ -161,37 +220,38 @@ fn prepare(ws: &mut dyn Workspace, remote: &Remote, task: &Task) -> Result<Vec<S
     }
     ws.take_theirs(&conflicts)
         .map_err(|e| fail("resolve", e, &conflicts, None))?;
+    let seal = ws
+        .seal()
+        .map_err(|e| fail("resolve", e, &conflicts, None))?;
+    // The repository's commands run the pull request's code: what they leave is checked
+    // afterwards, all of it, and only regenerable files are taken.
     ws.run(&c.regenerate, timeout)
         .and_then(|r| ran_ok(&r))
         .map_err(|e| fail("regenerate", e, &conflicts, None))?;
+    let check = ws
+        .run(&c.fast_check, timeout)
+        .map_err(|e| fail("fast check", e, &conflicts, None))?;
+    if let Err(why) = ran_ok(&check) {
+        let tail = last_lines(&check.output, 50);
+        return Err(fail("fast check", why, &conflicts, Some((false, tail))));
+    }
     let changed = ws
-        .changed()
-        .map_err(|e| fail("regenerate", e, &conflicts, None))?;
+        .changes(&seal)
+        .map_err(|e| fail("fast check", e, &conflicts, None))?;
     let outside = unfit(&changed, c);
     if !outside.is_empty() {
-        return Err(fail(
-            "regenerate",
-            format!(
-                "it changed files that are not regenerable: {}",
-                outside.join(", ")
-            ),
-            &conflicts,
-            None,
-        ));
+        return Err(Attempt {
+            outcome: Outcome::Unfit { files: outside },
+            files: conflicts,
+            check: Some((true, String::new())),
+        });
     }
     ws.stage(&changed)
-        .map_err(|e| fail("regenerate", e, &conflicts, None))?;
+        .map_err(|e| fail("commit", e, &conflicts, None))?;
     let mut files = conflicts;
     files.extend(changed);
     files.sort();
     files.dedup();
-    let check = ws
-        .run(&c.fast_check, timeout)
-        .map_err(|e| fail("fast check", e, &files, None))?;
-    if let Err(why) = ran_ok(&check) {
-        let tail = last_lines(&check.output, 20);
-        return Err(fail("fast check", why, &files, Some((false, tail))));
-    }
     Ok(files)
 }
 
@@ -254,7 +314,7 @@ pub fn run(
         ),
         Outcome::Failed { stage, why } => format!(
             "tried to repair the conflict: the {stage} failed ({}); nothing was pushed",
-            last_lines(why, 1)
+            scrub(&last_lines(why, 1))
         ),
     };
     let line = match unreleased {
@@ -380,7 +440,8 @@ pub fn comment(task: &Task, a: &Attempt) -> String {
         ),
         Outcome::Unfit { files: outside } => format!(
             "**lineworker** did not repair the conflict: {} {} not in the files this repository \
-             regenerates, so it needs a person or a model. Nothing was pushed.",
+             regenerates (a conflict, or a change the repository's commands left), so it needs a \
+             person or a model. Nothing was pushed.",
             outside
                 .iter()
                 .map(|f| format!("`{f}`"))
@@ -393,13 +454,17 @@ pub fn comment(task: &Task, a: &Attempt) -> String {
                 "**lineworker** tried to repair the conflict without a model (files: {files}; \
                  regeneration `{regen}`, fast check `{check}`), and the {stage} failed: {}. \
                  Nothing was pushed.",
-                last_lines(why, 1)
+                scrub(&last_lines(why, 1))
             );
-            if let Some((false, out)) = &a.check
-                && !out.trim().is_empty()
-            {
+            let shown = match &a.check {
+                Some((false, out)) => scrub(out),
+                _ => String::new(),
+            };
+            if !shown.trim().is_empty() {
                 s.push_str(&format!(
-                    "\n\nThe end of the fast check's output:\n\n```\n{out}\n```"
+                    "\n\nThe end of the fast check's output (lines that may hold a secret \
+                     are left out):\n\n```\n{}\n```",
+                    shown.replace("```", "'''")
                 ));
             }
             s

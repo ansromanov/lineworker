@@ -280,3 +280,16 @@ fn repairs_of_the_day_are_counted_over_every_pull_request() {
     ];
     assert_eq!(repairs_today(&[a, b], T), 2);
 }
+
+#[test]
+fn repair_on_gitea_stays_off_until_the_repository_allows_it() {
+    let mut c = config();
+    c.on_gitea = true;
+    let pr = pull(T);
+    let decide = |c: &RepairConfig| repair_decision(&pr, Some(c), &pr.history, None, T, &FACTS);
+    assert_eq!(decide(&c), RepairDecision::Skip(Skip::GiteaUnverified));
+    c.allow_gitea = true;
+    assert_eq!(decide(&c), RepairDecision::Repair);
+    // GitHub needs nothing.
+    assert_eq!(decide(&config()), RepairDecision::Repair);
+}

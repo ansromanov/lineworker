@@ -43,7 +43,7 @@ are in the [design](design.md#configuration).
 
 ### `[repository.repair]`
 
-Opt-in per repository; without it a conflict is handed over. See [Repair without a
+Opt-in per repository; without it a conflict is handed over. `regenerate` and `fast_check` run code from the pull request: turn repair on only where pull requests from the repository's own branches are trusted (forks are never repaired). See [Repair without a
 model](design.md#repair-without-a-model).
 
 | Key | Default | Meaning |
@@ -53,7 +53,8 @@ model](design.md#repair-without-a-model).
 | `fast_check` | required | The repository's fast check, as argv; a repair is pushed only when it passes. |
 | `attempts_per_head` | `2` | Failed attempts on one head before the pull request goes to a person. |
 | `per_pull_per_day` | `3` | Repairs of one pull request within 24 hours. |
-| `per_day` | `10` | Repairs of the repository within 24 hours, counted on its open pull requests. |
+| `per_day` | `10` | Repairs of the repository within 24 hours, counted from the markers on its **open** pull requests (closed ones are not counted; no installation-wide limit yet, [#153](https://github.com/ansromanov/lineworker/issues/153)). |
+| `allow_gitea` | `false` | Repair on a Gitea forge; off until pushing with the token is verified there. GitHub ignores it. |
 | `timeout_secs` | `600` | The time each command may take. |
 
 ## `[[forge]]`

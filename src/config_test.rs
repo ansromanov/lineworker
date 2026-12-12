@@ -629,3 +629,36 @@ fn a_queue_label_cannot_be_the_label_of_a_hand_off() {
     let own = "label = \"help\"\n[[repository]]\nname = \"a/b\"\nmerge_queue = \"label\"\nqueue_label = \"help\"\n";
     assert!(File::parse(own).unwrap_err().contains("queue_label"));
 }
+
+#[test]
+fn repair_knows_a_gitea_forge_and_its_explicit_allowance() {
+    let toml = r#"
+        [[forge]]
+        name = "home"
+        kind = "gitea"
+        url = "https://git.example.com"
+
+        [[repository]]
+        name = "team/service"
+        forge = "home"
+        [repository.repair]
+        regenerable = ["Cargo.lock"]
+        regenerate = ["cargo", "generate-lockfile"]
+        fast_check = ["cargo", "check"]
+        "#;
+    let file = File::parse(toml).unwrap();
+    let r = file.repair_for_on("team/service", "home").unwrap();
+    assert!(r.on_gitea && !r.allow_gitea);
+    let file =
+        File::parse(&toml.replace("fast_check", "allow_gitea = true\n        fast_check")).unwrap();
+    assert!(
+        file.repair_for_on("team/service", "home")
+            .unwrap()
+            .allow_gitea
+    );
+    assert!(
+        !file
+            .repair_for_on("acme/shop", "github")
+            .is_some_and(|r| r.on_gitea)
+    );
+}

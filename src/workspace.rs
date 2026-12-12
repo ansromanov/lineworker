@@ -28,32 +28,20 @@ const NAME: &str = "lineworker";
 const EMAIL: &str = "lineworker@noreply.invalid";
 
 /// Variables a repository's command gets from lineworker's environment; nothing else, so that
-/// no token reaches the pull request's code.
+/// no token reaches the pull request's code. Homes and caches are not among them: a command gets
+/// a fresh home of its own (see [`LocalGit::run`]). Proxy settings are left out too, since a proxy
+/// address can carry a password.
 const ALLOWED_ENV: &[&str] = &[
     "PATH",
-    "HOME",
     "USER",
     "LANG",
     "LC_ALL",
     "TMPDIR",
     "TERM",
-    "CARGO_HOME",
-    "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
-    "GOPATH",
-    "GOCACHE",
-    "GOMODCACHE",
     "GOFLAGS",
-    "NPM_CONFIG_CACHE",
-    "XDG_CACHE_HOME",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
 ];
 
 /// Where a repository's git remote is and the token that may push to it.
@@ -123,6 +111,8 @@ impl std::fmt::Debug for Remote {
 pub struct Ran {
     pub ok: bool,
     pub timed_out: bool,
+    /// Its exit status, when it exited (not killed).
+    pub code: Option<i32>,
     /// The end of its output (stdout, then stderr).
     pub output: String,
 }
@@ -143,16 +133,32 @@ pub trait Workspace {
     fn merge(&mut self, base: &str) -> Result<Vec<String>, String>;
     /// Resolves `paths` by taking the base's side, and stages them.
     fn take_theirs(&mut self, paths: &[String]) -> Result<(), String>;
+    /// Records the resolved merge (the index) and the state of the repository before the
+    /// repository's own commands run.
+    fn seal(&mut self) -> Result<Seal, String>;
     /// Runs one of the repository's commands (argv, no shell) in the working copy, with no
-    /// credentials, for at most `timeout`.
+    /// credentials and a fresh home, for at most `timeout`.
     fn run(&mut self, argv: &[String], timeout: Duration) -> Result<Ran, String>;
-    /// Paths changed in the working copy since the last staging, untracked ones included.
-    fn changed(&mut self) -> Result<Vec<String>, String>;
+    /// After the commands: `Err` if they changed the repository's state (HEAD, the merge, its
+    /// git configuration); else the index is reset to the sealed merge, whatever the commands
+    /// staged, and the paths that differ from it in the working copy are returned, untracked
+    /// ones included.
+    fn changes(&mut self, seal: &Seal) -> Result<Vec<String>, String>;
+    /// Stages exactly `paths`.
     fn stage(&mut self, paths: &[String]) -> Result<(), String>;
     /// Commits what is staged (the merge) with `message`; the new commit.
     fn commit(&mut self, message: &str) -> Result<String, String>;
     /// Pushes the commit to `branch`, never forced.
     fn push(&mut self, branch: &str) -> Result<(), String>;
+}
+
+/// The resolved merge and the state of the repository before the repository's commands ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seal {
+    /// The tree of the resolved merge.
+    pub tree: String,
+    /// HEAD, its branch, MERGE_HEAD and the git configuration of the working copy.
+    pub state: String,
 }
 
 /// Opens workspaces.
@@ -172,7 +178,10 @@ impl Workspaces for LocalGits {
 /// A working copy in a fresh temporary directory, driven by the `git` binary; the directory is
 /// removed when it is dropped.
 pub struct LocalGit {
+    root: PathBuf,
     dir: PathBuf,
+    /// The home of the repository's commands, empty at the start.
+    home: PathBuf,
     remote: Option<Remote>,
 }
 
@@ -184,13 +193,42 @@ impl LocalGit {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
+        let root = std::env::temp_dir().join(format!(
             "lineworker-repair-{}-{nanos}-{n}",
             std::process::id()
         ));
         // `create_dir` fails on a directory that exists: never one somebody else made.
-        std::fs::create_dir(&dir).map_err(|e| format!("cannot create a workspace: {e}"))?;
-        Ok(LocalGit { dir, remote: None })
+        std::fs::create_dir(&root).map_err(|e| format!("cannot create a workspace: {e}"))?;
+        let (dir, home) = (root.join("work"), root.join("home"));
+        let made = std::fs::create_dir(&dir).and_then(|()| std::fs::create_dir(&home));
+        let ws = LocalGit {
+            root,
+            dir,
+            home,
+            remote: None,
+        };
+        made.map_err(|e| format!("cannot create a workspace: {e}"))?;
+        Ok(ws)
+    }
+
+    /// The state the repository's commands must not change.
+    fn state(&self) -> Result<String, String> {
+        let head = self.git_ok(&["rev-parse", "HEAD"], false)?;
+        let branch = self.git_ok(&["symbolic-ref", "HEAD"], false)?;
+        let merge = self.git_ok(&["rev-parse", "MERGE_HEAD"], false)?;
+        let config = std::fs::read_to_string(self.dir.join(".git").join("config"))
+            .map_err(|e| format!("cannot read the git configuration: {e}"))?;
+        Ok(format!("{}{}{}{config}", head, branch, merge))
+    }
+
+    /// Paths git prints separated by NUL.
+    fn paths_z(&self, args: &[&str]) -> Result<Vec<String>, String> {
+        Ok(self
+            .git_ok(args, false)?
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect())
     }
 
     /// The working copy.
@@ -207,9 +245,18 @@ impl LocalGit {
     /// Runs git with `args`; with `auth` the remote's credentials are in its environment.
     fn git(&self, args: &[&str], auth: bool) -> Result<Ran, String> {
         let mut cmd = Command::new("git");
-        cmd.args(args);
+        // No hook and no file-system monitor runs, whatever the working copy's configuration says.
+        cmd.args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        ])
+        .args(args);
         clean_env(&mut cmd);
-        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        cmd.env("HOME", &self.home)
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_AUTHOR_NAME", NAME)
@@ -238,24 +285,58 @@ impl LocalGit {
             ))
         }
     }
-
-    /// Paths git prints one per line.
-    fn paths(&self, args: &[&str]) -> Result<Vec<String>, String> {
-        Ok(self
-            .git_ok(args, false)?
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect())
-    }
 }
 
 impl Drop for LocalGit {
     fn drop(&mut self) {
         // Only the directory this workspace created.
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+/// The environment of a repository's command beside [`ALLOWED_ENV`]: every home and cache in
+/// `home`, a fresh directory, so that no credential file of lineworker's user (`~/.git-credentials`,
+/// `~/.npmrc`, `~/.cargo/credentials.toml`) can be read. Toolchains installed by rustup stay
+/// reachable (`RUSTUP_HOME` holds no credential).
+pub fn command_env(home: &Path, rustup_home: Option<PathBuf>) -> Vec<(String, PathBuf)> {
+    let mut env: Vec<(String, PathBuf)> = [
+        ("HOME", ""),
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_CACHE_HOME", ".cache"),
+        ("XDG_DATA_HOME", ".local/share"),
+        ("CARGO_HOME", ".cargo"),
+        ("NPM_CONFIG_USERCONFIG", ".npmrc"),
+        ("NPM_CONFIG_CACHE", ".npm"),
+        ("PIP_CACHE_DIR", ".cache/pip"),
+        ("GEM_HOME", ".gem"),
+        ("GOPATH", "go"),
+        ("GOMODCACHE", "go/pkg/mod"),
+        ("GOCACHE", ".cache/go-build"),
+    ]
+    .into_iter()
+    .map(|(k, sub)| {
+        (
+            k.to_string(),
+            if sub.is_empty() {
+                home.to_path_buf()
+            } else {
+                home.join(sub)
+            },
+        )
+    })
+    .collect();
+    if let Some(r) = rustup_home {
+        env.push(("RUSTUP_HOME".into(), r));
+    }
+    env
+}
+
+/// Where rustup keeps its toolchains for lineworker's user.
+fn rustup_home() -> Option<PathBuf> {
+    std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".rustup")))
+        .filter(|p| p.is_dir())
 }
 
 /// The arguments of fetching `branch` and `base` into remote-tracking refs.
@@ -306,7 +387,7 @@ impl Workspace for LocalGit {
     fn merge(&mut self, base: &str) -> Result<Vec<String>, String> {
         let theirs = format!("refs/remotes/origin/{base}");
         let ran = self.git(&["merge", "--no-ff", "--no-commit", &theirs], false)?;
-        let conflicts = self.paths(&["diff", "--name-only", "--diff-filter=U"])?;
+        let conflicts = self.paths_z(&["diff", "-z", "--name-only", "--diff-filter=U"])?;
         if !ran.ok && conflicts.is_empty() {
             return Err(format!("git merge failed: {}", ran.output.trim()));
         }
@@ -328,14 +409,33 @@ impl Workspace for LocalGit {
         let mut cmd = Command::new(program);
         cmd.args(args);
         clean_env(&mut cmd);
+        cmd.envs(command_env(&self.home, rustup_home()))
+            .env("GIT_CONFIG_NOSYSTEM", "1");
         let mut ran = spawn(cmd, &self.dir, timeout)?;
         ran.output = self.redact(&ran.output);
         Ok(ran)
     }
 
-    fn changed(&mut self) -> Result<Vec<String>, String> {
-        let mut paths = self.paths(&["diff", "--name-only"])?;
-        paths.extend(self.paths(&["ls-files", "--others", "--exclude-standard"])?);
+    fn seal(&mut self) -> Result<Seal, String> {
+        let tree = self.git_ok(&["write-tree"], false)?.trim().to_string();
+        Ok(Seal {
+            tree,
+            state: self.state()?,
+        })
+    }
+
+    fn changes(&mut self, seal: &Seal) -> Result<Vec<String>, String> {
+        if self.state()? != seal.state {
+            return Err(
+                "the commands changed the repository's state (HEAD, the merge or its git \
+                 configuration)"
+                    .into(),
+            );
+        }
+        // Whatever the commands staged is dropped: the index is the resolved merge again.
+        self.git_ok(&["read-tree", &seal.tree], false)?;
+        let mut paths = self.paths_z(&["diff", "-z", "--name-only"])?;
+        paths.extend(self.paths_z(&["ls-files", "-z", "--others", "--exclude-standard"])?);
         paths.sort();
         paths.dedup();
         Ok(paths)
@@ -397,6 +497,35 @@ fn tail(text: &str) -> String {
 
 type Pipe = Option<Box<dyn Read + Send>>;
 
+/// How much of each stream of a command is kept while it runs; the rest is read and dropped.
+const KEEP: usize = 64 * 1024;
+
+/// The last `cap` bytes of a stream.
+struct Tail {
+    cap: usize,
+    buf: std::collections::VecDeque<u8>,
+}
+
+impl Tail {
+    fn new(cap: usize) -> Tail {
+        Tail {
+            cap,
+            buf: std::collections::VecDeque::with_capacity(cap.min(KEEP)),
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        let bytes = &bytes[bytes.len().saturating_sub(self.cap)..];
+        let over = (self.buf.len() + bytes.len()).saturating_sub(self.cap);
+        self.buf.drain(..over);
+        self.buf.extend(bytes);
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        self.buf.into()
+    }
+}
+
 /// Runs `cmd` in `dir` for at most `timeout`; the output is read while it runs.
 fn spawn(mut cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String> {
     let mut child = cmd
@@ -408,11 +537,18 @@ fn spawn(mut cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String>
         .map_err(|e| format!("cannot start {:?}: {e}", cmd.get_program()))?;
     let reader = |pipe: Pipe| {
         std::thread::spawn(move || {
-            let mut out = Vec::new();
+            let mut tail = Tail::new(KEEP);
             if let Some(mut p) = pipe {
-                let _ = p.read_to_end(&mut out);
+                let mut chunk = [0u8; 8192];
+                // Read to the end, so the command never blocks on a full pipe.
+                while let Ok(n) = p.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    tail.push(&chunk[..n]);
+                }
             }
-            out
+            tail.into_bytes()
         })
     };
     let out = reader(child.stdout.take().map(|p| Box::new(p) as _));
@@ -427,6 +563,7 @@ fn spawn(mut cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String>
                 return Ok(Ran {
                     ok: status.success(),
                     timed_out: false,
+                    code: status.code(),
                     output: tail(&text),
                 });
             }
@@ -437,6 +574,7 @@ fn spawn(mut cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String>
                 return Ok(Ran {
                     ok: false,
                     timed_out: true,
+                    code: None,
                     output: format!("timed out after {} s", timeout.as_secs()),
                 });
             }
