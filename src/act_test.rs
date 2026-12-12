@@ -920,3 +920,58 @@ fn without_a_merge_queue_a_green_pull_request_nobody_queued_goes_to_a_person() {
         "{writes:?}"
     );
 }
+
+// ------------------------------------------------------------------ a label queue
+
+fn label_queue() -> Config {
+    Config {
+        queue_label: Some("queue".into()),
+        ..Config::default()
+    }
+}
+
+#[test]
+fn a_label_queue_gets_the_record_of_the_head_then_its_label() {
+    let config = label_queue();
+    let pr = not_queued();
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    let writes = plan(&pr, &decision, ALL, &config, LATER);
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    let body = comment_of(&writes);
+    assert!(
+        body.starts_with("<!-- lineworker: queued head=h1 -->\n"),
+        "{body}"
+    );
+    assert_eq!(
+        writes[1],
+        Write::Label {
+            number: 7,
+            label: "queue".into()
+        }
+    );
+    // Adding a label merges nothing, so a pull request the forge would merge as it is goes
+    // into the label queue too.
+    let mut ready = not_queued();
+    ready.merge_ready = true;
+    assert_eq!(plan(&ready, &decision, ALL, &config, LATER), writes);
+}
+
+#[test]
+fn a_working_author_hears_that_lineworker_will_label_it_for_the_queue() {
+    let config = Config {
+        queue_label: Some("queue".into()),
+        ..notifying()
+    };
+    let mut pr = not_queued();
+    pr.author_session = Some("dev-2".into());
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    let writes = plan(&pr, &decision, ALL, &config, LATER);
+    let Write::Notice { notice, .. } = &writes[0] else {
+        panic!("{writes:?}")
+    };
+    assert!(
+        notice.why.contains("put it into the merge queue"),
+        "{}",
+        notice.why
+    );
+}

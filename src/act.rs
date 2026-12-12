@@ -28,7 +28,8 @@ use crate::time::{clock, human};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Write {
     /// Put the pull request into the merge queue (GitHub auto-merge, a scheduled merge that
-    /// `gitea-mq` picks up) with merge method `method`, only while its head is still `head`.
+    /// `gitea-mq` picks up) with merge method `method`, only while its head is still `head`. A
+    /// label queue is fed with a record and a [`Write::Label`] instead.
     Queue {
         number: u64,
         head: String,
@@ -113,14 +114,20 @@ pub fn plan(
     let number = pr.number;
     let hand = |class: Class, why: Handoff| handoff(pr, class, why, config, now);
     match decision {
-        Decision::Act(Action::Queue) if pr.merge_ready => {
+        // A label merges nothing: the label queue takes a pull request the forge could merge.
+        Decision::Act(Action::Queue) if pr.merge_ready && config.queue_label.is_none() => {
             hand(Class::NotQueued, Handoff::MergeReady)
         }
-        Decision::Act(Action::Queue) if can.queue && config.queue_enabled => vec![Write::Queue {
-            number,
-            head: pr.head.clone(),
-            method: config.merge_method.clone(),
-        }],
+        Decision::Act(Action::Queue) if can.queue && config.queue_enabled => {
+            match &config.queue_label {
+                Some(label) => queue_by_label(pr, label),
+                None => vec![Write::Queue {
+                    number,
+                    head: pr.head.clone(),
+                    method: config.merge_method.clone(),
+                }],
+            }
+        }
         Decision::Act(Action::Queue) => hand(Class::NotQueued, Handoff::CannotQueue),
         Decision::Act(Action::RerunInfrastructure { checks }) => {
             let reruns: Option<Vec<Rerun>> = checks
@@ -218,7 +225,12 @@ fn notify_author(
 ) -> Vec<Write> {
     let (class, stuck) = stuck(pr, class, config, now);
     let until = clock(now + config.author_wait_secs);
-    let intent = if then.iter().any(|w| matches!(w, Write::Queue { .. })) {
+    let queues = |w: &Write| match w {
+        Write::Queue { .. } => true,
+        Write::Label { label, .. } => config.queue_label.as_ref() == Some(label),
+        _ => false,
+    };
+    let intent = if then.iter().any(queues) {
         "put it into the merge queue".to_string()
     } else if let Some(Write::Rerun { checks, .. }) =
         then.iter().find(|w| matches!(w, Write::Rerun { .. }))
@@ -259,6 +271,27 @@ fn notify_author(
                  pull request alone until {until}.",
                 marker("notified", &[("head", &pr.head)]),
             ),
+        },
+    ]
+}
+
+/// Into a label queue: the record of the head first, so that a label the queue takes off is
+/// never added again for that head (see [`crate::label_queue`]), then the label.
+fn queue_by_label(pr: &PullRequest, label: &str) -> Vec<Write> {
+    let short = &pr.head[..pr.head.len().min(7)];
+    vec![
+        Write::Comment {
+            number: pr.number,
+            body: format!(
+                "{}\n**lineworker** puts head `{short}` into the merge queue with the label \
+                 {label:?}. If the queue takes the label off, lineworker does not add it again \
+                 for this head; a new push starts over.",
+                marker("queued", &[("head", &pr.head)]),
+            ),
+        },
+        Write::Label {
+            number: pr.number,
+            label: label.to_string(),
         },
     ]
 }

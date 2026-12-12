@@ -107,6 +107,16 @@ pub struct History {
     pub repairs: Vec<Repair>,
     /// When lineworker handed the pull request to a person.
     pub handed: Vec<Handed>,
+    /// The heads lineworker put into a label queue, and when.
+    pub queued: Vec<QueueRecord>,
+}
+
+/// A head lineworker put into a label queue (`merge_queue = "label"`), read back from its
+/// marker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueRecord {
+    pub head: String,
+    pub at: Time,
 }
 
 /// A hand-off to a person, read back from its marker.
