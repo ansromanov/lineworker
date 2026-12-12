@@ -345,17 +345,43 @@ fn a_hold_or_a_leave_chappe_refuses_is_an_error() {
     );
 }
 
-/// What chappe counts: the text it composes from the fields (labels and newlines included,
-/// see `compose` in chappe's agent-bus) and the address.
+/// What chappe's server counts for a notice: the length in characters of the text it composes
+/// (`compose` for `Kind::Notice`, `PullKey::line`) and, for a notice to a branch, the note it
+/// appends when nobody works on the branch (`decide_route`, `Address::Branch`), taken here as
+/// always present (the worst case). The limit is checked on the result (`send_in`):
+///
+/// ```text
+/// Changed: {what}
+/// Who needs to know: {why}
+/// Pull request: {pull} at {first 12 of head}: {label of the reason}
+/// Link: {link}                      (only when there is a link)
+/// Meant for: {to}, where nobody works now   (only when `to` is `branch:...`)
+/// ```
 fn counted(body: &Value) -> usize {
     let text = |k: &str| body[k].as_str().unwrap_or("").to_string();
-    let composed = format!(
-        "Изменилось: {}\nКому важно: {}\nСсылка: {}",
+    let label = match text("reason").as_str() {
+        "checks-red" => "a check is red",
+        "main-red" => "the default branch went red after the merge",
+        "review-threads" => "review threads are unresolved",
+        _ => "green but not merging",
+    };
+    let head: String = text("head").chars().take(12).collect();
+    let mut composed = format!(
+        "Changed: {}\nWho needs to know: {}\nPull request: {} at {head}: {label}",
         text("what"),
         text("why"),
-        text("link")
+        text("pull"),
     );
-    composed.chars().count() + text("to").chars().count()
+    if let Some(link) = body["link"].as_str() {
+        composed.push_str(&format!("\nLink: {link}"));
+    }
+    if text("to").starts_with("branch:") {
+        composed.push_str(&format!(
+            "\nMeant for: {}, where nobody works now",
+            text("to")
+        ));
+    }
+    composed.chars().count()
 }
 
 #[test]
@@ -391,28 +417,203 @@ fn a_notice_for_a_long_branch_name_fits_chappes_limit_and_keeps_the_link() {
 #[test]
 fn a_notice_exactly_at_the_budget_is_sent_unchanged() {
     let mut exact = notice(To::Session("dev-2".into()));
-    let spent = exact.what.chars().count() + "dev-2".len() + exact.link.as_ref().unwrap().len();
-    exact.why = "w".repeat(NOTICE_LIMIT - NOTICE_OVERHEAD - spent);
-    let fake = Fake::answering(&[
-        registered("steward-1a2b"),
-        (
-            201,
-            json!({"id": 1, "receivers": [{"handle": "dev-2"}], "route": null}),
-        ),
-    ]);
-    Chappe::new(&fake).notice(&exact).unwrap();
-    let body = fake.requests.borrow()[1].2.clone().unwrap();
-    assert!(counted(&body) <= NOTICE_LIMIT);
+    exact.why = String::new();
+    let fixed = counted(&posted(&exact));
+    exact.why = "w".repeat(NOTICE_LIMIT - fixed);
+    let body = posted(&exact);
+    assert_eq!(counted(&body), NOTICE_LIMIT);
     assert_eq!(body["why"].as_str().unwrap(), exact.why);
+    exact.why.push('w');
+    let body = posted(&exact);
+    assert_eq!(counted(&body), NOTICE_LIMIT);
+    assert!(body["why"].as_str().unwrap().ends_with('…'));
 }
 
 #[test]
 fn a_long_what_keeps_the_room_a_short_why_does_not_need() {
     let (what, why) = fit(&"x".repeat(400), "short", 300);
     assert_eq!(why, "short");
-    assert_eq!(
-        what.chars().count(),
-        NOTICE_LIMIT - NOTICE_OVERHEAD - 300 - 5
-    );
+    assert_eq!(what.chars().count(), 300 - 5);
     assert!(what.ends_with('…'));
+}
+
+#[test]
+fn a_notice_that_leaves_no_room_for_text_drops_the_link_first() {
+    // With the address and the pull request line the link alone would not leave one
+    // character each for `what` and `why`.
+    let mut tight = notice(To::Branch("b".repeat(100)));
+    tight.link = Some(format!(
+        "https://github.com/acme/shop/pull/{}",
+        "7".repeat(160)
+    ));
+    tight.what = "x".repeat(400);
+    tight.pull = format!("{}/{}#7", "o".repeat(100), "r".repeat(100));
+    let with_link = counted(&json!({
+        "what": "…", "why": "…", "pull": tight.pull, "head": tight.head,
+        "reason": "checks-red", "link": tight.link, "to": format!("branch:shop/{}", "b".repeat(100)),
+    }));
+    assert!(with_link > NOTICE_LIMIT - 2, "{with_link}");
+    let body = posted(&tight);
+    assert!(counted(&body) <= NOTICE_LIMIT, "{}", counted(&body));
+    assert!(body.get("link").is_none(), "{body}");
+    assert_eq!(
+        body["to"],
+        json!(format!("branch:shop/{}", "b".repeat(100)))
+    );
+}
+
+#[test]
+fn a_branch_too_long_for_any_text_sends_the_notice_to_the_owner_and_names_it() {
+    let branch = "b".repeat(700);
+    let mut absurd = notice(To::Branch(branch.clone()));
+    absurd.what = "the required check `test` failed".into();
+    let body = posted(&absurd);
+    assert_eq!(body["to"], json!("owner"));
+    assert!(body.get("link").is_none() || body["link"].is_string());
+    assert!(counted(&body) <= NOTICE_LIMIT, "{}", counted(&body));
+    assert!(body["what"].as_str().unwrap().starts_with("for branch bbb"));
+}
+
+/// The notices the planner writes for a pull request in a conflict: `title`, `branch`, `head`
+/// and `url` as given, stuck for `secs` seconds, with the notifier of `project` and `repo`.
+fn planned_notices(
+    (project, repo): (&str, &str),
+    (title, branch, head, url): (&str, &str, &str, &str),
+    (number, secs): (u64, i64),
+    author: Option<&str>,
+) -> Vec<Notice> {
+    use crate::act::{Abilities, Write, plan};
+    use crate::decide::{Config, NotifyTo, decide};
+    use crate::model::{Mergeable, tests::pull};
+    let config = Config {
+        notify: Some(NotifyTo {
+            project: project.into(),
+            repo: repo.into(),
+        }),
+        ..Config::default()
+    };
+    let t = 1_800_000_000;
+    let mut pr = pull(t);
+    pr.number = number;
+    pr.head_repo = Some(repo.to_string());
+    pr.mergeable = Mergeable::Conflict;
+    pr.title = title.to_string();
+    pr.head_branch = branch.to_string();
+    pr.head = head.to_string();
+    pr.author_session = author.map(str::to_string);
+    pr.url = url.to_string();
+    let decision = decide(&pr, &Default::default(), t + secs, &config);
+    let can = Abilities {
+        queue: true,
+        rerun: true,
+    };
+    plan(&pr, &decision, can, &config, t + secs)
+        .into_iter()
+        .filter_map(|w| match w {
+            Write::Notice { notice, .. } => Some(notice),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Sends `notice` to a fake chappe; the body it posted.
+fn posted(notice: &Notice) -> Value {
+    let fake = Fake::answering(&[
+        registered("steward-1a2b"),
+        (201, json!({"id": 1, "receivers": [], "route": "owner"})),
+    ]);
+    Chappe::new(&fake).notice(notice).unwrap();
+    let requests = fake.requests.borrow();
+    requests[1].2.clone().unwrap()
+}
+
+#[test]
+fn the_two_hand_over_notices_chappe_refused_in_production_now_fit() {
+    // 603 and 602 characters in production: the notices of two real pull requests.
+    let real = [
+        (
+            819,
+            "claude/riff-edit-bugs",
+            "fix(app): Left/Right move by beats, the next-note length is always shown and sticky",
+            660,
+        ),
+        (
+            829,
+            "test/negative-tab-commands-813",
+            "test: negative tests for every tab-editing command, and a range limit fix",
+            720,
+        ),
+    ];
+    for (number, branch, title, secs) in real {
+        let head = format!("{number:x}").repeat(20)[..40].to_string();
+        let url = format!("https://github.com/CursedWay-Audio/cwa-riffgod/pull/{number}");
+        let notices = planned_notices(
+            ("cwa-riffgod", "CursedWay-Audio/cwa-riffgod"),
+            (title, branch, &head, &url),
+            (number, secs),
+            None,
+        );
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].to, To::Branch(branch.into()));
+        let body = posted(&notices[0]);
+        assert!(
+            counted(&body) <= NOTICE_LIMIT,
+            "#{number}: {} characters",
+            counted(&body)
+        );
+        assert_eq!(body["link"], json!(url));
+    }
+}
+
+#[test]
+fn planned_notices_for_a_long_title_and_branch_fit_chappes_limit_with_the_link() {
+    let title = format!(
+        "fix(ядро): \"{}\" — «долгий» заголовок",
+        "очень длинный ".repeat(22)
+    );
+    assert!(title.chars().count() > 300);
+    let branch = format!("feature/{}", "ветка-".repeat(15));
+    let url = "https://github.com/acme/shop/pull/7";
+    for author in [None, Some("dev-2")] {
+        let notices = planned_notices(
+            ("shop", "acme/shop"),
+            (&title, &branch, &"a".repeat(40), url),
+            (7, 7200),
+            author,
+        );
+        assert!(!notices.is_empty());
+        for n in notices {
+            let body = posted(&n);
+            assert!(
+                counted(&body) <= NOTICE_LIMIT,
+                "{:?}: {} characters",
+                n.to,
+                counted(&body)
+            );
+            assert_eq!(body["link"], json!(url));
+        }
+    }
+}
+
+#[test]
+fn the_title_is_cut_before_the_reason_the_pull_request_is_stuck() {
+    let title = "очень длинный ".repeat(30);
+    let notices = planned_notices(
+        ("shop", "acme/shop"),
+        (
+            &title,
+            "fix/x",
+            &"a".repeat(40),
+            "https://github.com/acme/shop/pull/7",
+        ),
+        (7, 7200),
+        Some("dev-2"),
+    );
+    let what = &notices[0].what;
+    assert!(what.contains("conflict for"), "{what}");
+    assert!(
+        what.chars().count() < 200,
+        "{} characters",
+        what.chars().count()
+    );
 }
