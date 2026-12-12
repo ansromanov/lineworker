@@ -51,9 +51,9 @@ decision needs no server. [docs/design.md](docs/design.md) explains the design a
    (`feat: …`, `fix: …`, `docs: …`); the changelog and versions are generated from the titles.
    Every change goes through a pull request and CI must pass.
 
-Issue labels show where a task stands: `ready` means the task is specified and can be picked up;
-`needs-human-review` means a person must look at it before it goes on; `blocked` means it waits for
-a dependency or a decision. The "Task" issue template lists what a ready task states: the result,
+Issue labels show where a task stands: `ready` means a maintainer has reviewed the task and it can
+be taken into work; `needs-human-review` means it needs a decision from the maintainer (see the
+comment on the issue); `blocked` means it is waiting for something that is not in the issue itself. The "Task" issue template lists what a ready task states: the result,
 acceptance criteria, how to verify, dependencies, priority and the model tier.
 
 Do not edit the version or `CHANGELOG.md`: releases are cut by automation from the merged titles
