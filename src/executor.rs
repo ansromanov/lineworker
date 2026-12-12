@@ -42,6 +42,13 @@ pub trait Executor {
     fn model_repair(&self, _repo: &str, _task: &Task, _now: Time) -> Result<Report, String> {
         Err("no model runner is configured".into())
     }
+    /// The time now: a repair takes minutes, so what it spent is recorded when it returns,
+    /// not when the pass began.
+    fn clock(&self) -> Time {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as Time)
+    }
 }
 
 /// Forge writes and notices in this process.

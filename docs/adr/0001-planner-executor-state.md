@@ -1,6 +1,6 @@
 # ADR 0001: planner, executor and state store
 
-Status: accepted; step 2 done. Issue: #84.
+Status: accepted; steps 2 and 3 done. Issue: #84.
 
 ## Context
 
@@ -83,5 +83,7 @@ record in the store. A dry run stops after the planner.
 1. This ADR.
 2. (Done: `pass::plan`, `executor::Executor`, `store::Store`.) Planner returns items; `run` executes them through `Executor` and consults `Store` (in-memory
    and a recording fake in the tests); no behaviour change, all existing tests unchanged.
-3. A file-backed `Store` with the first budget (repairs per pull request per day), when model work
-   is built.
+3. A file-backed `Store` with the first budget. Built as `FileStore` for the limit of model
+   repairs across repositories (`[model] repairs_per_day`, #153); the per pull request and per
+   repository budgets stay counted from the markers. The trait is `record` and `used`, both
+   fallible so that a limit fails closed; `claim`/`release` come with the first lock.

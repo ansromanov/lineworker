@@ -37,11 +37,33 @@ pub struct ModelSection {
     /// With a subscription: a file with the token of `claude setup-token`; without it
     /// `CLAUDE_CODE_OAUTH_TOKEN` is read.
     pub token_file: Option<String>,
+    /// Model repairs within 24 hours across every repository and forge, counted in
+    /// `store_file` (closed pull requests included); unset: no such limit.
+    pub repairs_per_day: Option<usize>,
+    /// The file of the state store ([`crate::store::FileStore`]); `repairs_per_day` needs it.
+    pub store_file: Option<String>,
 }
 
 impl ModelSection {
     /// The mistakes a configuration can have, checked at start.
     pub fn check(&self) -> Result<(), String> {
+        if self.repairs_per_day == Some(0) {
+            return Err("repairs_per_day = 0; remove it to turn the limit off".into());
+        }
+        if self
+            .store_file
+            .as_deref()
+            .is_some_and(|f| f.trim().is_empty())
+        {
+            return Err("store_file is empty".into());
+        }
+        if self.repairs_per_day.is_some() && self.store_file.is_none() {
+            return Err(
+                "repairs_per_day needs store_file: a daily limit must survive a \
+                        restart"
+                    .into(),
+            );
+        }
         match self.auth {
             Auth::ApiKey => {
                 if self.personal_use
@@ -141,6 +163,23 @@ mod tests {
         .unwrap();
         assert!(m.permits("me") && m.permits(" ME "));
         assert!(!m.permits("someone-else") && !m.permits(""));
+    }
+
+    #[test]
+    fn a_limit_across_repositories_needs_a_store_file_and_is_never_zero() {
+        let m = model("repairs_per_day = 20\nstore_file = \"/var/lib/lw/store.tsv\"\n").unwrap();
+        assert_eq!(m.repairs_per_day, Some(20));
+        assert_eq!(m.store_file.as_deref(), Some("/var/lib/lw/store.tsv"));
+        let e = model("repairs_per_day = 20\n").unwrap_err();
+        assert!(e.contains("store_file"), "{e}");
+        let e = model("repairs_per_day = 0\nstore_file = \"/s\"\n").unwrap_err();
+        assert!(e.contains("repairs_per_day = 0"), "{e}");
+        assert!(model("store_file = \" \"\n").unwrap_err().contains("empty"));
+        assert!(
+            model("store_file = \"/s\"\n").is_ok(),
+            "a store alone records usage"
+        );
+        assert_eq!(model("").unwrap().repairs_per_day, None);
     }
 
     #[test]

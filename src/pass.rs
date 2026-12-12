@@ -13,7 +13,8 @@ use crate::forge::Forge;
 use crate::mainline::assess;
 use crate::model::{PullRequest, Time};
 use crate::model_repair_decide::{
-    Case, FailedLog, ModelDecision, ModelFacts, ModelSkip, failed_logs, model_repair_decision,
+    Case, FailedLog, ModelDecision, ModelFacts, ModelSkip, Portfolio, failed_logs,
+    model_repair_decision,
 };
 use crate::notify::{Notice, Notifier};
 use crate::repair::Task;
@@ -65,7 +66,39 @@ pub fn plan(
     config: &Config,
     writer_can_rerun: bool,
 ) -> Result<Planned, String> {
-    plan_with(forge, notifier, repo, now, config, writer_can_rerun, None)
+    plan_with(
+        forge,
+        notifier,
+        repo,
+        now,
+        config,
+        writer_can_rerun,
+        None,
+        Portfolio::Off,
+    )
+}
+
+/// The store's key of a model run on any repository: the limit across repositories counts it.
+pub const PORTFOLIO_KEY: &str = "model_repair";
+
+/// `[model] repairs_per_day`, as the repair of a repository carries it.
+fn limit_of(repair: Option<&RepairConfig>) -> Option<usize> {
+    repair
+        .and_then(|r| r.model.as_ref())
+        .and_then(|m| m.access.repairs_per_day)
+}
+
+/// The limit across repositories of `repair`, and what is left of it in `store` at `now`.
+fn portfolio_of(repair: Option<&RepairConfig>, store: &dyn Store, now: Time) -> Portfolio {
+    let limit = limit_of(repair);
+    // The window of the markers' limits: within 24 hours, `now - at < DAY`.
+    let used = match limit {
+        Some(_) => store
+            .ready()
+            .and_then(|()| store.used(PORTFOLIO_KEY, now - 24 * 3600 + 1)),
+        None => Ok(0),
+    };
+    crate::model_repair_decide::portfolio(limit, used)
 }
 
 /// Whether a decision is about a conflict that a repair may take over: one to repair, or one
@@ -82,7 +115,9 @@ fn conflict_repair_due(decision: &Decision) -> bool {
 }
 
 /// [`plan`] for a repository whose conflicts in regenerable files may be repaired without a
-/// model (`repair`, from its `[repository.repair]`).
+/// model (`repair`, from its `[repository.repair]`); `portfolio` is what is left of the limit of
+/// model repairs across repositories.
+#[allow(clippy::too_many_arguments)]
 pub fn plan_with(
     forge: &dyn Forge,
     notifier: Option<&dyn Notifier>,
@@ -91,6 +126,7 @@ pub fn plan_with(
     config: &Config,
     writer_can_rerun: bool,
     repair: Option<&RepairConfig>,
+    mut portfolio: Portfolio,
 ) -> Result<Planned, String> {
     let snapshot = scan::prepare(forge, repo, config)?;
     let can = Abilities {
@@ -167,10 +203,11 @@ pub fn plan_with(
                 repair_decision(pr, Some(rc), &pr.history, live, now, &facts)
             };
             if let (RepairDecision::Skip(Skip::Unfit), Some(mc)) = (no_model, &rc.model) {
-                let facts = model_facts(&snapshot, rc, model_runs, blocked);
+                let facts = model_facts(&snapshot, rc, model_runs, blocked, portfolio);
                 match model_repair_decision(pr, mc, Case::Conflict, live, now, &facts) {
                     ModelDecision::Repair => {
                         model_runs += 1;
+                        spend(&mut portfolio);
                         items.push(Item::ModelRepair {
                             pr: Box::new(pr.clone()),
                             task: task(),
@@ -178,8 +215,12 @@ pub fn plan_with(
                         continue;
                     }
                     // Pushed and the forge has not caught up, or waiting for a usage limit's
-                    // reset: nothing to write now.
-                    ModelDecision::Skip(ModelSkip::AlreadyPushed | ModelSkip::UsageLimit(_)) => {
+                    // reset or a readable store: nothing to write now.
+                    ModelDecision::Skip(
+                        ModelSkip::AlreadyPushed
+                        | ModelSkip::UsageLimit(_)
+                        | ModelSkip::StoreUnreadable,
+                    ) => {
                         continue;
                     }
                     ModelDecision::Skip(ModelSkip::Unresolved | ModelSkip::AttemptsSpent) => {}
@@ -223,7 +264,7 @@ pub fn plan_with(
             && let Some(mc) = &rc.model
             && decision == Decision::Act(Action::RepairFailure { class: Class::Red })
         {
-            let facts = model_facts(&snapshot, rc, model_runs, blocked);
+            let facts = model_facts(&snapshot, rc, model_runs, blocked, portfolio);
             let live = pr.author_session.as_deref();
             match model_repair_decision(pr, mc, Case::RedChecks, live, now, &facts) {
                 // The logs are read only for a head the model may repair; without them it
@@ -232,6 +273,7 @@ pub fn plan_with(
                     match failed_logs(pr, |c| forge.check_log(&snapshot.repo, c)) {
                         Ok(logs) => {
                             model_runs += 1;
+                            spend(&mut portfolio);
                             items.push(Item::ModelRepair {
                                 pr: Box::new(pr.clone()),
                                 task: task_of(&snapshot, pr, config, rc, Case::RedChecks, logs),
@@ -246,7 +288,11 @@ pub fn plan_with(
                         }
                     }
                 }
-                ModelDecision::Skip(ModelSkip::AlreadyPushed | ModelSkip::UsageLimit(_)) => {
+                ModelDecision::Skip(
+                    ModelSkip::AlreadyPushed
+                    | ModelSkip::UsageLimit(_)
+                    | ModelSkip::StoreUnreadable,
+                ) => {
                     continue;
                 }
                 ModelDecision::Skip(ModelSkip::Unresolved | ModelSkip::AttemptsSpent) => {
@@ -310,6 +356,7 @@ fn model_facts<'a>(
     rc: &RepairConfig,
     runs_today: usize,
     blocked_until: Option<Time>,
+    portfolio: Portfolio,
 ) -> ModelFacts<'a> {
     ModelFacts {
         name: &snapshot.repo,
@@ -317,6 +364,14 @@ fn model_facts<'a>(
         runs_today,
         blocked_until,
         gitea_unverified: rc.on_gitea && !rc.allow_gitea,
+        portfolio,
+    }
+}
+
+/// One model run planned: one less left of the limit across repositories.
+fn spend(portfolio: &mut Portfolio) {
+    if let Portfolio::Left(n) = portfolio {
+        *n = n.saturating_sub(1);
     }
 }
 
@@ -444,7 +499,11 @@ pub fn run_with(
         config,
         executor.can_rerun(),
         repair,
+        portfolio_of(repair, store, now),
     )?;
+    let limited = limit_of(repair).is_some();
+    // A run the store could not record: no further limited model repair starts in this pass.
+    let mut unkept = false;
     let mut report = planned.report;
     let mut failures = 0;
     let mut lines = String::new();
@@ -505,12 +564,36 @@ pub fn run_with(
                 let mut reason = None;
                 let line = if !apply {
                     format!("would {what}")
+                } else if model && limited && unkept {
+                    crate::metrics::action(action, "skipped", 1);
+                    "left out the repair with a model: the state store could not record an \
+                     earlier run"
+                        .into()
                 } else {
                     let result = if model {
                         executor.model_repair(&planned.repo, task, now)
                     } else {
                         executor.repair(&planned.repo, task, now)
                     };
+                    // A model run that started is spent, failed or not; one left out for a
+                    // configuration problem never started.
+                    let started = model
+                        && match &result {
+                            Ok(r) => !r.line.starts_with("left out "),
+                            Err(e) => !e.starts_with(crate::act::CONFIG),
+                        };
+                    let unrecorded = started
+                        .then(|| store.record(PORTFOLIO_KEY, executor.clock()).err())
+                        .flatten()
+                        .filter(|_| limited);
+                    if let Some(e) = &unrecorded {
+                        unkept = true;
+                        failures += 1;
+                        reason = Some(format!("the state store could not record it: {e}"));
+                    }
+                    let unrecorded = unrecorded
+                        .map(|e| format!("; the state store could not record it: {e}"))
+                        .unwrap_or_default();
                     match result {
                         Ok(report) => {
                             let outcome = if report.pushed.is_some() {
@@ -521,14 +604,14 @@ pub fn run_with(
                                 "failed"
                             };
                             crate::metrics::action(action, outcome, 1);
-                            store.record(&key(&planned.repo, pr.number, action), now);
-                            report.line
+                            let _ = store.record(&key(&planned.repo, pr.number, action), now);
+                            format!("{}{unrecorded}", report.line)
                         }
                         Err(e) => {
                             crate::metrics::action(action, "failed", 1);
                             failures += 1;
                             reason = Some(e.clone());
-                            format!("failed to {short}: {e}")
+                            format!("failed to {short}: {e}{unrecorded}")
                         }
                     }
                 };
@@ -578,7 +661,7 @@ pub fn run_with(
                     match result {
                         Ok((done, failed)) => {
                             failures += failed;
-                            store.record(&key(&planned.repo, pr.number, "writes"), now);
+                            let _ = store.record(&key(&planned.repo, pr.number, "writes"), now);
                             done.join("; ")
                         }
                         Err(refused) => {
@@ -645,3 +728,7 @@ mod repair_tests;
 #[cfg(test)]
 #[path = "pass_model_test.rs"]
 mod model_tests;
+
+#[cfg(test)]
+#[path = "pass_portfolio_test.rs"]
+mod portfolio_tests;

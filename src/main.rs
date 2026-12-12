@@ -450,6 +450,24 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     let started_at = now();
     let mut errors: Vec<String> = listing_errors.clone();
     lineworker::stats::global().set_config(lineworker::stats::config_rows(&file));
+    // The state store: the limit of model repairs across repositories counts in it.
+    let model = file.model.as_ref();
+    let store: Box<dyn lineworker::store::Store> = match model.and_then(|m| m.store_file.as_ref()) {
+        // A record that fails holds the model repairs of the rest of the pass.
+        Some(path) => Box::new(lineworker::store::Latched::new(
+            lineworker::store::FileStore::new(path),
+        )),
+        None => Box::new(lineworker::store::NoStore),
+    };
+    // A store that cannot be read or written holds every model repair: said once per pass.
+    if model.is_some_and(|m| m.repairs_per_day.is_some())
+        && let Err(e) = store.ready()
+    {
+        let e = format!("no model repair starts: {e}");
+        eprintln!("lineworker: {e}");
+        errors.push(e);
+        failed += 1;
+    }
     for repo in &targets {
         let config = file.for_repository_on(&repo.name, &repo.forge);
         let a = match adapter_for(&file, repo, app.as_ref(), &apps) {
@@ -502,7 +520,7 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
             a.as_ref(),
             &executor,
             notifier,
-            &lineworker::store::NoStore,
+            store.as_ref(),
             apply,
             repo.name.trim(),
             now(),

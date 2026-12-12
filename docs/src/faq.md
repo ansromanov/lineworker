@@ -9,8 +9,9 @@ failure (once per head), one label and one comment for a hand-over. Every commen
 marker, so a later run reads back what was done and does not repeat it.
 
 **Does it keep a database?** No. State lives in marked comments on the pull requests, so a run
-can be repeated, and two runs that overlap do no harm. A future state store (see the
-[ADR](adr.md)) is for budgets, not for correctness.
+can be repeated, and two runs that overlap do no harm. The optional state store (`[model]
+store_file`, see the [ADR](adr.md)) holds budgets, such as the daily limit of model repairs
+across repositories, not correctness.
 
 **Can someone stop it by posting a marker?** No: only markers written by lineworker's own account
 count. If the account cannot be determined, the repository is refused (`[github] account`).

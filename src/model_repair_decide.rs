@@ -237,6 +237,28 @@ pub struct ModelFacts<'a> {
     pub blocked_until: Option<Time>,
     /// The repository is on Gitea and its repair section does not say `allow_gitea = true`.
     pub gitea_unverified: bool,
+    /// What is left of `[model] repairs_per_day` across every repository, from the store.
+    pub portfolio: Portfolio,
+}
+
+/// What is left of the limit of model repairs across every repository and forge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Portfolio {
+    /// No `repairs_per_day`.
+    Off,
+    /// Runs that may still start within 24 hours.
+    Left(usize),
+    /// The store cannot be read: no model run starts (fail closed).
+    Unreadable,
+}
+
+/// The portfolio of a `limit` given the runs the store counted in the last 24 hours (`used`).
+pub fn portfolio(limit: Option<usize>, used: Result<usize, String>) -> Portfolio {
+    match (limit, used) {
+        (None, _) => Portfolio::Off,
+        (Some(limit), Ok(used)) => Portfolio::Left(limit.saturating_sub(used)),
+        (Some(_), Err(_)) => Portfolio::Unreadable,
+    }
 }
 
 /// Why no model repair runs.
@@ -262,6 +284,8 @@ pub enum ModelSkip {
     CaseOff,
     /// Red checks: no failed required check, or one failed because of the infrastructure.
     NotAChangeFailure,
+    /// The store of the limit across repositories cannot be read: the run waits.
+    StoreUnreadable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,7 +373,11 @@ pub fn model_repair_decision(
     if repo.runs_today >= config.per_day {
         return skip(ModelSkip::DayBudgetSpent);
     }
-    ModelDecision::Repair
+    match repo.portfolio {
+        Portfolio::Left(0) => skip(ModelSkip::DayBudgetSpent),
+        Portfolio::Unreadable => skip(ModelSkip::StoreUnreadable),
+        Portfolio::Off | Portfolio::Left(_) => ModelDecision::Repair,
+    }
 }
 
 /// A run that stopped at a usage limit: no attempt, no budget spent.
@@ -456,6 +484,9 @@ impl ModelSkip {
             ModelSkip::Unresolved => "the model could not resolve this head".into(),
             ModelSkip::CaseOff => "the repository does not let the model repair this".into(),
             ModelSkip::NotAChangeFailure => "no required check failed because of the change".into(),
+            ModelSkip::StoreUnreadable => {
+                "the state store of the daily limit cannot be read".into()
+            }
             other => format!("{other:?}"),
         }
     }
