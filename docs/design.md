@@ -242,6 +242,9 @@ HH:MM UTC` for the pull request. The decision is one pure function
 - A fork's branch, the webhook and `offer_secs = 0` hand over at once, as before.
 - The offer is sent once per head and class. A notice chappe refuses is reported and recorded as
   `to=none`, so a refusal neither blocks the hand-over nor delays it.
+- If the offer goes out but its record cannot be written, the next pass sends it again, chappe
+  answers "told before", the record becomes `to=none` and the hand-over follows at once, so the
+  owner may get both the offer (when chappe gave it to the owner) and the `handed-over` message.
 
 ### Handing over and a red default branch (chappe)
 
