@@ -1,6 +1,8 @@
 use serde_json::Value;
 
 use super::*;
+
+const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 use crate::config::File;
 use crate::model_repair_decide::{Case, FailedLog};
 use crate::repair::Task;
@@ -10,6 +12,10 @@ const MODEL_KEY: &str = "sk-ant-canary-model-key-0123456789abcdef";
 const FORGE_TOKEN: &str = "ghs_canaryforgetoken0123456789abcdef";
 
 const TOML: &str = r#"
+    [github.app]
+    app_id = 1
+    private_key_file = "/etc/lineworker/app.pem"
+
     [model]
     api_key_file = "/etc/lineworker/anthropic-key"
 
@@ -23,10 +29,10 @@ const TOML: &str = r#"
     cases = ["conflict", "red"]
     [repository.repair.runner]
     kind = "kubernetes-job"
-    image = "registry.example/acme/shop-repair@sha256:0123"
+    image = "registry.example/acme/shop-repair@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     namespace = "lineworker-repair"
     model_secret = "shop-model"
-    fetch_secret = "shop-fetch"
+    fetch_token = true
 
     [[repository]]
     name = "acme/web"
@@ -76,10 +82,13 @@ fn the_runner_is_local_unless_a_repository_names_another() {
 #[test]
 fn a_kubernetes_job_runner_is_read_with_its_defaults() {
     let c = job_config(TOML);
-    assert_eq!(c.image, "registry.example/acme/shop-repair@sha256:0123");
+    assert_eq!(
+        c.image,
+        "registry.example/acme/shop-repair@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    );
     assert_eq!(c.namespace, "lineworker-repair");
     assert_eq!(c.model_secret.as_deref(), Some("shop-model"));
-    assert_eq!(c.fetch_secret.as_deref(), Some("shop-fetch"));
+    assert!(c.fetch_token);
     // Two commands of 600 s, a model run of 900 s, and ten minutes for git and the start.
     assert_eq!(c.deadline_secs, 600 + 600 + 900 + 600);
     assert_eq!(
@@ -98,11 +107,11 @@ fn a_runner_that_is_mistyped_or_incomplete_is_a_configuration_error() {
             "kind = \"docker\"",
             "unknown variant",
         ),
-        ("fetch_secret", "fetch_secrets", "unknown field"),
+        ("fetch_token", "fetch_tokens", "unknown field"),
         ("kind = \"kubernetes-job\"\n", "", "kind"),
         // A Job without an image or a namespace, or with names Kubernetes refuses.
         (
-            "image = \"registry.example/acme/shop-repair@sha256:0123\"\n",
+            "image = \"registry.example/acme/shop-repair@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n",
             "",
             "image",
         ),
@@ -118,17 +127,12 @@ fn a_runner_that_is_mistyped_or_incomplete_is_a_configuration_error() {
             "model_secret",
         ),
         (
-            "fetch_secret = \"shop-fetch\"",
-            "fetch_secret = \"-shop\"",
-            "fetch_secret",
-        ),
-        (
-            "image = \"registry.example/acme/shop-repair@sha256:0123\"",
+            "image = \"registry.example/acme/shop-repair@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"",
             "image = \"registry.example/acme/shop-repair:latest\"",
             "image",
         ),
         (
-            "image = \"registry.example/acme/shop-repair@sha256:0123\"",
+            "image = \"registry.example/acme/shop-repair@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"",
             "image = \"registry.example/acme/shop repair\"",
             "image",
         ),
@@ -137,28 +141,28 @@ fn a_runner_that_is_mistyped_or_incomplete_is_a_configuration_error() {
         // Limits: a deadline shorter than the commands, a TTL too short to read the result,
         // root, quantities Kubernetes cannot read.
         (
-            "fetch_secret = \"shop-fetch\"",
-            "fetch_secret = \"shop-fetch\"\n    deadline_secs = 1000",
+            "fetch_token = true",
+            "fetch_token = true\n    deadline_secs = 1000",
             "deadline_secs",
         ),
         (
-            "fetch_secret = \"shop-fetch\"",
-            "fetch_secret = \"shop-fetch\"\n    ttl_secs = 5",
+            "fetch_token = true",
+            "fetch_token = true\n    ttl_secs = 5",
             "ttl_secs",
         ),
         (
-            "fetch_secret = \"shop-fetch\"",
-            "fetch_secret = \"shop-fetch\"\n    uid = 0",
+            "fetch_token = true",
+            "fetch_token = true\n    uid = 0",
             "uid",
         ),
         (
-            "fetch_secret = \"shop-fetch\"",
-            "fetch_secret = \"shop-fetch\"\n    memory = \"lots\"",
+            "fetch_token = true",
+            "fetch_token = true\n    memory = \"lots\"",
             "memory",
         ),
         (
-            "fetch_secret = \"shop-fetch\"",
-            "fetch_secret = \"shop-fetch\"\n    cpu = \"2 cores\"",
+            "fetch_token = true",
+            "fetch_token = true\n    cpu = \"2 cores\"",
             "cpu",
         ),
     ];
@@ -261,7 +265,10 @@ fn the_job_runs_the_attempt_in_stages_and_only_the_last_one_reports() {
         .collect();
     assert_eq!(names, ["fetch", "model", "commands", "finish"]);
     for c in containers(&j) {
-        assert_eq!(c["image"], "registry.example/acme/shop-repair@sha256:0123");
+        assert_eq!(
+            c["image"],
+            "registry.example/acme/shop-repair@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        );
         assert_eq!(c["command"][0], "lineworker");
         assert_eq!(c["command"][1], "repair-job");
         assert_eq!(c["command"][2], c["name"]);
@@ -353,7 +360,16 @@ fn secrets_are_referenced_by_name_and_mounted_only_where_they_are_needed() {
             .clone()
     };
     assert_eq!(secret("model-credential")["secretName"], "shop-model");
-    assert_eq!(secret("fetch-credential")["secretName"], "shop-fetch");
+    // The read credential is the attempt's own Secret, named after its Job.
+    let job_name = j["metadata"]["name"].as_str().unwrap();
+    assert_eq!(
+        secret("fetch-credential")["secretName"],
+        fetch_secret_name(job_name)
+    );
+    assert_eq!(fetch_secret_name(job_name), format!("{job_name}-fetch"));
+    for s in [secret("model-credential"), secret("fetch-credential")] {
+        assert!(s.get("optional").is_none(), "the pod must wait for it: {s}");
+    }
     // Only the `token` key, read-only, nothing optional.
     for s in [secret("model-credential"), secret("fetch-credential")] {
         assert_eq!(s["items"][0]["key"], "token");
@@ -464,14 +480,18 @@ fn a_job_name_is_a_kubernetes_name_unique_per_attempt() {
         &c,
         &job_name("A-Very_Long/Name.With.Dots", u64::MAX, i64::MAX),
     ] {
-        assert!(n.len() <= 63, "{n}");
-        assert!(n.starts_with("lineworker-repair-"), "{n}");
-        assert!(
-            n.chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
-            "{n}"
-        );
-        assert!(!n.ends_with('-'));
+        assert!(n.starts_with("lw-repair-"), "{n}");
+        assert!(n.len() <= 52, "{n}");
+        // The Job's name and its read token's Secret are both DNS labels.
+        for name in [n.clone(), fetch_secret_name(n)] {
+            assert!(name.len() <= 63, "{name}");
+            assert!(
+                name.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{name}"
+            );
+            assert!(!name.ends_with('-') && !name.starts_with('-'), "{name}");
+        }
     }
     // The repository and the pull request are in annotations, for people.
     let j = job(Case::Conflict);
@@ -571,4 +591,248 @@ fn a_dry_run_says_where_the_repair_would_run() {
     let mut local = t.clone();
     local.config.runner = RepairRunner::Local;
     assert!(!crate::repair::describe(&local).contains("Kubernetes"));
+}
+
+#[test]
+fn an_image_must_be_pinned_by_a_digest_or_a_tag_other_than_latest() {
+    let ok = [
+        format!("registry.example/acme/shop-repair@{DIGEST}"),
+        format!("registry.example/acme/shop-repair:1.2@{DIGEST}"),
+        "registry.example/acme/shop-repair:1.2".to_string(),
+        "host:5000/img:v1".to_string(),
+        "img:2026-12-12".to_string(),
+        "localhost:5000/team/img_x__y-z.w:V1_2.3-rc".to_string(),
+        format!("img@{DIGEST}"),
+        format!("img:{}", "t".repeat(128)),
+        "a.b-c/d---e:_tag".to_string(),
+    ];
+    let bad = [
+        "registry.example/acme/shop-repair",
+        "registry.example/acme/shop-repair:latest",
+        // The colon of a port is not a tag.
+        "host:5000/img",
+        "host:5000/img:latest",
+        "img",
+        "img:",
+        "img@sha256:0123",
+        "img@sha256:",
+        "img@md5:0123456789abcdef0123456789abcdef",
+        "",
+        "-img:v1",
+        "img:v 1",
+        "img:one:two",
+        "UPPER/img:v1",
+        "acme/Img:v1",
+        "acme//img:v1",
+        "/img:v1",
+        "img/:v1",
+        ":v1",
+        "img:-v1",
+        "img:.v1",
+        "acme/-img:v1",
+        "acme/img-:v1",
+        "acme/img..x:v1",
+        "host:port/img:v1",
+        "host:/img:v1",
+        "-host:5000/img:v1",
+        // Bracketed IPv6 registry hosts are not supported: refused, never guessed.
+        "[::1]:5000/img:v1",
+        "[fe80::1]/img:v1",
+        "img:v1@sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+        "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    ];
+    let long_tag = format!("img:{}", "t".repeat(129));
+    let with = |image: &str| {
+        TOML.replacen(
+            &format!("image = \"registry.example/acme/shop-repair@{DIGEST}\""),
+            &format!("image = {image:?}"),
+            1,
+        )
+    };
+    for image in &ok {
+        let toml = with(image);
+        assert!(
+            File::parse(&toml).is_ok(),
+            "{image}: {:?}",
+            File::parse(&toml).err()
+        );
+    }
+    for image in bad.iter().copied().chain([long_tag.as_str()]) {
+        let e = error(&with(image));
+        assert!(e.contains("image"), "{image}: {e}");
+    }
+}
+
+#[test]
+fn every_volume_and_every_container_has_a_bounded_disk() {
+    let j = job(Case::Conflict);
+    let pod = &j["spec"]["template"]["spec"];
+    for v in pod["volumes"].as_array().unwrap() {
+        if v.get("emptyDir").is_some() {
+            assert!(v["emptyDir"]["sizeLimit"].is_string(), "{v}");
+        }
+    }
+    let scratch = pod["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "scratch-commands")
+        .unwrap();
+    assert_eq!(scratch["emptyDir"]["sizeLimit"], "2Gi");
+    // At least every emptyDir together (they count toward the pod's ephemeral storage).
+    let gi: u64 = 1024 * 1024 * 1024;
+    let at_least = 10 * gi + 4 * 2 * gi + 2 * 64 * 1024 * 1024;
+    for c in containers(&j) {
+        let r = &c["resources"];
+        let limit: u64 = r["limits"]["ephemeral-storage"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(limit >= at_least, "{}: {limit}", c["name"]);
+        assert_eq!(
+            r["requests"]["ephemeral-storage"],
+            r["limits"]["ephemeral-storage"]
+        );
+    }
+    let small = job_config(&TOML.replace(
+        "fetch_token = true",
+        "fetch_token = true\n    scratch_size = \"512Mi\"\n    work_size = \"1G\"",
+    ));
+    assert_eq!(
+        (small.scratch_size.as_str(), small.work_size.as_str()),
+        ("512Mi", "1G")
+    );
+    for (key, value) in [
+        ("scratch_size", "\"2.5Gi\""),
+        ("work_size", "\"100m\""),
+        ("scratch_size", "\"lots\""),
+    ] {
+        let e = error(&TOML.replace(
+            "fetch_token = true",
+            &format!("fetch_token = true\n    {key} = {value}"),
+        ));
+        assert!(e.contains(key), "{key} = {value}: {e}");
+    }
+    // Sizes whose sum overflows are a configuration error, not a wrap.
+    let huge = TOML.replace(
+        "fetch_token = true",
+        "fetch_token = true\n    work_size = \"18446744073709551615Ti\"",
+    );
+    assert!(error(&huge).contains("work_size"), "{}", error(&huge));
+}
+
+#[test]
+fn timeouts_that_overflow_are_a_configuration_error() {
+    let max = u64::MAX;
+    let cases = [
+        format!("fast_check = [\"cargo\", \"check\", \"--locked\"]\n    timeout_secs = {max}"),
+        format!("cases = [\"conflict\", \"red\"]\n    timeout_secs = {max}"),
+    ];
+    for (i, add) in cases.iter().enumerate() {
+        let from = if i == 0 {
+            "fast_check = [\"cargo\", \"check\", \"--locked\"]"
+        } else {
+            "cases = [\"conflict\", \"red\"]"
+        };
+        let e = error(&TOML.replacen(from, add, 1));
+        assert!(e.contains("deadline_secs") || e.contains("timeout"), "{e}");
+    }
+    // An explicit deadline does not rescue a sum that overflows.
+    let e = error(
+        &TOML
+            .replacen(
+                "fast_check = [\"cargo\", \"check\", \"--locked\"]",
+                &format!(
+                    "fast_check = [\"cargo\", \"check\", \"--locked\"]\n    timeout_secs = {max}"
+                ),
+                1,
+            )
+            .replace(
+                "fetch_token = true",
+                &format!("fetch_token = true\n    deadline_secs = {max}"),
+            ),
+    );
+    assert!(e.contains("timeout"), "{e}");
+    // A local runner keeps what it accepted before.
+    let local = format!(
+        "[[repository]]\nname = \"a/b\"\n[repository.repair]\nregenerable = [\"x\"]\nregenerate = [\"r\"]\nfast_check = [\"c\"]\ntimeout_secs = {max}\n"
+    );
+    assert!(File::parse(&local).is_ok());
+}
+
+#[test]
+fn a_job_runner_is_refused_on_gitea_and_a_read_token_needs_a_github_app() {
+    let on_gitea = TOML.replacen(
+        "name = \"acme/shop\"",
+        "name = \"acme/shop\"\n    forge = \"gitea\"",
+        1,
+    );
+    let e = error(&on_gitea);
+    assert!(e.contains("Gitea"), "{e}");
+    // Without the Job runner, the same repository on Gitea is accepted as before.
+    let local = on_gitea.replace("kind = \"kubernetes-job\"", "kind = \"local\"");
+    let local = local
+        .lines()
+        .filter(|l| {
+            !["image =", "namespace =", "model_secret =", "fetch_token ="]
+                .iter()
+                .any(|k| l.trim_start().starts_with(k))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        File::parse(&local).is_ok(),
+        "{:?}",
+        File::parse(&local).err()
+    );
+    let no_app = TOML.replace(
+        "[github.app]\n    app_id = 1\n    private_key_file = \"/etc/lineworker/app.pem\"\n",
+        "",
+    );
+    assert!(no_app != TOML);
+    let e = error(&no_app);
+    assert!(e.contains("fetch_token") && e.contains("GitHub App"), "{e}");
+    // A public repository needs no read token, and so no App.
+    assert!(File::parse(&no_app.replace("fetch_token = true", "")).is_ok());
+}
+
+#[test]
+fn the_deadline_and_the_ttl_fit_the_integers_kubernetes_reads() {
+    let with = |key: &str, value: u128| {
+        TOML.replace(
+            "fetch_token = true",
+            &format!("fetch_token = true\n    {key} = {value}"),
+        )
+    };
+    // activeDeadlineSeconds is an int64, ttlSecondsAfterFinished an int32.
+    assert_eq!(
+        job_config(&with("deadline_secs", i64::MAX as u128)).deadline_secs,
+        i64::MAX as u64
+    );
+    let e = error(&with("deadline_secs", i64::MAX as u128 + 1));
+    assert!(e.contains("deadline_secs"), "{e}");
+    assert_eq!(
+        job_config(&with("ttl_secs", i32::MAX as u128)).ttl_secs,
+        i32::MAX as u64
+    );
+    let e = error(&with("ttl_secs", 2_147_483_648));
+    assert!(e.contains("ttl_secs"), "{e}");
+}
+
+/// The 32-bit FNV-1a tag the first Job names used.
+fn old_tag(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5, |h: u32, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+#[test]
+fn repositories_whose_short_tags_collide_get_different_job_names() {
+    let (a, b) = ("acme/repo-439599", "acme/repo-622382");
+    assert_eq!(old_tag(a), old_tag(b));
+    assert_ne!(job_name(a, 7, 1_800_000_000), job_name(b, 7, 1_800_000_000));
+    // The longest inputs still fit.
+    let n = job_name("x", u64::MAX, i64::MAX);
+    assert!(n.len() <= 52, "{n}");
 }

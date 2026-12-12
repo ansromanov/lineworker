@@ -7,7 +7,8 @@
 //! `lineworker repair-job <stage>`:
 //!
 //! 1. `fetch` clones the branch and the base and prepares the merge, with the repository's read
-//!    credential when it is private (`fetch_secret`); no code of the pull request runs here;
+//!    credential when it is private (`fetch_token`: a token of this attempt in a Secret the Job
+//!    owns); no code of the pull request runs here;
 //! 2. `model` (only with `[repository.repair.model]`) runs Claude Code with the model's
 //!    credential (`model_secret`) and no shell;
 //! 3. `commands` runs the regeneration and the fast check with **no credential at all** and
@@ -72,9 +73,10 @@ pub struct RunnerSection {
     pub namespace: Option<String>,
     /// The Secret with the model's credential (key `token`); required with a model.
     pub model_secret: Option<String>,
-    /// The Secret with a credential that can read the repository (key `token`); a public
-    /// repository needs none.
-    pub fetch_secret: Option<String>,
+    /// Whether the Job needs a credential to read the repository (a private one): lineworker
+    /// then writes a GitHub App installation token for this repository alone into a Secret of
+    /// the attempt, `<job name>-fetch`, owned by the Job (default false: a public repository).
+    pub fetch_token: Option<bool>,
     /// The time the whole Job may take (default: the commands' and the model's timeouts plus
     /// 600 seconds).
     pub deadline_secs: Option<u64>,
@@ -82,6 +84,8 @@ pub struct RunnerSection {
     pub cpu: Option<String>,
     pub memory: Option<String>,
     pub work_size: Option<String>,
+    /// The size of each stage's scratch volume: its home and caches (default 2Gi).
+    pub scratch_size: Option<String>,
     /// How long a finished Job is kept before Kubernetes deletes it (default 600, at least 60).
     pub ttl_secs: Option<u64>,
     /// The user and group the Job runs as (default 65532, never 0).
@@ -94,17 +98,28 @@ pub struct JobConfig {
     pub image: String,
     pub namespace: String,
     pub model_secret: Option<String>,
-    pub fetch_secret: Option<String>,
+    pub fetch_token: bool,
     pub deadline_secs: u64,
     pub cpu: String,
     pub memory: String,
     pub work_size: String,
+    pub scratch_size: String,
+    /// The ephemeral storage of every container, in bytes: every emptyDir of the pod together,
+    /// and [`LOG_BYTES`] for its logs.
+    pub ephemeral_bytes: u64,
     pub ttl_secs: u64,
     pub uid: u32,
 }
 
 /// Time for git and the start of the pod, beside the commands and the model.
 const SLACK_SECS: u64 = 600;
+
+/// The size of the small volumes: the earlier stages' state, and the commands' results.
+pub const SMALL_VOLUME: &str = "64Mi";
+const SMALL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Room for the containers' logs in their ephemeral storage, beside the volumes.
+pub const LOG_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// A DNS-1123 label (a namespace): lower-case letters, digits and `-`, at most 63.
 fn dns_label(s: &str) -> bool {
@@ -119,6 +134,116 @@ fn dns_label(s: &str) -> bool {
 /// A DNS-1123 subdomain (a Secret's name): labels joined by `.`, at most 253.
 fn dns_subdomain(s: &str) -> bool {
     s.len() <= 253 && s.split('.').all(dns_label)
+}
+
+/// The bytes of a size as people write it for Kubernetes, whole: `10Gi`, `512Mi`, `1G`, `4096`.
+/// `None` for anything else, or a size too large to count.
+fn bytes(s: &str) -> Option<u64> {
+    let digits = s.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit: u64 = match &s[digits.len()..] {
+        "" => 1,
+        "k" => 1000,
+        "M" => 1000_u64.pow(2),
+        "G" => 1000_u64.pow(3),
+        "T" => 1000_u64.pow(4),
+        "Ki" => 1 << 10,
+        "Mi" => 1 << 20,
+        "Gi" => 1 << 30,
+        "Ti" => 1 << 40,
+        _ => return None,
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()?.checked_mul(unit)
+}
+
+/// Whether `image` is a reference a registry accepts and is pinned: by a digest (`@sha256:` and
+/// 64 lower-case hexadecimal digits, a tag before it allowed), or by a tag other than `latest`.
+/// The grammar of the distribution project's references: an optional registry host (a name with
+/// a `.` or a port, or `localhost`), then path components of lower-case letters and digits
+/// joined by `.`, `_`, `__` or dashes, then `:tag` (`[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`). The
+/// tag is after the last `/`, so the port of a registry is no tag. A bracketed IPv6 registry
+/// host (`[::1]:5000`) is not supported: it is refused.
+fn pinned(image: &str) -> bool {
+    let (rest, digest) = match image.split_once('@') {
+        Some((rest, digest)) => (rest, Some(digest)),
+        None => (image, None),
+    };
+    if let Some(d) = digest {
+        let hex = d.strip_prefix("sha256:").unwrap_or("");
+        if hex.len() != 64
+            || !hex
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        {
+            return false;
+        }
+    }
+    let slash = rest.rfind('/').map_or(0, |i| i + 1);
+    let (name, tag) = match rest[slash..].find(':') {
+        Some(k) => (&rest[..slash + k], Some(&rest[slash + k + 1..])),
+        None => (rest, None),
+    };
+    let tag_ok = |t: &str| {
+        t.len() <= 128
+            && t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+    };
+    match (tag, digest) {
+        (Some(t), _) if !tag_ok(t) => return false,
+        (Some("latest"), None) | (None, None) => return false,
+        _ => {}
+    }
+    let mut parts: Vec<&str> = name.split('/').collect();
+    let host = parts.len() > 1 && (parts[0].contains(['.', ':']) || parts[0] == "localhost");
+    if host && !registry(parts.remove(0)) {
+        return false;
+    }
+    parts.iter().all(|p| component(p))
+}
+
+/// A registry host as a reference names it: DNS-like labels joined by `.`, an optional port.
+fn registry(host: &str) -> bool {
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    name.split('.').all(label)
+        && port.is_none_or(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// One path component of a reference: `[a-z0-9]+` joined by `.`, `_`, `__` or dashes.
+fn component(part: &str) -> bool {
+    let alnum = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let mut runs = Vec::new();
+    let mut sep = String::new();
+    let mut word = false;
+    for c in part.chars() {
+        if alnum(c) {
+            if !word {
+                runs.push(std::mem::take(&mut sep));
+            }
+            word = true;
+        } else if "._-".contains(c) {
+            word = false;
+            sep.push(c);
+        } else {
+            return false;
+        }
+    }
+    // The first separator is what came before the first word: nothing.
+    word && runs.first().is_some_and(String::is_empty)
+        && runs[1..].iter().all(|s| {
+            s == "." || s == "_" || s == "__" || (!s.is_empty() && s.chars().all(|c| c == '-'))
+        })
 }
 
 /// A Kubernetes quantity as people write it: `2`, `500m`, `4Gi`, `1.5G`.
@@ -141,7 +266,7 @@ impl RunnerSection {
         &self,
         repo: &str,
         with_model: bool,
-        budget_secs: u64,
+        budget_secs: Option<u64>,
     ) -> Result<RepairRunner, String> {
         let bad = |what: String| Err(format!("the repair runner of {repo:?} {what}"));
         if self.kind == RunnerKind::Local {
@@ -150,11 +275,12 @@ impl RunnerSection {
                 image: None,
                 namespace: None,
                 model_secret: None,
-                fetch_secret: None,
+                fetch_token: None,
                 deadline_secs: None,
                 cpu: None,
                 memory: None,
                 work_size: None,
+                scratch_size: None,
                 ttl_secs: None,
                 uid: None,
             };
@@ -164,11 +290,7 @@ impl RunnerSection {
             return Ok(RepairRunner::Local);
         }
         let image = self.image.clone().unwrap_or_default();
-        if image.is_empty()
-            || image.starts_with('-')
-            || image.contains(char::is_whitespace)
-            || image.ends_with(":latest")
-        {
+        if !pinned(&image) {
             return bad(
                 "needs an image, pinned by a digest or a tag other than latest (image)".into(),
             );
@@ -179,15 +301,12 @@ impl RunnerSection {
                 "needs a namespace Kubernetes accepts, not {namespace:?}"
             ));
         }
-        for (key, value) in [
-            ("model_secret", &self.model_secret),
-            ("fetch_secret", &self.fetch_secret),
-        ] {
-            if let Some(v) = value
-                && !dns_subdomain(v)
-            {
-                return bad(format!("has a {key} Kubernetes does not accept: {v:?}"));
-            }
+        if let Some(v) = &self.model_secret
+            && !dns_subdomain(v)
+        {
+            return bad(format!(
+                "has a model_secret Kubernetes does not accept: {v:?}"
+            ));
         }
         match (with_model, &self.model_secret) {
             (true, None) => return bad("needs a model_secret for the repair with a model".into()),
@@ -196,7 +315,23 @@ impl RunnerSection {
             }
             _ => {}
         }
-        let deadline_secs = self.deadline_secs.unwrap_or(budget_secs + SLACK_SECS);
+        let Some(budget_secs) = budget_secs else {
+            return bad(
+                "has timeouts (timeout_secs, the model's timeout_secs) too large to add up".into(),
+            );
+        };
+        let Some(deadline_secs) = self
+            .deadline_secs
+            .or_else(|| budget_secs.checked_add(SLACK_SECS))
+        else {
+            return bad("has timeouts too large for a default deadline_secs".into());
+        };
+        // activeDeadlineSeconds and ttlSecondsAfterFinished are an int64 and an int32.
+        if i64::try_from(deadline_secs).is_err() {
+            return bad(format!(
+                "has deadline_secs {deadline_secs}, more than Kubernetes reads"
+            ));
+        }
         if deadline_secs <= budget_secs {
             return bad(format!(
                 "has deadline_secs {deadline_secs}, not more than its commands and model may \
@@ -207,32 +342,59 @@ impl RunnerSection {
         if ttl_secs < 60 {
             return bad("has ttl_secs below 60: the result could not be read".into());
         }
+        if i32::try_from(ttl_secs).is_err() {
+            return bad(format!(
+                "has ttl_secs {ttl_secs}, more than Kubernetes reads"
+            ));
+        }
         let uid = self.uid.unwrap_or(65532);
         if uid == 0 {
             return bad("has uid 0: a Job never runs as root".into());
         }
         let mut sizes = Vec::new();
-        for (key, value, default) in [
-            ("cpu", &self.cpu, "2"),
-            ("memory", &self.memory, "4Gi"),
-            ("work_size", &self.work_size, "10Gi"),
-        ] {
+        for (key, value, default) in [("cpu", &self.cpu, "2"), ("memory", &self.memory, "4Gi")] {
             let v = value.clone().unwrap_or_else(|| default.into());
             if !quantity(&v) {
                 return bad(format!("has a {key} Kubernetes cannot read: {v:?}"));
             }
             sizes.push(v);
         }
-        let [cpu, memory, work_size] = <[String; 3]>::try_from(sizes).expect("three sizes");
+        let [cpu, memory] = <[String; 2]>::try_from(sizes).expect("two sizes");
+        let mut disks = Vec::new();
+        for (key, value, default) in [
+            ("work_size", &self.work_size, "10Gi"),
+            ("scratch_size", &self.scratch_size, "2Gi"),
+        ] {
+            let v = value.clone().unwrap_or_else(|| default.into());
+            let Some(n) = bytes(&v) else {
+                return bad(format!(
+                    "has a {key} that is not a whole size Kubernetes can read: {v:?}"
+                ));
+            };
+            disks.push((key, v, n));
+        }
+        let [(_, work_size, work), (_, scratch_size, scratch)] =
+            <[(&str, String, u64); 2]>::try_from(disks).expect("two disks");
+        // fetch, model, commands, finish: a scratch volume each; the state and the results.
+        let stages: u64 = if with_model { 4 } else { 3 };
+        let Some(ephemeral_bytes) = scratch
+            .checked_mul(stages)
+            .and_then(|s| s.checked_add(work))
+            .and_then(|s| s.checked_add(2 * SMALL_BYTES + LOG_BYTES))
+        else {
+            return bad("has a work_size or scratch_size too large to add up".into());
+        };
         Ok(RepairRunner::KubernetesJob(JobConfig {
             image,
             namespace,
             model_secret: self.model_secret.clone(),
-            fetch_secret: self.fetch_secret.clone(),
+            fetch_token: self.fetch_token.unwrap_or(false),
             deadline_secs,
             cpu,
             memory,
             work_size,
+            scratch_size,
+            ephemeral_bytes,
             ttl_secs,
             uid,
         }))
@@ -318,22 +480,72 @@ pub fn job_task(task: &Task, remote: &Remote) -> Result<JobTask, String> {
     })
 }
 
-/// FNV-1a of `text`: a short, stable tag of a repository's name in a Job's name.
-fn tag(text: &str) -> u32 {
-    text.bytes().fold(0x811c_9dc5, |h: u32, b| {
-        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+/// FNV-1a (64 bits) of `text`: a stable tag of a repository's name in a Job's name.
+fn tag(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
 
-/// The name of the Job of one attempt: `lineworker-repair-<repository tag>-<number>-<time>`
-/// (the number and the time in hexadecimal), a Kubernetes name of at most 63 characters, unique
-/// per repository, pull request and second. The Job's annotations name them for people.
+/// `n` in base 36, lower case: at most 13 characters for a `u64`.
+fn base36(mut n: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from_digit((n % 36) as u32, 36).expect("a digit below 36"));
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
+}
+
+/// The name of the Job of one attempt: `lw-repair-<repository tag>-<number>-<time>`, each in base
+/// 36 (the tag a 64-bit hash of the repository's name in lower case, the time in seconds). Two
+/// attempts of one repository and pull request in different seconds differ; two repositories get
+/// the same name only if their tags collide (a 64-bit hash) and the number and the second are the
+/// same too. At most 51 characters, so that the Secret of its read token
+/// ([`fetch_secret_name`]) is a DNS label too. The Job's annotations name them for people.
 pub fn job_name(repo: &str, number: u64, now: crate::model::Time) -> String {
     format!(
-        "lineworker-repair-{:08x}-{number:x}-{:x}",
-        tag(&repo.to_ascii_lowercase()),
-        now.max(0)
+        "lw-repair-{}-{}-{}",
+        base36(tag(&repo.to_ascii_lowercase())),
+        base36(number),
+        base36(now.max(0).unsigned_abs())
     )
+}
+
+/// The Secret of an attempt's read credential: lineworker creates it after the Job `job`, owned
+/// by that Job (so Kubernetes deletes it with the Job), and deletes it after the attempt. The pod
+/// cannot start before it exists: a Secret volume that is not optional holds the pod until it
+/// can be mounted.
+pub fn fetch_secret_name(job: &str) -> String {
+    format!("{job}-fetch")
+}
+
+/// The forge rules of a Job runner, checked at start: never on Gitea, whose tokens cannot yet be
+/// scoped to one repository for a Job; a read credential only from a GitHub App, which can mint
+/// a token for this repository alone.
+pub fn check_forge(
+    runner: &RepairRunner,
+    repo: &str,
+    on_gitea: bool,
+    github_app: bool,
+) -> Result<(), String> {
+    let RepairRunner::KubernetesJob(c) = runner else {
+        return Ok(());
+    };
+    if on_gitea {
+        return Err(format!(
+            "the repair runner of {repo:?} is a Kubernetes Job, which is not available on Gitea"
+        ));
+    }
+    if c.fetch_token && !github_app {
+        return Err(format!(
+            "the repair runner of {repo:?} has fetch_token = true, which needs a GitHub App"
+        ));
+    }
+    Ok(())
 }
 
 /// A volume mount.
@@ -363,7 +575,11 @@ pub fn manifest(name: &str, config: &JobConfig, task: &JobTask) -> Result<Value,
             task_json.len()
         ));
     }
-    let resources = json!({"cpu": config.cpu, "memory": config.memory});
+    let resources = json!({
+        "cpu": config.cpu,
+        "memory": config.memory,
+        "ephemeral-storage": config.ephemeral_bytes.to_string(),
+    });
     let container = |stage: &str, mut mounts: Vec<Value>| {
         mounts.push(mount(&format!("scratch-{stage}"), "/scratch", false));
         json!({
@@ -394,7 +610,7 @@ pub fn manifest(name: &str, config: &JobConfig, task: &JobTask) -> Result<Value,
         mount("out", "/out", false),
     );
     let mut fetch = vec![work.clone(), state.clone()];
-    if config.fetch_secret.is_some() {
+    if config.fetch_token {
         fetch.push(mount("fetch-credential", FETCH_CREDENTIAL_DIR, true));
     }
     let mut init = vec![container("fetch", fetch)];
@@ -423,16 +639,14 @@ pub fn manifest(name: &str, config: &JobConfig, task: &JobTask) -> Result<Value,
     );
     let mut volumes = vec![
         json!({"name": "work", "emptyDir": {"sizeLimit": config.work_size}}),
-        json!({"name": "state", "emptyDir": {}}),
-        json!({"name": "out", "emptyDir": {}}),
+        json!({"name": "state", "emptyDir": {"sizeLimit": SMALL_VOLUME}}),
+        json!({"name": "out", "emptyDir": {"sizeLimit": SMALL_VOLUME}}),
     ];
-    volumes.extend(
-        stages
-            .iter()
-            .map(|s| json!({"name": format!("scratch-{s}"), "emptyDir": {}})),
-    );
-    if let Some(s) = &config.fetch_secret {
-        volumes.push(secret_volume("fetch-credential", s));
+    volumes.extend(stages.iter().map(
+        |s| json!({"name": format!("scratch-{s}"), "emptyDir": {"sizeLimit": config.scratch_size}}),
+    ));
+    if config.fetch_token {
+        volumes.push(secret_volume("fetch-credential", &fetch_secret_name(name)));
     }
     if task.model.is_some()
         && let Some(s) = &config.model_secret

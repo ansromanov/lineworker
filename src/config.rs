@@ -470,7 +470,7 @@ impl File {
                     r.name
                 ));
             }
-            let Some((kind, _)) = file.resolve(&r.forge) else {
+            let Some((kind, forge)) = file.resolve(&r.forge) else {
                 return Err(format!(
                     "{:?} names the forge {:?}, which is neither `github`, `gitea` nor a [[forge]]",
                     r.name, r.forge
@@ -486,7 +486,12 @@ impl File {
                 ));
             }
             if let Some(repair) = &r.repair {
-                repair.config(&r.name)?;
+                let app = forge.map_or_else(
+                    || file.github.as_ref().is_some_and(|g| g.app.is_some()),
+                    |f| f.app.is_some(),
+                );
+                let runner = repair.config(&r.name)?.runner;
+                crate::repair_job::check_forge(&runner, &r.name, kind == ForgeKind::Gitea, app)?;
                 if repair.model.is_some() && file.model.is_none() {
                     return Err(format!(
                         "the repair of {:?} has a model section but the file has no [model]",
