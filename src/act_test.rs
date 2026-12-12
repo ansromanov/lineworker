@@ -194,12 +194,21 @@ struct Fake {
     done: RefCell<Vec<Write>>,
     fail_labels: bool,
     fail_queue: bool,
+    fail_comments: bool,
+    /// The repository has no label and the token may not create it.
+    no_label: bool,
 }
 
 impl Writer for Fake {
-    fn write(&self, _repo: &str, write: &Write) -> Result<(), String> {
+    fn write(&self, repo: &str, write: &Write) -> Result<(), String> {
         match write {
             Write::Label { .. } if self.fail_labels => return Err("HTTP 403".into()),
+            Write::Label { label, .. } if self.no_label => {
+                return Err(config_problem(&format!(
+                    "{repo} has no label {label:?} and the token may not create it"
+                )));
+            }
+            Write::Comment { .. } if self.fail_comments => return Err("HTTP 502".into()),
             Write::Queue { .. } if self.fail_queue => {
                 return Err("Merge method squash is not allowed".into());
             }
@@ -275,7 +284,7 @@ fn with_apply_the_plan_is_written() {
     );
     assert!(
         out.report
-            .contains("; add the label \"lineworker: needs a person\"\n"),
+            .contains("; did add the label \"lineworker: needs a person\"\n"),
         "{}",
         out.report
     );
@@ -291,7 +300,15 @@ fn a_refused_label_does_not_keep_the_person_from_being_told() {
         ..Fake::default()
     };
     let out = run_with(&failing, true, vec![conflict]);
-    assert!(out.report.contains("failed: HTTP 403"), "{}", out.report);
+    assert!(
+        out.report.contains(
+            "#7: did comment \"**lineworker** needs a person here: conflict for 2 h; repairing it \
+             needs a model, which this version of lineworker does not run.\"; failed to add the \
+             label \"lineworker: needs a person\": HTTP 403\n"
+        ),
+        "{}",
+        out.report
+    );
     assert_eq!(out.failures, 1);
     assert!(matches!(
         failing.done.borrow().as_slice(),
@@ -317,6 +334,98 @@ fn a_refused_queue_is_handed_to_a_person_once() {
     let mut handed = not_queued();
     handed.history = crate::markers::history([(body, LATER)]);
     assert_eq!(plan_now(&handed, ALL), vec![]);
+}
+
+#[test]
+fn a_refused_record_stops_the_writes_that_depend_on_it() {
+    // The record of a rerun is what keeps it from being tried again: without it, no rerun.
+    let failing = Fake {
+        fail_comments: true,
+        ..Fake::default()
+    };
+    let out = run_with(&failing, true, vec![infra_failure()]);
+    assert!(failing.done.borrow().is_empty(), "{}", out.report);
+    assert_eq!(out.failures, 1);
+    assert!(
+        out.report.contains("#7: failed to comment ") && out.report.ends_with(": HTTP 502\n"),
+        "{}",
+        out.report
+    );
+}
+
+#[test]
+fn a_missing_label_keeps_neither_the_comment_nor_the_notice_back() {
+    let bus = Bus::with(Ok(None), Sent::Owner);
+    let writer = Fake {
+        no_label: true,
+        ..Fake::default()
+    };
+    let out = run_told(&writer, &bus, true, vec![conflict()]);
+    assert!(
+        matches!(writer.done.borrow().as_slice(), [Write::Comment { .. }]),
+        "{}",
+        out.report
+    );
+    assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
+    assert!(
+        out.report.contains("#7: did comment ")
+            && out
+                .report
+                .contains("; did tell whoever works on fix/something")
+            && !out.report.contains("tried to"),
+        "{}",
+        out.report
+    );
+}
+
+#[test]
+fn a_label_the_configuration_lacks_is_reported_once_per_repository() {
+    let writer = Fake {
+        no_label: true,
+        ..Fake::default()
+    };
+    let reported = crate::store::Reported::new();
+    let writes = plan_now(&conflict(), ALL);
+    let (first, failed) = execute(&writer, None, &reported, "acme/shop", &writes).unwrap();
+    assert_eq!(failed, 1, "{first:?}");
+    assert_eq!(
+        first[1],
+        "failed to add the label \"lineworker: needs a person\": config: acme/shop has no label \
+         \"lineworker: needs a person\" and the token may not create it"
+    );
+    // The next pass, or the next pull request: said, not failed again.
+    let (again, failed) = execute(&writer, None, &reported, "acme/shop", &writes).unwrap();
+    assert_eq!(failed, 0, "{again:?}");
+    assert_eq!(
+        again[1],
+        "left out the label \"lineworker: needs a person\" (a configuration problem reported before)"
+    );
+    // Another repository is another configuration.
+    let (_, failed) = execute(&writer, None, &reported, "acme/other", &writes).unwrap();
+    assert_eq!(failed, 1);
+    // Through a whole run, the process-wide record says it once too.
+    let mut repo = repo(vec![conflict()]);
+    repo.0.repo = "acme/label-once".into();
+    let pass = || {
+        run(
+            &repo,
+            &writer,
+            None,
+            true,
+            "acme/label-once",
+            LATER,
+            &Config::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(pass().failures, 1);
+    let second = pass();
+    assert_eq!(second.failures, 0, "{}", second.report);
+    assert!(
+        second.report.contains("left out the label"),
+        "{}",
+        second.report
+    );
 }
 
 #[test]

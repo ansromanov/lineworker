@@ -125,32 +125,37 @@ pub fn action_of(write: &Write) -> String {
     }
 }
 
-/// Counts what a batch of `writes` came to: one line in `done` per write attempted, in order
-/// (a notice that failed without stopping the rest says so), or the write the forge refused.
+/// Counts what a batch of `writes` came to: one line per write attempted, in order (a part
+/// that failed without stopping the rest says so), then the write that stopped the rest.
 fn count_batch(writes: &[Write], result: &Result<Done, Refused<'_>>) {
-    match result {
-        Ok((lines, _)) => {
-            for (w, line) in writes.iter().zip(lines) {
-                let outcome = if line.starts_with("failed to ") {
-                    "failed"
-                } else {
-                    "done"
-                };
-                crate::metrics::action(&action_of(w), outcome, 1);
-            }
-        }
-        Err((refused, _)) => {
-            // The writes before the refused one were performed.
-            let at = writes
-                .iter()
-                .position(|w| std::ptr::eq(w, *refused))
-                .unwrap_or(0);
-            for w in &writes[..at] {
-                crate::metrics::action(&action_of(w), "done", 1);
-            }
-            crate::metrics::action(&action_of(refused), "refused", 1);
-        }
+    let ((lines, _), refused) = match result {
+        Ok(done) => (done, None),
+        Err(r) => (&r.done, Some(r.write)),
+    };
+    for (w, line) in writes.iter().zip(lines) {
+        let outcome = if line.starts_with("failed to ") {
+            "failed"
+        } else if line.starts_with("left out ") {
+            "skipped"
+        } else {
+            "done"
+        };
+        crate::metrics::action(&action_of(w), outcome, 1);
     }
+    if let Some(w) = refused {
+        crate::metrics::action(&action_of(w), "refused", 1);
+    }
+}
+
+/// The report of a batch the executor stopped: what was done, then what failed.
+fn stopped(refused: &Refused<'_>) -> String {
+    let mut parts = refused.done.0.clone();
+    parts.push(format!(
+        "failed to {}: {}",
+        describe(refused.write),
+        refused.error
+    ));
+    parts.join("; ")
 }
 
 /// How a line of the report ended, for the page.
@@ -247,26 +252,26 @@ pub fn run(
                         Ok((done, failed)) => {
                             failures += failed;
                             store.record(&key(&planned.repo, pr.number, "writes"), now);
-                            format!("did {}", done.join("; "))
+                            done.join("; ")
                         }
-                        Err((refused, e)) => {
-                            failures += 1;
-                            let mut line = format!("tried to {} and failed: {e}", what(writes));
-                            if let Some(fallback) = after_refusal(pr, refused, &e, config, now)
+                        Err(refused) => {
+                            failures += 1 + refused.done.1;
+                            let mut line = stopped(&refused);
+                            if let Some(fallback) =
+                                after_refusal(pr, refused.write, &refused.error, config, now)
                                 && !fallback.is_empty()
                             {
                                 let again = executor.run(&planned.repo, &fallback);
                                 count_batch(&fallback, &again);
+                                line.push_str("; then ");
                                 match again {
                                     Ok((done, failed)) => {
                                         failures += failed;
-                                        line.push_str(&format!("; then did {}", done.join("; ")));
+                                        line.push_str(&done.join("; "));
                                     }
-                                    Err((_, e2)) => {
-                                        failures += 1;
-                                        line.push_str(&format!(
-                                            "; then failed to hand it over: {e2}"
-                                        ));
+                                    Err(again) => {
+                                        failures += 1 + again.done.1;
+                                        line.push_str(&stopped(&again));
                                     }
                                 }
                             }

@@ -136,6 +136,16 @@ one writer interface; by default it is only printed. The writes are:
   `handed head=SHA` (the record), then one label. Nothing more is written about that head, not
   even a queue or a rerun; a new push starts over.
 
+Each part of an action (a comment, a message, a label, a queue, a rerun) is attempted and
+reported on its own: `#7: did comment "…"; did tell …; failed to add the label "…": HTTP 403`.
+A label never keeps anything back. A failed comment, queue or rerun stops the writes after it,
+since they depend on it (the record is what keeps lineworker from repeating a rerun or a
+hand-off). A label the repository lacks is created first on Gitea (GitHub creates one it is
+asked to add); when the token may not create it, that is a problem of the configuration
+(`config: <repo> has no label "…" and the token may not create it`), reported and counted as a
+failure once per repository and process (once per `run`, once for the life of `serve`); later
+hand-offs say `left out the label "…" (a configuration problem reported before)` and do not fail.
+
 `lineworker run --config FILE` goes through every repository of the configuration and prints
 the plan; `--apply` writes it. Markers are trusted only from lineworker's own account (the
 token's, or the one named by `account` in `[github]` or `[gitea]`), so another commenter cannot

@@ -52,7 +52,11 @@ impl Executor for Recording {
     fn run<'a>(&self, _repo: &str, writes: &'a [Write]) -> Result<Done, Refused<'a>> {
         self.got.borrow_mut().push(writes.to_vec());
         if self.refuse {
-            return Err((&writes[0], "HTTP 500".into()));
+            return Err(Refused {
+                done: (vec![], 0),
+                write: &writes[0],
+                error: "HTTP 500".into(),
+            });
         }
         Ok((vec!["did it".into()], 0))
     }
@@ -120,7 +124,7 @@ fn an_applied_run_hands_the_plan_to_the_executor_and_records_it() {
     .unwrap();
     assert_eq!(exec.got.borrow().len(), 1);
     assert!(
-        out.report.contains("did did it") && out.failures == 0,
+        out.report.contains("#7: did it\n") && out.failures == 0,
         "{}",
         out.report
     );
@@ -148,7 +152,12 @@ fn a_refusal_is_a_failure_and_is_not_recorded() {
     )
     .unwrap();
     assert!(out.failures >= 1);
-    assert!(out.report.contains("failed: HTTP 500"), "{}", out.report);
+    assert!(
+        out.report
+            .contains("#7: failed to put it into the merge queue: HTTP 500"),
+        "{}",
+        out.report
+    );
     assert_eq!(store.used("acme/shop#7:writes", 0), 0);
 }
 
@@ -249,7 +258,14 @@ fn the_writes_before_a_refusal_are_counted_as_done() {
         )
     };
     let (done0, refused0) = (sum("label", "done"), sum("queue", "refused"));
-    count_batch(&writes, &Err((&writes[1], "HTTP 500".into())));
+    count_batch(
+        &writes,
+        &Err(Refused {
+            done: (vec!["did add the label \"partial-test\"".into()], 0),
+            write: &writes[1],
+            error: "HTTP 500".into(),
+        }),
+    );
     assert!(sum("label", "done") > done0);
     assert!(sum("queue", "refused") > refused0);
 }

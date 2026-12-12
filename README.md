@@ -143,7 +143,7 @@ A token read from the environment is enough for one owner:
 | Forge | Variables | What it needs |
 |---|---|---|
 | GitHub | `GITHUB_TOKEN` or `GH_TOKEN` (`GITHUB_API_URL` for GitHub Enterprise) | read pull requests and checks; to write: comment, label, enable auto-merge, rerun jobs |
-| Gitea | `GITEA_URL`, `GITEA_TOKEN` | a token of an account that can read the repositories and, to write, comment and label |
+| Gitea | `GITEA_URL`, `GITEA_TOKEN` | a token of an account that can read the repositories and, to write, comment and label (and create the hand-off label once, if the repository lacks it) |
 
 More than one server (two Gitea instances, GitHub Enterprise next to github.com), or tokens in files
 rather than the environment: describe each in a `[[forge]]` section and let a repository name it with
