@@ -159,6 +159,7 @@ fn task(head: &str, fast_check: &str) -> Task {
         head: head.into(),
         branch: "feat".into(),
         base: "main".into(),
+        default_branch: "main".into(),
         project: None,
         config: RepairSection {
             regenerable: vec!["Cargo.lock".into()],
@@ -435,4 +436,67 @@ fn a_command_s_output_is_kept_as_a_bounded_tail() {
     assert!(ran.ok, "{:?}", ran.code);
     assert!(ran.output.trim_end().ends_with("end"));
     assert!(ran.output.len() <= TAIL);
+}
+
+/// Whether process `pid` still runs (unix).
+#[cfg(unix)]
+fn alive(pid: &str) -> bool {
+    // A killed process may take a moment to be reaped by init.
+    for _ in 0..20 {
+        let running = Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !running {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_s_background_processes_neither_hold_the_run_nor_outlive_it() {
+    let mut ws = LocalGit::new().unwrap();
+    let sh = |s: &str| vec!["sh".to_string(), "-c".to_string(), s.to_string()];
+    // It exits at once, leaving a process that holds its output open.
+    let started = Instant::now();
+    let ran = ws
+        .run(
+            &sh("sleep 30 & echo $! > bg.pid; echo done"),
+            Duration::from_secs(20),
+        )
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "the run waited {:?}",
+        started.elapsed()
+    );
+    assert!(ran.ok && ran.output.contains("done"), "{ran:?}");
+    let pid = std::fs::read_to_string(ws.dir().join("bg.pid")).unwrap();
+    assert!(
+        !alive(pid.trim()),
+        "the background process outlived the command"
+    );
+    // It runs past its timeout with a background process: both are killed.
+    let started = Instant::now();
+    let ran = ws
+        .run(
+            &sh("sleep 30 & echo $! > bg2.pid; sleep 30"),
+            Duration::from_millis(500),
+        )
+        .unwrap();
+    assert!(ran.timed_out, "{ran:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "the run waited {:?}",
+        started.elapsed()
+    );
+    let pid = std::fs::read_to_string(ws.dir().join("bg2.pid")).unwrap();
+    assert!(
+        !alive(pid.trim()),
+        "the background process outlived the timeout"
+    );
 }

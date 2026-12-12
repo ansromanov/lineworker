@@ -152,6 +152,7 @@ pub fn plan_with(
                             head: pr.head.clone(),
                             branch: pr.head_branch.clone(),
                             base: pr.base_branch.clone(),
+                            default_branch: snapshot.default_branch.clone(),
                             project: config.notify.as_ref().map(|n| n.project.clone()),
                             config: rc.clone(),
                         }),

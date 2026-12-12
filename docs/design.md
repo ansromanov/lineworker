@@ -262,9 +262,7 @@ fast_check = ["cargo", "check", "--locked"]     # argv; a repair is pushed only 
 # allow_gitea = false     # Gitea: off until a repair's push is verified there
 ```
 
-**`regenerate` and `fast_check` run code from the pull request** (a build script, a test, a
-package manager's hooks) as lineworker's own user. Turn repair on only for a repository whose
-pull requests from its own branches are trusted; pull requests from forks are never repaired.
+**`regenerate` and `fast_check` run code from the pull request as the lineworker user; enable repair only for repositories whose same-repository pull requests you trust, and run lineworker with only the secrets it needs; an isolating runner is future work ([#154](https://github.com/ansromanov/lineworker/issues/154)).** The commands get no token in their environment and an empty home, but a process of the same user can still read files by absolute path (a mounted token file, for example); only an isolating runner (a container, a separate user, a VM) removes that. Pull requests from forks are never repaired.
 
 Without the section nothing changes: a conflict is handed to a person as before. With it, a
 conflict that lineworker would act on (quiet long enough, the default branch not red, no working
@@ -326,10 +324,17 @@ repository's commands never get that environment (a test runs them with canary c
 lineworker's environment and home). The commit's author is
 `lineworker <lineworker@noreply.invalid>`.
 
-What this does not isolate: the commands run as the same user, so a process they leave running
-could read files of that user or, where the system allows it, the environment of a later `git
-push` of the same user. A runner that isolates the commands (a container, a Kubernetes Job) is
-the remedy; see the adapters' "Runner of a repair".
+What this does not isolate: the commands run as the same user, so they, or a process they
+start, could read files of that user by absolute path or, where the system allows it, inspect
+other processes of that user. Every process a command starts runs in its own process group (unix),
+which is killed when the command ends or times out; on Windows its process tree is killed best
+effort. The remedy is an isolating runner
+([#154](https://github.com/ansromanov/lineworker/issues/154)).
+
+Before the push the repository's default branch is read again (the plan's read is also kept in the
+task): if it is now the pull request's branch, or cannot be read, nothing is pushed. A change of
+the default branch between that read and the push itself is not caught; branch protection on the
+default branch is what stops a push there.
 
 Not verified against a real forge: the push was tested against a local bare repository, and the
 remote's address and authentication by their values only. GitHub documents

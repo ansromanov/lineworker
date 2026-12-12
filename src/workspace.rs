@@ -526,8 +526,37 @@ impl Tail {
     }
 }
 
-/// Runs `cmd` in `dir` for at most `timeout`; the output is read while it runs.
+/// How long the output of a command that ended is still read: a process it left behind may
+/// hold its pipes open; after this the readers are abandoned.
+const READ_GRACE: Duration = Duration::from_secs(2);
+
+/// Kills the process group (unix) or the process tree (Windows) of `pid`, best effort.
+fn kill_tree(pid: u32) {
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("kill");
+        c.args(["-KILL", &format!("-{pid}")]);
+        c
+    };
+    #[cfg(not(unix))]
+    let mut cmd = {
+        let mut c = Command::new("taskkill");
+        c.args(["/T", "/F", "/PID", &pid.to_string()]);
+        c
+    };
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Runs `cmd` in `dir` for at most `timeout`; the output is read while it runs. The command
+/// gets a process group of its own (unix), which is killed when it ends or times out, so that
+/// nothing it started in the background outlives it or keeps the run waiting.
 fn spawn(mut cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -535,7 +564,9 @@ fn spawn(mut cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String>
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start {:?}: {e}", cmd.get_program()))?;
-    let reader = |pipe: Pipe| {
+    let (send, received) = std::sync::mpsc::channel();
+    let reader = |pipe: Pipe, which: usize| {
+        let send = send.clone();
         std::thread::spawn(move || {
             let mut tail = Tail::new(KEEP);
             if let Some(mut p) = pipe {
@@ -548,40 +579,57 @@ fn spawn(mut cmd: Command, dir: &Path, timeout: Duration) -> Result<Ran, String>
                     tail.push(&chunk[..n]);
                 }
             }
-            tail.into_bytes()
-        })
+            let _ = send.send((which, tail.into_bytes()));
+        });
     };
-    let out = reader(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = reader(child.stderr.take().map(|p| Box::new(p) as _));
+    reader(child.stdout.take().map(|p| Box::new(p) as _), 0);
+    reader(child.stderr.take().map(|p| Box::new(p) as _), 1);
+    let pid = child.id();
     let started = Instant::now();
-    loop {
+    let (status, timed_out) = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut text =
-                    String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
-                text.push_str(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
-                return Ok(Ran {
-                    ok: status.success(),
-                    timed_out: false,
-                    code: status.code(),
-                    output: tail(&text),
-                });
-            }
+            Ok(Some(status)) => break (Some(status), false),
             Ok(None) if started.elapsed() >= timeout => {
+                kill_tree(pid);
                 let _ = child.kill();
                 let _ = child.wait();
-                // The readers are left behind: a grandchild may still hold the pipes.
-                return Ok(Ran {
-                    ok: false,
-                    timed_out: true,
-                    code: None,
-                    output: format!("timed out after {} s", timeout.as_secs()),
-                });
+                break (None, true);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("waiting for {:?}: {e}", cmd.get_program())),
+            Err(e) => {
+                kill_tree(pid);
+                return Err(format!("waiting for {:?}: {e}", cmd.get_program()));
+            }
+        }
+    };
+    // Whatever it left running goes too.
+    kill_tree(pid);
+    let mut streams = [Vec::new(), Vec::new()];
+    let deadline = Instant::now() + READ_GRACE;
+    for _ in 0..2 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match received.recv_timeout(left) {
+            Ok((which, bytes)) => streams[which] = bytes,
+            Err(_) => break,
         }
     }
+    if timed_out {
+        return Ok(Ran {
+            ok: false,
+            timed_out: true,
+            code: None,
+            output: format!("timed out after {} s", timeout.as_secs()),
+        });
+    }
+    let status = status.ok_or("no exit status")?;
+    let mut text = String::from_utf8_lossy(&streams[0]).into_owned();
+    text.push_str(&String::from_utf8_lossy(&streams[1]));
+    Ok(Ran {
+        ok: status.success(),
+        timed_out: false,
+        code: status.code(),
+        output: tail(&text),
+    })
 }
 
 #[cfg(test)]

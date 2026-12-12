@@ -85,6 +85,11 @@ pub trait Writer {
     fn git_remote(&self, _repo: &str) -> Option<crate::workspace::Remote> {
         None
     }
+    /// The repository's default branch, read now, right before a repair's push; `None` where
+    /// the writer cannot read it.
+    fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
+        None
+    }
 }
 
 /// Why lineworker gives a pull request to a person.

@@ -135,6 +135,7 @@ fn task() -> Task {
         head: "h1".into(),
         branch: "fix/login".into(),
         base: "main".into(),
+        default_branch: "main".into(),
         project: None,
         config: RepairSection {
             regenerable: vec!["Cargo.lock".into()],
@@ -339,4 +340,48 @@ fn the_output_of_a_failed_check_is_scrubbed_before_it_is_posted() {
         body.contains("error: tests failed") && body.contains("status 1"),
         "{body}"
     );
+}
+
+/// A forge whose default branch became the pull request's branch after the plan was made.
+struct Moved(Log);
+
+impl Writer for Moved {
+    fn write(&self, repo: &str, write: &Write) -> Result<(), String> {
+        Forge(self.0.clone()).write(repo, write)
+    }
+    fn can_rerun(&self) -> bool {
+        false
+    }
+    fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
+        Some(Ok("fix/login".into()))
+    }
+}
+
+#[test]
+fn a_branch_that_became_the_default_branch_is_never_pushed() {
+    // Read again before the push.
+    let log: Log = Rc::default();
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let report = run(
+        &Open(Fake::new(&log)),
+        &Moved(log.clone()),
+        None,
+        &remote,
+        &task(),
+        "lineworker@test",
+        T,
+    )
+    .unwrap();
+    assert_eq!(report.pushed, None, "{report:?}");
+    assert!(
+        !log.borrow().iter().any(|l| l.starts_with("push")),
+        "{:?}",
+        log.borrow()
+    );
+    // The plan's own read already says so: nothing runs.
+    let mut t = task();
+    t.default_branch = "fix/login".into();
+    let (report, log) = attempt_with(|_| {}, &t);
+    assert_eq!(report.pushed, None);
+    assert_eq!(log.len(), 1, "{log:?}");
 }

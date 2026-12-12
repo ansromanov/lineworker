@@ -147,6 +147,15 @@ impl Writer for GitHub {
         true
     }
 
+    fn default_branch(&self, repo: &str) -> Option<Result<String, String>> {
+        Some(self.get(&format!("/repos/{repo}")).and_then(|info| {
+            info["default_branch"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "the repository has no default branch".to_string())
+        }))
+    }
+
     fn git_remote(&self, repo: &str) -> Option<crate::workspace::Remote> {
         Some(crate::workspace::Remote::new(
             format!("{}/{repo}.git", web_of(&self.api)),

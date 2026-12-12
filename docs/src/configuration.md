@@ -43,8 +43,10 @@ are in the [design](design.md#configuration).
 
 ### `[repository.repair]`
 
-Opt-in per repository; without it a conflict is handed over. `regenerate` and `fast_check` run code from the pull request: turn repair on only where pull requests from the repository's own branches are trusted (forks are never repaired). See [Repair without a
+Opt-in per repository; without it a conflict is handed over. See [Repair without a
 model](design.md#repair-without-a-model).
+
+**`regenerate` and `fast_check` run code from the pull request as the lineworker user; enable repair only for repositories whose same-repository pull requests you trust, and run lineworker with only the secrets it needs; an isolating runner is future work ([#154](https://github.com/ansromanov/lineworker/issues/154)).** The commands get no token in their environment and an empty home, but a process of the same user can still read files by absolute path (a mounted token file, for example); only an isolating runner (a container, a separate user, a VM) removes that. Pull requests from forks are never repaired.
 
 | Key | Default | Meaning |
 |---|---|---|

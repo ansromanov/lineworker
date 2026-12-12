@@ -34,6 +34,8 @@ pub struct Task {
     pub branch: String,
     /// The branch the pull request merges into, which is merged into `branch`.
     pub base: String,
+    /// The repository's default branch as the plan read it; read again before the push.
+    pub default_branch: String,
     /// The notifier's project, for the claim; `None` without one.
     pub project: Option<String>,
     pub config: RepairConfig,
@@ -336,7 +338,11 @@ fn attempt(
     unreleased: &mut Option<String>,
 ) -> Attempt {
     // The decision refuses these; checked again where the push happens.
-    if task.branch == task.base || !safe_branch(&task.branch) || !safe_branch(&task.base) {
+    if task.branch == task.base
+        || task.branch.eq_ignore_ascii_case(&task.default_branch)
+        || !safe_branch(&task.branch)
+        || !safe_branch(&task.base)
+    {
         return Attempt {
             outcome: Outcome::Failed {
                 stage: "checkout",
@@ -380,6 +386,23 @@ fn attempt(
         agent: agent.to_string(),
         project: task.project.clone(),
     };
+    // The default branch may have changed since the plan read it: read it again, and push
+    // nothing when it cannot be read or is this branch now.
+    match writer.default_branch(&task.repo) {
+        Some(Ok(d)) if d.eq_ignore_ascii_case(&task.branch) => {
+            return failed(
+                "claim",
+                "the branch is the repository's default branch now".into(),
+            );
+        }
+        Some(Err(e)) => {
+            return failed(
+                "claim",
+                format!("cannot read the default branch again: {e}"),
+            );
+        }
+        _ => {}
+    }
     // Only a notifier that holds branches registers a session for the claim.
     let holder = notifier.filter(|n| n.can_hold());
     let held = match claim(writer, holder, target, now) {
