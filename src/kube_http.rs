@@ -77,12 +77,29 @@ pub fn log_path(ns: &str, pod: &str, container: &str, limit: usize) -> String {
     )
 }
 
-/// The error of a refused call: the status and the API's message, bounded.
-pub fn refused(method: &str, path: &str, status: u16, body: &[u8]) -> String {
-    let message: String = serde_json::from_slice::<Value>(body)
+/// The error of a refused call: the status and the API's message, bounded. The message may
+/// echo what was sent (an admission webhook that reflects the Secret): every value in `secrets`
+/// is blanked out, then every word that may be a secret ([`crate::repair::sensitive`]). Words,
+/// not lines, so that a refusal about Secrets stays readable.
+pub fn refused(method: &str, path: &str, status: u16, body: &[u8], secrets: &[&str]) -> String {
+    let mut message = serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|v| v["message"].as_str().map(str::to_string))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for s in secrets.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        message = message.replace(s, "***");
+    }
+    let message: String = message
+        .split_whitespace()
+        .map(|w| {
+            if crate::repair::sensitive(w) {
+                "***"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
         .chars()
         .take(MESSAGE_CHARS)
         .collect();
@@ -165,9 +182,8 @@ impl InCluster {
         path: &str,
         body: Option<&Value>,
         limit: u64,
+        token: &str,
     ) -> Result<(u16, Vec<u8>), String> {
-        let token = std::fs::read_to_string(&self.token_file)
-            .map_err(|e| format!("cannot read the service account's token: {e}"))?;
         let req = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.api))
@@ -200,12 +216,22 @@ impl InCluster {
         ok: &[u16],
         limit: u64,
     ) -> Result<Vec<u8>, String> {
-        let (status, bytes) = self.call(method, path, body, limit)?;
+        let token = std::fs::read_to_string(&self.token_file)
+            .map_err(|e| format!("cannot read the service account's token: {e}"))?;
+        let (status, bytes) = self.call(method, path, body, limit, &token)?;
         if ok.contains(&status) {
-            Ok(bytes)
-        } else {
-            Err(refused(method, path, status, &bytes))
+            return Ok(bytes);
         }
+        // What this client knows is secret: its own token and the values of a Secret it sent.
+        let mut secrets = vec![token.as_str()];
+        if let Some(body) = body {
+            for key in ["stringData", "data"] {
+                if let Some(values) = body[key].as_object() {
+                    secrets.extend(values.values().filter_map(Value::as_str));
+                }
+            }
+        }
+        Err(refused(method, path, status, &bytes, &secrets))
     }
 
     fn json(bytes: &[u8], what: &str) -> Result<Value, String> {

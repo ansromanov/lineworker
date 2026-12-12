@@ -182,7 +182,7 @@ impl AppApi for &FakeApi {
         Ok(json!({
             "token": format!("ghs_read_{name}_{n}"),
             "permissions": {"contents": "read", "metadata": "read"},
-            "repositories": [{"name": name}],
+            "repositories": [{"name": name, "full_name": format!("Acme/{name}")}],
         }))
     }
     fn access_token(&self, _jwt: &str, installation: u64) -> Result<Issued, String> {
@@ -285,14 +285,27 @@ fn a_read_token_is_refused_unless_github_scoped_it_as_asked() {
         "permissions": {"contents": "read", "metadata": "read"},
         "repositories": [{"name": "shop", "full_name": "acme/shop"}],
     });
-    assert_eq!(read_token_of(&ok, "shop").unwrap(), "ghs_scoped");
+    // The owner is compared without case, as GitHub compares it.
+    assert_eq!(read_token_of(&ok, "Acme/Shop").unwrap(), "ghs_scoped");
     let mut cases = vec![];
     for (key, value) in [
         ("permissions", json!({"contents": "write"})),
         ("permissions", json!({"contents": "read", "issues": "read"})),
         ("permissions", json!({})),
-        ("repositories", json!([{"name": "other"}])),
-        ("repositories", json!([{"name": "shop"}, {"name": "other"}])),
+        (
+            "repositories",
+            json!([{"name": "other", "full_name": "acme/other"}]),
+        ),
+        // The same name under another owner.
+        (
+            "repositories",
+            json!([{"name": "shop", "full_name": "evil/shop"}]),
+        ),
+        ("repositories", json!([{"name": "shop"}])),
+        (
+            "repositories",
+            json!([{"name": "shop", "full_name": "acme/shop"}, {"name": "o", "full_name": "acme/o"}]),
+        ),
         ("repositories", Value::Null),
         ("token", Value::Null),
     ] {
@@ -301,7 +314,7 @@ fn a_read_token_is_refused_unless_github_scoped_it_as_asked() {
         cases.push(bad);
     }
     for bad in cases {
-        let e = read_token_of(&bad, "shop").unwrap_err();
+        let e = read_token_of(&bad, "acme/shop").unwrap_err();
         assert!(!e.contains("ghs_scoped"), "{e}");
     }
 }

@@ -804,3 +804,33 @@ fn a_job_an_earlier_run_left_is_deleted_by_its_age() {
     assert!(stale < position(log, "create job"));
     assert!(!log.iter().any(|l| l.contains("lw-repair-young")));
 }
+
+#[test]
+fn lineworker_judges_the_model_s_answer_again_before_it_checks_the_change() {
+    let pushed = |r: &Run| r.log.iter().any(|l| l.starts_with("push"));
+    let with = |result: &str, model: &str| {
+        let mut r = ready();
+        let report = r.report.as_mut().unwrap();
+        report.result = result.into();
+        report.model = model.into();
+        r
+    };
+    for (result, model) in [
+        ("LINEWORKER: UNRESOLVED not really", "claude-haiku-5-5"),
+        ("done", "claude-haiku-5-5"),
+        ("LINEWORKER: RESOLVED", "claude-opus-5-5"),
+    ] {
+        let r = run_with(Case::Conflict, true, |_| {}, |_| {}, &with(result, model));
+        assert!(!pushed(&r), "{result} {model}: {:#?}", r.log);
+        assert!(
+            !r.log.iter().any(|l| l.starts_with("checkout")),
+            "{:#?}",
+            r.log
+        );
+    }
+    // No report at all.
+    let mut none = ready();
+    none.report = None;
+    let r = run_with(Case::Conflict, true, |_| {}, |_| {}, &none);
+    assert!(!pushed(&r));
+}

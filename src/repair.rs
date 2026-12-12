@@ -131,7 +131,7 @@ pub(crate) fn ran_ok(ran: &Ran) -> Result<(), String> {
 
 /// Whether a line of output may hold a secret: a token's prefix, an authorization header, a
 /// key, or a long run of characters a token is made of.
-fn sensitive(line: &str) -> bool {
+pub(crate) fn sensitive(line: &str) -> bool {
     const MARKS: &[&str] = &[
         "ghp_",
         "gho_",

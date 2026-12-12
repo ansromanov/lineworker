@@ -7,6 +7,9 @@ use serde_json::Value;
 use crate::app::{AppApi, Issued};
 use crate::time::parse_rfc3339;
 
+/// The most an answer of the app flow may be.
+const MAX_ANSWER: u64 = 1024 * 1024;
+
 /// The app flow against `api` (normally `https://api.github.com`).
 pub struct UreqApp {
     api: String,
@@ -56,7 +59,13 @@ impl UreqApp {
         let status = res.status().as_u16();
         crate::metrics::request("github", status, crate::metrics::Conditional::None);
         crate::metrics::refused("github", method, path, status);
-        let text = res.body_mut().read_to_string().unwrap_or_default();
+        // No answer of the app flow is near this; a larger one is refused, not read.
+        let text = res
+            .body_mut()
+            .with_config()
+            .limit(MAX_ANSWER)
+            .read_to_string()
+            .map_err(|e| format!("{method} {path}: the answer cannot be read: {e}"))?;
         Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }
 
@@ -133,3 +142,7 @@ impl AppApi for UreqApp {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "app_http_test.rs"]
+mod tests;

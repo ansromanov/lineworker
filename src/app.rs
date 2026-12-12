@@ -145,9 +145,10 @@ pub fn read_token_request(name: &str) -> Value {
 }
 
 /// The token of GitHub's answer to [`read_token_request`], refused unless GitHub scoped it as
-/// asked: only `contents` (and the `metadata` every token has), read only, for `name` alone.
-/// The error never quotes the token.
-pub fn read_token_of(answer: &Value, name: &str) -> Result<String, String> {
+/// asked: only `contents` (and the `metadata` every token has), read only, for `repo`
+/// (`owner/name`, compared without case as GitHub compares it) alone. The error never quotes
+/// the token.
+pub fn read_token_of(answer: &Value, repo: &str) -> Result<String, String> {
     let permissions = answer["permissions"]
         .as_object()
         .ok_or("the read token's answer names no permissions")?;
@@ -167,9 +168,10 @@ pub fn read_token_of(answer: &Value, name: &str) -> Result<String, String> {
     let repos = answer["repositories"]
         .as_array()
         .ok_or("the read token's answer names no repositories")?;
-    if repos.len() != 1 || repos[0]["name"] != name {
+    let full_name = repos.first().and_then(|r| r["full_name"].as_str());
+    if repos.len() != 1 || !full_name.is_some_and(|f| f.eq_ignore_ascii_case(repo)) {
         return Err(format!(
-            "the read token is not for the repository {name:?} alone"
+            "the read token is not for the repository {repo:?} alone"
         ));
     }
     answer["token"]
@@ -192,7 +194,7 @@ impl<A: AppApi, S: Signer> ReadTokens for AppTokens<A, S> {
             .installation(&jwt, repo)?
             .ok_or_else(|| format!("the GitHub App is not installed in {repo}"))?;
         let name = repo.rsplit('/').next().unwrap_or(repo);
-        read_token_of(&self.api.read_token(&jwt, installation, name)?, name)
+        read_token_of(&self.api.read_token(&jwt, installation, name)?, repo)
     }
 }
 

@@ -279,13 +279,16 @@ fn attempt(
     done.check = result.check.clone();
     done.report = result.report.clone();
     done.end = match result.outcome {
-        JobOutcome::Ready { .. } => {
-            secrets.extend(remote.token().map(str::to_string));
-            check_and_push(
-                &mut done, workspaces, writer, notifier, remote, task, agent, now, &result,
-                &secrets, with_model,
-            )
-        }
+        JobOutcome::Ready { .. } => match rejudged(task, &done, now).filter(|_| with_model) {
+            Some(end) => end,
+            None => {
+                secrets.extend(remote.token().map(str::to_string));
+                check_and_push(
+                    &mut done, workspaces, writer, notifier, remote, task, agent, now, &result,
+                    &secrets, with_model,
+                )
+            }
+        },
         JobOutcome::Unfit { files } => End::Unfit(files),
         JobOutcome::Unresolved { why } => End::Unresolved(why),
         JobOutcome::UsageLimit { until, read } => End::UsageLimit(until, read),
@@ -293,6 +296,30 @@ fn attempt(
         JobOutcome::Failed { stage, why } => End::Failed(stage_of(&stage), why),
     };
     Ok(done)
+}
+
+/// The model's report of a ready result judged again as in lineworker's process (a usage
+/// limit, a refused credential, an error, another model, no `RESOLVED`): `None` when it holds.
+fn rejudged(task: &Task, done: &Done, now: Time) -> Option<End> {
+    let Some(m) = &task.config.model else {
+        return Some(End::Failed(
+            "model",
+            "the repository has no model repair".into(),
+        ));
+    };
+    let Some(report) = &done.report else {
+        return Some(End::Failed(
+            "model",
+            "the Job's result holds no model report".into(),
+        ));
+    };
+    Some(match crate::model_repair::judge(&m.model, report, now)? {
+        ModelOutcome::Unresolved { why } => End::Unresolved(why),
+        ModelOutcome::UsageLimit { until, read } => End::UsageLimit(until, read),
+        ModelOutcome::Unauthenticated { why } => End::Unauthenticated(why),
+        ModelOutcome::Failed { stage, why } => End::Failed(stage, why),
+        ModelOutcome::Pushed { .. } => End::Failed("model", "an unexpected verdict".into()),
+    })
 }
 
 /// Checks a ready result in lineworker's own workspace and pushes it.
