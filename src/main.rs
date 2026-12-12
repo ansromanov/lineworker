@@ -456,9 +456,9 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         Some(path) => Box::new(lineworker::store::FileStore::new(path)),
         None => Box::new(lineworker::store::NoStore),
     };
-    // A store that cannot be read holds every model repair: said once per pass.
+    // A store that cannot be read or written holds every model repair: said once per pass.
     if model.is_some_and(|m| m.repairs_per_day.is_some())
-        && let Err(e) = store.used(lineworker::pass::PORTFOLIO_KEY, 0)
+        && let Err(e) = store.ready()
     {
         let e = format!("no model repair starts: {e}");
         eprintln!("lineworker: {e}");

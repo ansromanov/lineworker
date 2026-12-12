@@ -453,19 +453,26 @@ store_file = "/var/lib/lineworker/store.tsv"  # required with repairs_per_day
   pushed, a failed and an unresolved run all count, and so does one that stopped at a usage
   limit. A run left out for a configuration problem (a credential that cannot be read, a Job
   runner outside a cluster) never started and is not counted; recording before the start would
-  let such a problem, retried every pass, spend the installation's budget. The price: a run cut
-  off with lineworker's process (killed while the model works) is not recorded.
+  let such a problem, retried every pass, spend the installation's budget. It is recorded at
+  the time the run returned (the executor's clock), so a long run does not age out of the
+  window early. The price: a run cut off with lineworker's process, while the model works or
+  between the run's return and its record, is not recorded, and the next run may spend again.
 - Before each repository the pass reads what is left; a model repair planned earlier in the
   same pass counts too. When nothing is left, the pull request is handed to a person with "the
   repairs of the day are spent", as for `per_day`.
 - The repair without a model is not counted: it costs nothing.
-- Fail closed: when the store cannot be read, no model repair starts and nothing is written to
-  the pull requests (they wait, as for a usage limit); the run reports it once and fails. A run
-  the store cannot record is a failure of that repository's pass.
+- Fail closed: before each repository the store must be readable and writable (a probe file
+  is created in its directory and removed). When it is not (a missing directory, a read-only
+  volume, an unreadable file), no model repair starts and nothing is written to the pull
+  requests (they wait, as for a usage limit); the run reports it once and fails. A run the
+  store still cannot record is a failure of that repository's pass.
 - The file (`src/store.rs`, `FileStore`) holds one `key<TAB>time` line per use. Every record
-  rewrites it through a temporary file beside it (mode 0600, synced, then renamed), keeping only
-  the last 24 hours, so it stays small. A missing file is an empty store (the first run); its
-  directory must exist. A line that cannot be read (torn or edited) is left out. It holds no
+  rewrites it through a new temporary file beside it (a unique name created exclusively, so it
+  never opens an existing file or follows a link; mode 0600; synced, then renamed), keeping
+  only the last 24 hours, so it stays small. A missing file in an existing directory is an
+  empty store (the first run); a missing directory is an error. `store_file` may not be a
+  symbolic link: it is refused rather than replaced. A line that cannot be read (torn or
+  edited) is left out. It holds no
   secret, only keys such as `model_repair` and `acme/shop#7:writes` with times.
 - One lineworker per file: two processes writing it at once can lose a use. A CronJob needs
   `concurrencyPolicy: Forbid` and a volume that survives runs (a PersistentVolumeClaim) mounted

@@ -20,6 +20,11 @@ pub trait Store {
     /// How many uses of `key` were recorded at or after `since`; an error when the store
     /// cannot be read, so that a limit fails closed.
     fn used(&self, key: &str, since: Time) -> Result<usize, String>;
+    /// Whether the store can be read and written now: checked before a run it must count
+    /// starts, so that a wrong or read-only place fails closed before anything is spent.
+    fn ready(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A store that remembers nothing: the default while no budget exists.
@@ -55,10 +60,11 @@ fn count(uses: &[(String, Time)], key: &str, since: Time) -> usize {
 }
 
 /// A store in a file (`[model] store_file`): one `key<TAB>time` line per use. Every record
-/// rewrites the file through a temporary one beside it (mode 0600, synced, then renamed), and
-/// keeps only the uses of the last 24 hours, so the file stays small. A missing file is an
-/// empty store; a line that cannot be read (a torn or edited one) is left out; a file that
-/// cannot be read at all is an error, so a limit fails closed. One process per file: two
+/// rewrites the file through a new temporary file beside it (created exclusively, mode 0600,
+/// synced, then renamed), and keeps only the uses of the last 24 hours, so the file stays small.
+/// A missing file in an existing directory is an empty store; a missing directory, a symbolic
+/// link as the file, or a file that cannot be read is an error, so a limit fails closed. A line
+/// that cannot be read (a torn or edited one) is left out. One process per file: two
 /// lineworkers writing it at once can lose a use.
 pub struct FileStore {
     path: PathBuf,
@@ -69,25 +75,47 @@ impl FileStore {
         FileStore { path: path.into() }
     }
 
-    fn load(&self) -> Result<Vec<(String, Time)>, String> {
-        let bytes = match std::fs::read(&self.path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-            Err(e) => {
-                return Err(format!(
-                    "cannot read the store {}: {e}",
-                    self.path.display()
-                ));
-            }
+    /// The file in its resolved directory; a symbolic link as the file itself is refused.
+    fn place(&self) -> Result<PathBuf, String> {
+        let shown = self.path.display();
+        let name = self
+            .path
+            .file_name()
+            .ok_or_else(|| format!("the store {shown} names no file"))?;
+        let parent = match self.path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => std::path::Path::new("."),
         };
-        Ok(String::from_utf8_lossy(&bytes)
+        let dir = std::fs::canonicalize(parent)
+            .map_err(|e| format!("cannot read the store {shown}: its directory: {e}"))?;
+        let path = dir.join(name);
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(format!(
+                "the store {shown} is a symbolic link; name the file itself"
+            ));
+        }
+        Ok(path)
+    }
+
+    fn load(&self) -> Result<(PathBuf, Vec<(String, Time)>), String> {
+        let path = self.place()?;
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((path, vec![])),
+            Err(e) => return Err(format!("cannot read the store {}: {e}", path.display())),
+        };
+        let uses = String::from_utf8_lossy(&bytes)
             .lines()
             .filter_map(|l| {
                 let (k, t) = l.split_once('\t')?;
                 Some((k.to_string(), t.trim().parse().ok()?))
             })
             .filter(|(k, _): &(String, Time)| !k.is_empty())
-            .collect())
+            .collect();
+        Ok((path, uses))
     }
 }
 
@@ -98,33 +126,56 @@ impl Store for FileStore {
                 "a store key may not hold a tab or a newline: {key:?}"
             ));
         }
-        let mut uses = self.load()?;
+        let (path, mut uses) = self.load()?;
         uses.retain(|(_, t)| at - *t < DAY);
         uses.push((key.to_string(), at));
         let text: String = uses.iter().map(|(k, t)| format!("{k}\t{t}\n")).collect();
-        let tmp = self.path.with_extension("tmp");
-        let fail = |e: std::io::Error| format!("cannot write the store {}: {e}", tmp.display());
-        write_private(&tmp, text.as_bytes()).map_err(fail)?;
-        std::fs::rename(&tmp, &self.path)
-            .map_err(|e| format!("cannot write the store {}: {e}", self.path.display()))
+        let fail = |e: std::io::Error| format!("cannot write the store {}: {e}", path.display());
+        let tmp = write_private(&path, text.as_bytes()).map_err(fail)?;
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            fail(e)
+        })
     }
     fn used(&self, key: &str, since: Time) -> Result<usize, String> {
-        Ok(count(&self.load()?, key, since))
+        Ok(count(&self.load()?.1, key, since))
+    }
+    fn ready(&self) -> Result<(), String> {
+        let (path, _) = self.load()?;
+        let tmp = write_private(&path, b"")
+            .map_err(|e| format!("cannot write the store {}: {e}", path.display()))?;
+        std::fs::remove_file(&tmp)
+            .map_err(|e| format!("cannot write the store {}: {e}", path.display()))
     }
 }
 
-/// Writes `bytes` to `path`, readable by its owner only, and syncs it to the disk.
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Writes `bytes` to a new file beside `path` (never an existing one, never through a link),
+/// readable by its owner only, synced to the disk; returns its path. Nothing is left behind
+/// on an error.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    #[cfg(unix)]
-    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    let mut file = options.open(&tmp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    match written {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
 }
 
 /// Problems already reported, so that one is said once: a label the configuration lacks is

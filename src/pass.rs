@@ -93,7 +93,9 @@ fn portfolio_of(repair: Option<&RepairConfig>, store: &dyn Store, now: Time) -> 
     let limit = limit_of(repair);
     // The window of the markers' limits: within 24 hours, `now - at < DAY`.
     let used = match limit {
-        Some(_) => store.used(PORTFOLIO_KEY, now - 24 * 3600 + 1),
+        Some(_) => store
+            .ready()
+            .and_then(|()| store.used(PORTFOLIO_KEY, now - 24 * 3600 + 1)),
         None => Ok(0),
     };
     crate::model_repair_decide::portfolio(limit, used)
@@ -574,7 +576,7 @@ pub fn run_with(
                             Err(e) => !e.starts_with(crate::act::CONFIG),
                         };
                     let unrecorded = started
-                        .then(|| store.record(PORTFOLIO_KEY, now).err())
+                        .then(|| store.record(PORTFOLIO_KEY, executor.clock()).err())
                         .flatten()
                         .filter(|_| limited);
                     if let Some(e) = &unrecorded {

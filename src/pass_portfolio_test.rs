@@ -1,7 +1,7 @@
 //! The limit of model repairs across every repository (`[model] repairs_per_day`): counted in
 //! the store, so repositories share it and a closed pull request's repair still counts.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use super::*;
 use crate::act::Write;
@@ -52,12 +52,27 @@ fn config(repo: &str, limit: Option<usize>) -> RepairConfig {
     c
 }
 
-#[derive(Default)]
 struct Recording {
     writes: RefCell<Vec<Write>>,
     model_repairs: RefCell<Vec<(String, u64)>>,
     /// The runner is not ready: every repair is left out without starting.
     left_out: bool,
+    /// The executor's clock: [`LATER`] when the pass starts, and every model run takes
+    /// [`RUN_SECS`].
+    clock: Cell<Time>,
+}
+
+const RUN_SECS: Time = 3 * 3600;
+
+impl Default for Recording {
+    fn default() -> Recording {
+        Recording {
+            writes: RefCell::default(),
+            model_repairs: RefCell::default(),
+            left_out: false,
+            clock: Cell::new(LATER),
+        }
+    }
 }
 
 impl Executor for Recording {
@@ -67,6 +82,9 @@ impl Executor for Recording {
     }
     fn can_rerun(&self) -> bool {
         true
+    }
+    fn clock(&self) -> Time {
+        self.clock.get()
     }
     fn notice(&self, _notice: &crate::notify::Notice) -> Result<Sent, String> {
         Ok(Sent::Nobody)
@@ -84,6 +102,7 @@ impl Executor for Recording {
         self.model_repairs
             .borrow_mut()
             .push((repo.to_string(), task.number));
+        self.clock.set(self.clock.get() + RUN_SECS);
         // A failed attempt spends as much as a pushed one.
         Ok(Report {
             pushed: None,
@@ -324,4 +343,44 @@ fn a_run_the_store_cannot_record_is_a_failure() {
         "{}",
         out.report
     );
+}
+
+#[test]
+fn a_run_is_recorded_when_it_returns_not_when_the_pass_started() {
+    let store = MemoryStore::default();
+    let exec = Recording::default();
+    pass(&exec, &store, "acme/shop", vec![conflict(5)], Some(2), true);
+    // The spend ages out a day after the run returned, not after the pass began.
+    assert_eq!(store.used(PORTFOLIO_KEY, LATER + RUN_SECS), Ok(1));
+    assert_eq!(store.used(PORTFOLIO_KEY, LATER + RUN_SECS + 1), Ok(0));
+}
+
+/// A store that reads but cannot be written (a read-only volume, a wrong directory).
+struct NotReady(MemoryStore);
+
+impl Store for NotReady {
+    fn record(&self, _key: &str, _at: Time) -> Result<(), String> {
+        Err("read-only file system".into())
+    }
+    fn used(&self, key: &str, since: Time) -> Result<usize, String> {
+        self.0.used(key, since)
+    }
+    fn ready(&self) -> Result<(), String> {
+        Err("cannot write the store /s: read-only file system".into())
+    }
+}
+
+#[test]
+fn a_store_that_cannot_be_written_holds_the_repair_before_it_starts() {
+    let exec = Recording::default();
+    let out = pass(
+        &exec,
+        &NotReady(MemoryStore::default()),
+        "acme/shop",
+        vec![conflict(5)],
+        Some(2),
+        true,
+    );
+    assert!(exec.model_repairs.borrow().is_empty(), "{}", out.report);
+    assert!(exec.writes.borrow().is_empty(), "{}", out.report);
 }

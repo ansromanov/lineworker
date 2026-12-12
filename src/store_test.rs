@@ -81,10 +81,12 @@ fn a_file_that_cannot_be_read_or_written_is_an_error() {
     let e = s.used("k", 0).unwrap_err();
     assert!(e.contains("cannot read the store"), "{e}");
     assert!(s.record("k", T).is_err());
-    // A directory that does not exist: nothing to read yet, and the first record fails.
+    assert!(s.ready().is_err());
+    // A directory that does not exist is a wrong path, not an empty store.
     let gone = FileStore::new(dir.join("no/such/dir/store.tsv").to_str().unwrap());
-    assert_eq!(gone.used("k", 0), Ok(0));
-    assert!(gone.record("k", T).unwrap_err().contains("cannot write"));
+    assert!(gone.used("k", 0).unwrap_err().contains("no/such/dir"));
+    assert!(gone.record("k", T).is_err());
+    assert!(gone.ready().is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -109,5 +111,71 @@ fn the_file_is_readable_by_its_owner_only() {
     FileStore::new(&file).record("k", T).unwrap();
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_missing_file_in_a_writable_directory_is_ready_and_leaves_nothing_behind() {
+    let (dir, file) = place("ready");
+    let s = FileStore::new(&file);
+    s.ready().unwrap();
+    s.record("k", T).unwrap();
+    s.ready().unwrap();
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["store.tsv"],
+        "no probe or temporary file is left"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_written_is_not_ready() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = place("readonly");
+    FileStore::new(&file).record("k", T).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root writes anyway: nothing to prove there.
+    let writable = std::fs::File::create(dir.join("probe")).is_ok();
+    let s = FileStore::new(&file);
+    if !writable {
+        assert_eq!(s.used("k", 0), Ok(1), "it still reads");
+        let e = s.ready().unwrap_err();
+        assert!(e.contains("cannot write the store"), "{e}");
+        assert!(s.record("k", T + 1).is_err());
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_is_refused_as_the_store_and_never_followed_for_the_temporary_file() {
+    let (dir, file) = place("symlink");
+    let victim = dir.join("victim");
+    std::fs::write(&victim, "keep").unwrap();
+    // Where a predictable temporary file would go.
+    std::os::unix::fs::symlink(&victim, dir.join("store.tmp")).unwrap();
+    std::os::unix::fs::symlink(&victim, dir.join(".store.tsv.tmp")).unwrap();
+    let s = FileStore::new(&file);
+    s.record("k", T).unwrap();
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    let linked = dir.join("linked.tsv");
+    std::os::unix::fs::symlink(&victim, &linked).unwrap();
+    let l = FileStore::new(linked.to_str().unwrap());
+    for e in [
+        l.used("k", 0).unwrap_err(),
+        l.record("k", T).unwrap_err(),
+        l.ready().unwrap_err(),
+    ] {
+        assert!(e.contains("symbolic link"), "{e}");
+    }
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(linked.is_symlink(), "the link is not replaced");
     std::fs::remove_dir_all(dir).unwrap();
 }
