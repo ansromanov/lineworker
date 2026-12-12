@@ -116,6 +116,9 @@ impl Workspaces for Open {
 struct Forge(Log);
 
 impl Writer for Forge {
+    fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
+        Some(Ok("main".into()))
+    }
     fn write(&self, _repo: &str, write: &Write) -> Result<(), String> {
         if let Write::Comment { body, .. } = write {
             let first = body.lines().next().unwrap_or_default().to_string();
@@ -384,4 +387,38 @@ fn a_branch_that_became_the_default_branch_is_never_pushed() {
     let (report, log) = attempt_with(|_| {}, &t);
     assert_eq!(report.pushed, None);
     assert_eq!(log.len(), 1, "{log:?}");
+}
+
+#[test]
+fn a_default_branch_that_cannot_be_read_again_means_no_push() {
+    // A writer that cannot say what the default branch is now: fail closed.
+    struct Unknown(Log);
+    impl Writer for Unknown {
+        fn write(&self, repo: &str, write: &Write) -> Result<(), String> {
+            Forge(self.0.clone()).write(repo, write)
+        }
+        fn can_rerun(&self) -> bool {
+            false
+        }
+    }
+    let log: Log = Rc::default();
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let report = run(
+        &Open(Fake::new(&log)),
+        &Unknown(log.clone()),
+        None,
+        &remote,
+        &task(),
+        "lineworker@test",
+        T,
+    )
+    .unwrap();
+    assert_eq!(report.pushed, None, "{report:?}");
+    let log = log.borrow();
+    assert!(
+        !log.iter()
+            .any(|l| l.starts_with("push") || l.contains("claimed")),
+        "{log:?}"
+    );
+    assert!(report.line.contains("default branch"), "{}", report.line);
 }

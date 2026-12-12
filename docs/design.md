@@ -328,7 +328,11 @@ What this does not isolate: the commands run as the same user, so they, or a pro
 start, could read files of that user by absolute path or, where the system allows it, inspect
 other processes of that user. Every process a command starts runs in its own process group (unix),
 which is killed when the command ends or times out; on Windows its process tree is killed best
-effort. The remedy is an isolating runner
+effort. A process that leaves its group (with `setsid`, for example) survives that kill; if it
+keeps the command's output pipe open, the run still ends (the output is read for at most two
+seconds more), but the thread that reads that pipe stays blocked until the process closes it, so
+each such escape leaks one thread for the life of lineworker. This is an accepted limit of the same
+kind. The remedy is an isolating runner
 ([#154](https://github.com/ansromanov/lineworker/issues/154)).
 
 Before the push the repository's default branch is read again (the plan's read is also kept in the

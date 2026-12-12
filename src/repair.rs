@@ -387,7 +387,7 @@ fn attempt(
         project: task.project.clone(),
     };
     // The default branch may have changed since the plan read it: read it again, and push
-    // nothing when it cannot be read or is this branch now.
+    // nothing when it cannot be read (by any writer, so fail closed) or is this branch now.
     match writer.default_branch(&task.repo) {
         Some(Ok(d)) if d.eq_ignore_ascii_case(&task.branch) => {
             return failed(
@@ -401,7 +401,13 @@ fn attempt(
                 format!("cannot read the default branch again: {e}"),
             );
         }
-        _ => {}
+        Some(Ok(_)) => {}
+        None => {
+            return failed(
+                "claim",
+                "this forge cannot read the default branch again".into(),
+            );
+        }
     }
     // Only a notifier that holds branches registers a session for the claim.
     let holder = notifier.filter(|n| n.can_hold());

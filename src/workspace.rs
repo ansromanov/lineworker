@@ -527,7 +527,9 @@ impl Tail {
 }
 
 /// How long the output of a command that ended is still read: a process it left behind may
-/// hold its pipes open; after this the readers are abandoned.
+/// hold its pipes open; after this the readers are abandoned. A reader whose pipe is held by a
+/// process that left the process group stays blocked until that process closes it: an accepted
+/// leak, documented next to #154 in docs/design.md.
 const READ_GRACE: Duration = Duration::from_secs(2);
 
 /// Kills the process group (unix) or the process tree (Windows) of `pid`, best effort.

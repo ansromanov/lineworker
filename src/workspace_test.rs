@@ -140,6 +140,9 @@ fn remote_with_conflict(root: &Path, other: bool) -> String {
 struct Comments(RefCell<Vec<String>>);
 
 impl Writer for Comments {
+    fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
+        Some(Ok("main".into()))
+    }
     fn write(&self, _repo: &str, write: &Write) -> Result<(), String> {
         if let Write::Comment { body, .. } = write {
             self.0.borrow_mut().push(body.clone());

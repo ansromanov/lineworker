@@ -86,7 +86,7 @@ pub trait Writer {
         None
     }
     /// The repository's default branch, read now, right before a repair's push; `None` where
-    /// the writer cannot read it.
+    /// the writer cannot read it, and then a repair pushes nothing.
     fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
         None
     }
