@@ -345,6 +345,7 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
             Ok(token) => Some(Chappe::with_slot(
                 Ureq::new(&c.url, token),
                 lineworker::chappe::process_slot(),
+                &format!("{}\n{}", c.url, c.token_file),
             )),
             Err(e) => {
                 eprintln!("lineworker: chappe: {e}");

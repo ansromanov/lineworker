@@ -120,6 +120,8 @@ struct Session {
 /// lineworker's own steward session.
 #[derive(Clone, Debug)]
 pub struct Steward {
+    /// Which chappe service and identity registered it, see [`Chappe::with_slot`].
+    service: String,
     project: String,
     handle: String,
 }
@@ -260,16 +262,23 @@ fn shaped(n: &Notice, to: &str) -> (String, String, String, Option<String>) {
 pub struct Chappe<H> {
     http: H,
     steward: StewardSlot,
+    service: String,
 }
 
 impl<H: Http> Chappe<H> {
     pub fn new(http: H) -> Chappe<H> {
-        Chappe::with_slot(http, StewardSlot::default())
+        Chappe::with_slot(http, StewardSlot::default(), "")
     }
 
     /// A client that keeps its steward session in `steward`, which later passes share.
-    pub fn with_slot(http: H, steward: StewardSlot) -> Chappe<H> {
-        Chappe { http, steward }
+    /// `service` names the chappe service and the identity (the URL and the token file's
+    /// path, never the token): a session registered under another `service` is not reused.
+    pub fn with_slot(http: H, steward: StewardSlot, service: &str) -> Chappe<H> {
+        Chappe {
+            http,
+            steward,
+            service: service.to_string(),
+        }
     }
 
     /// Sends a request; the status and the JSON of the answer (`null` when it is not JSON).
@@ -281,6 +290,7 @@ impl<H: Http> Chappe<H> {
     /// The handle of lineworker's steward session in `project`, registering it if needed.
     fn steward(&self, project: &str) -> Result<String, String> {
         if let Some(s) = self.steward.get()
+            && s.service == self.service
             && s.project == project
         {
             return Ok(s.handle.clone());
@@ -306,6 +316,7 @@ impl<H: Http> Chappe<H> {
             .ok_or("POST /v1/sessions: the answer has no handle")?
             .to_string();
         self.steward.set(Some(Steward {
+            service: self.service.clone(),
             project: project.to_string(),
             handle: handle.clone(),
         }));

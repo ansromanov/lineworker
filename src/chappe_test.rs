@@ -245,15 +245,39 @@ fn passes_share_one_steward_handle_while_the_process_lives() {
     let second = Fake::answering(std::slice::from_ref(&sent));
     let n = notice(To::Session("dev-2".into()));
     // Two passes: each builds its own client, as `pass` in main.rs does.
-    Chappe::with_slot(&first, handles.clone())
+    Chappe::with_slot(&first, handles.clone(), "https://c\ntoken")
         .notice(&n)
         .unwrap();
-    Chappe::with_slot(&second, handles).notice(&n).unwrap();
+    Chappe::with_slot(&second, handles, "https://c\ntoken")
+        .notice(&n)
+        .unwrap();
     let requests = second.requests.borrow();
     assert_eq!(requests.len(), 1, "the second pass registers nothing");
     assert_eq!(
         requests[0].2.as_ref().unwrap()["handle"],
         json!("steward-1")
+    );
+}
+
+#[test]
+fn a_changed_service_or_identity_does_not_reuse_the_handle() {
+    let handles = StewardSlot::default();
+    let sent = (201, json!({"receivers": [{"handle": "dev-2"}]}));
+    let first = Fake::answering(&[registered("steward-1"), sent.clone()]);
+    let second = Fake::answering(&[registered("steward-2"), sent]);
+    let n = notice(To::Session("dev-2".into()));
+    Chappe::with_slot(&first, handles.clone(), "https://a\ntoken")
+        .notice(&n)
+        .unwrap();
+    // The configuration changed between passes: same project, another URL.
+    Chappe::with_slot(&second, handles, "https://b\ntoken")
+        .notice(&n)
+        .unwrap();
+    let requests = second.requests.borrow();
+    assert_eq!(requests[0].1, "/v1/sessions", "registers anew");
+    assert_eq!(
+        requests[1].2.as_ref().unwrap()["handle"],
+        json!("steward-2")
     );
 }
 
