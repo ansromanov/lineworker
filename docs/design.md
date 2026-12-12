@@ -258,7 +258,10 @@ told to the author's session is still `not-merging`). A refused message is repor
 nor the record back (nor does a message nobody could take), so it is not sent again for that
 head. Without chappe the forge comment
 alone tells. A fork's pull request gets the forge comment alone, since a fork's branch name
-says nothing about who works on it here.
+says nothing about who works on it here. A branch name too long for any text within chappe's
+limit sends a hand-over to `owner` (naming the branch); every other notice (`checks-red`,
+`not-merging`, `review-threads`, `main-red`) is not sent, since chappe takes `owner` for a
+hand-over only, and the report says so ("failed to tell ...").
 
 A red default branch is one message, not one per pull request: a notice with the reason
 `main-red` about the merge it went red after (the commit the default branch was at when it
