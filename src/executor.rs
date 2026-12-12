@@ -91,6 +91,21 @@ impl Executor for InProcess<'_> {
     fn model_repair(&self, repo: &str, task: &Task, now: Time) -> Result<Report, String> {
         let workspaces = self.workspaces.ok_or("no repair runner is configured")?;
         let runner = self.runner.ok_or("no model runner is configured")?;
+        // A credential that cannot be read is the configuration's problem: said once per
+        // repository and process, then quietly; no attempt is made or recorded, so nothing is
+        // spent and nothing is handed to a person.
+        if let Err(e) = runner.ready() {
+            let e = crate::act::config_problem(&format!("the model cannot run: {e}"));
+            if self.reported.first(&format!("{repo}: {e}")) {
+                return Err(e);
+            }
+            return Ok(Report {
+                pushed: None,
+                line: "left out the repair with a model (a configuration problem reported \
+                       before)"
+                    .into(),
+            });
+        }
         let remote = self
             .writer
             .git_remote(repo)

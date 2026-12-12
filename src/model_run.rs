@@ -33,6 +33,11 @@ pub struct ModelRun<'a> {
 
 /// Runs a model; see the module's documentation.
 pub trait ModelRunner {
+    /// Whether a run can start at all: its credential can be read. `Err` is a problem of the
+    /// configuration, not of a pull request.
+    fn ready(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// The run's final result; `Err` when it gave none (it could not start, timed out, or
     /// printed no result).
     fn run(&self, run: &ModelRun<'_>) -> Result<ModelReport, String>;
@@ -176,13 +181,23 @@ impl Drop for Home {
     }
 }
 
-impl ModelRunner for LocalClaude {
-    fn run(&self, run: &ModelRun<'_>) -> Result<ModelReport, String> {
+impl LocalClaude {
+    fn credential(&self) -> Result<Credential, String> {
         let read = |p: &str| {
             std::fs::read_to_string(p)
                 .map_err(|e| format!("cannot read the model credential {p}: {e}"))
         };
-        let cred = credential(&self.section, &read, &|k| std::env::var(k).ok())?;
+        credential(&self.section, &read, &|k| std::env::var(k).ok())
+    }
+}
+
+impl ModelRunner for LocalClaude {
+    fn ready(&self) -> Result<(), String> {
+        self.credential().map(drop)
+    }
+
+    fn run(&self, run: &ModelRun<'_>) -> Result<ModelReport, String> {
+        let cred = self.credential()?;
         let home = Home::new()?;
         let mut cmd = Command::new(&self.program);
         cmd.args(claude_args(run)).env_clear();

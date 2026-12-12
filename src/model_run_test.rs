@@ -171,3 +171,16 @@ fn local_claude_passes_the_prompt_on_stdin_and_the_credential_only_in_the_enviro
     assert!(!Path::new(&home).exists());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn local_claude_is_not_ready_without_a_readable_credential() {
+    let runner = LocalClaude {
+        section: ModelSection {
+            api_key_file: Some("/nonexistent/lineworker-test-key".into()),
+            ..ModelSection::default()
+        },
+        program: "claude".into(),
+    };
+    let e = runner.ready().unwrap_err();
+    assert!(e.contains("/nonexistent/lineworker-test-key"), "{e}");
+}

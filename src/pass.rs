@@ -440,6 +440,8 @@ pub fn run_with(
                         Ok(report) => {
                             let outcome = if report.pushed.is_some() {
                                 "done"
+                            } else if report.line.starts_with("left out ") {
+                                "skipped"
                             } else {
                                 "failed"
                             };

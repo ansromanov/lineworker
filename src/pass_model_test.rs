@@ -207,3 +207,94 @@ fn the_model_runs_of_the_day_are_capped_over_the_repository() {
         |w| matches!(w, Write::Comment { number: 6, body } if body.contains("repairs of the day are spent"))
     ));
 }
+
+/// A runner whose credential cannot be read; it must never run.
+struct NoCredential;
+
+impl crate::model_run::ModelRunner for NoCredential {
+    fn ready(&self) -> Result<(), String> {
+        Err("cannot read the model credential /run/missing".into())
+    }
+    fn run(
+        &self,
+        _run: &crate::model_run::ModelRun<'_>,
+    ) -> Result<crate::model_usage::ModelReport, String> {
+        panic!("a runner that is not ready must not run");
+    }
+}
+
+/// Workspaces that must never be opened.
+struct NoWorkspaces;
+
+impl crate::workspace::Workspaces for NoWorkspaces {
+    fn open(&self) -> Result<Box<dyn crate::workspace::Workspace>, String> {
+        panic!("no workspace may be opened for a repair that cannot run");
+    }
+}
+
+#[derive(Default)]
+struct Writes(RefCell<Vec<Write>>);
+
+impl crate::act::Writer for Writes {
+    fn write(&self, _repo: &str, write: &Write) -> Result<(), String> {
+        self.0.borrow_mut().push(write.clone());
+        Ok(())
+    }
+    fn can_rerun(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn an_unreadable_credential_is_a_configuration_problem_said_once_and_no_attempt() {
+    let writer = Writes::default();
+    let reported = crate::store::Reported::new();
+    let executor = crate::executor::InProcess {
+        writer: &writer,
+        notifier: None,
+        reported: &reported,
+        workspaces: Some(&NoWorkspaces),
+        runner: Some(&NoCredential),
+    };
+    let c = config(false);
+    let pass_once = || {
+        let snapshot = Snapshot {
+            repo: "acme/shop".into(),
+            default_branch: "main".into(),
+            pulls: vec![conflict(5)],
+            main: MainInput::default(),
+            can_queue: true,
+            warnings: vec![],
+        };
+        run_with(
+            &Repo(snapshot),
+            &executor,
+            None,
+            &MemoryStore::default(),
+            true,
+            "acme/shop",
+            LATER,
+            &Config::default(),
+            Some(&c),
+        )
+        .unwrap()
+    };
+    let first = pass_once();
+    assert_eq!(first.failures, 1, "{}", first.report);
+    assert!(
+        first.report.contains("config: ") && first.report.contains("/run/missing"),
+        "{}",
+        first.report
+    );
+    let second = pass_once();
+    assert_eq!(second.failures, 0, "{}", second.report);
+    assert!(
+        second
+            .report
+            .contains("a configuration problem reported before"),
+        "{}",
+        second.report
+    );
+    // No record of an attempt and no hand-off: nothing was written at all.
+    assert!(writer.0.borrow().is_empty(), "{:?}", writer.0.borrow());
+}
