@@ -789,7 +789,7 @@ fn a_hand_over_also_tells_whoever_works_on_the_branch_or_the_owner() {
         panic!("{writes:?}")
     };
     assert_eq!(notice.to, To::Branch("fix/something".into()));
-    assert_eq!(notice.reason, Reason::NotMerging);
+    assert_eq!(notice.reason, Reason::HandedOver);
     assert_eq!(notice.pull, "acme/shop#7");
     assert_eq!(notice.head, "h1");
     assert!(notice.what.contains("conflict for 2 h"), "{}", notice.what);
@@ -985,6 +985,20 @@ fn red_handed(why: HandReason) -> Vec<Write> {
         why,
     };
     plan(&pr, &decision, ALL, &notifying(), LATER)
+}
+
+#[test]
+fn a_red_hand_over_is_not_labelled_green_but_not_merging() {
+    let writes = red_handed(HandReason::LogUnreadable);
+    let notices: Vec<_> = writes
+        .iter()
+        .filter_map(|w| match w {
+            Write::Notice { notice, .. } => Some(notice),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "{writes:?}");
+    assert_eq!(notices[0].reason, Reason::HandedOver);
 }
 
 #[test]

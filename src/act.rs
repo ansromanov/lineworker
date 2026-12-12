@@ -359,7 +359,7 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
                 to: To::Branch(pr.head_branch.clone()),
                 pull: format!("{}#{}", to.repo, pr.number),
                 head: pr.head.clone(),
-                reason: Reason::NotMerging,
+                reason: Reason::HandedOver,
                 what: format!(
                     "pull request #{} {:?} needs a person: {why}",
                     pr.number,

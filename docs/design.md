@@ -208,9 +208,11 @@ otherwise. A fork's branch is not asked about: its name says nothing about who w
 
 With chappe configured, the hand-over to a person is one label, one comment and **one
 message**: after the marked comment (the record) and before the label, lineworker sends a
-notice to `branch:<project>/<branch>` with the reason `not-merging`: what is wrong, what it
-tried and the link. chappe gives it to the session on the branch if one works there now, or
-else to the owner. A refused message is reported (the run fails) but keeps neither the label
+notice to `branch:<project>/<branch>` with chappe's reason `handed-over` (chappe 0.10.0 or
+later; an older chappe refuses the reason): what is wrong, what it tried and the link. chappe
+gives a hand-over to the owner, whoever works on the branch, and its state line reads "the
+steward gives up on the pull request", not "green but not merging" (the reason of a conflict
+told to the author's session is still `not-merging`). A refused message is reported (the run fails) but keeps neither the label
 nor the record back (nor does a message nobody could take), so it is not sent again for that
 head. Without chappe the forge comment
 alone tells. A fork's pull request gets the forge comment alone, since a fork's branch name

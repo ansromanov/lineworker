@@ -133,12 +133,14 @@ fn label(reason: Reason) -> &'static str {
         Reason::MainRed => "the default branch went red after the merge",
         Reason::ReviewThreads => "review threads are unresolved",
         Reason::NotMerging => "green but not merging",
+        Reason::HandedOver => "the steward gives up on the pull request",
     }
 }
 
 /// The text chappe composes for a notice, and so counts against `NOTICE_LIMIT` (`compose` in
 /// its messaging module). For a notice to a branch it counts the note it appends when nobody
-/// works on the branch (`Meant for: ...`), assumed present: the worst case.
+/// works on the branch (`Meant for: ...`), assumed present: the worst case. A hand-over to a
+/// branch always carries its own note (`handover::meant_for`).
 ///
 /// ```text
 /// Changed: {what}
@@ -147,6 +149,9 @@ fn label(reason: Reason) -> &'static str {
 /// Link: {link}
 /// Meant for: {address}, where nobody works now
 /// ```
+///
+/// For `handed-over` the last line is `Meant for: {address}; a steward's hand-over goes to the
+/// owner`.
 fn composed(
     n: &Notice,
     what: &str,
@@ -164,7 +169,11 @@ fn composed(
         text.push_str(&format!("\nLink: {link}"));
     }
     if let Some(address) = address {
-        text.push_str(&format!("\nMeant for: {address}, where nobody works now"));
+        let note = match n.reason {
+            Reason::HandedOver => "; a steward's hand-over goes to the owner",
+            _ => ", where nobody works now",
+        };
+        text.push_str(&format!("\nMeant for: {address}{note}"));
     }
     text
 }
