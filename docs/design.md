@@ -599,7 +599,8 @@ The configuration is checked at start: an unknown kind or key, a missing namespa
 is not a valid reference or not pinned (a digest, `@sha256:` and 64 lower-case hexadecimal
 digits, a tag before it allowed, or a tag other than `latest`; path components in lower case,
 a tag of `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`; the tag is read after the last `/`, so
-`host:5000/img` has none and is refused, `img:one:two` is refused too), names
+`host:5000/img` has none and is refused, `img:one:two` is refused too; a bracketed IPv6
+registry host such as `[::1]:5000` is not supported and is refused), names
 Kubernetes refuses, a model repair without `model_secret` (or a `model_secret` without one), a
 deadline not longer than the commands and the model may take, timeouts or sizes so large they
 cannot be added up, `uid = 0`, a TTL below 60 seconds, a deadline above what an int64 holds or a TTL above an
@@ -680,8 +681,9 @@ container without privilege escalation, with all capabilities dropped and a read
 system (only the emptyDirs are writable), no host network, process namespace or path, CPU and
 memory and ephemeral-storage limits equal to the requests, `restartPolicy: Never`, `backoffLimit: 0` (a failed attempt
 is not retried by Kubernetes), `activeDeadlineSeconds` and `ttlSecondsAfterFinished`. The Job is
-named `lw-repair-<tag of the repository>-<number>-<time>` (hexadecimal, at most 52 characters,
-so that `<job name>-fetch` is a DNS label too) and annotated
+named `lw-repair-<tag of the repository>-<number>-<time>` (base 36; the tag a 64-bit hash of the
+repository's name, the time in seconds; at most 51 characters, so that `<job name>-fetch` is a
+DNS label too; two names are the same only for one tag, number and second) and annotated
 with the repository, the pull request and the head.
 
 **Failure modes.** An attempt that fails the ordinary way (a conflict outside `regenerable`, a

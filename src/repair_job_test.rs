@@ -481,6 +481,7 @@ fn a_job_name_is_a_kubernetes_name_unique_per_attempt() {
         &job_name("A-Very_Long/Name.With.Dots", u64::MAX, i64::MAX),
     ] {
         assert!(n.starts_with("lw-repair-"), "{n}");
+        assert!(n.len() <= 52, "{n}");
         // The Job's name and its read token's Secret are both DNS labels.
         for name in [n.clone(), fetch_secret_name(n)] {
             assert!(name.len() <= 63, "{name}");
@@ -634,6 +635,9 @@ fn an_image_must_be_pinned_by_a_digest_or_a_tag_other_than_latest() {
         "host:port/img:v1",
         "host:/img:v1",
         "-host:5000/img:v1",
+        // Bracketed IPv6 registry hosts are not supported: refused, never guessed.
+        "[::1]:5000/img:v1",
+        "[fe80::1]/img:v1",
         "img:v1@sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
         "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     ];
@@ -814,4 +818,21 @@ fn the_deadline_and_the_ttl_fit_the_integers_kubernetes_reads() {
     );
     let e = error(&with("ttl_secs", 2_147_483_648));
     assert!(e.contains("ttl_secs"), "{e}");
+}
+
+/// The 32-bit FNV-1a tag the first Job names used.
+fn old_tag(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5, |h: u32, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+#[test]
+fn repositories_whose_short_tags_collide_get_different_job_names() {
+    let (a, b) = ("acme/repo-439599", "acme/repo-622382");
+    assert_eq!(old_tag(a), old_tag(b));
+    assert_ne!(job_name(a, 7, 1_800_000_000), job_name(b, 7, 1_800_000_000));
+    // The longest inputs still fit.
+    let n = job_name("x", u64::MAX, i64::MAX);
+    assert!(n.len() <= 52, "{n}");
 }

@@ -163,7 +163,8 @@ fn bytes(s: &str) -> Option<u64> {
 /// The grammar of the distribution project's references: an optional registry host (a name with
 /// a `.` or a port, or `localhost`), then path components of lower-case letters and digits
 /// joined by `.`, `_`, `__` or dashes, then `:tag` (`[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`). The
-/// tag is after the last `/`, so the port of a registry is no tag.
+/// tag is after the last `/`, so the port of a registry is no tag. A bracketed IPv6 registry
+/// host (`[::1]:5000`) is not supported: it is refused.
 fn pinned(image: &str) -> bool {
     let (rest, digest) = match image.split_once('@') {
         Some((rest, digest)) => (rest, Some(digest)),
@@ -479,22 +480,38 @@ pub fn job_task(task: &Task, remote: &Remote) -> Result<JobTask, String> {
     })
 }
 
-/// FNV-1a of `text`: a short, stable tag of a repository's name in a Job's name.
-fn tag(text: &str) -> u32 {
-    text.bytes().fold(0x811c_9dc5, |h: u32, b| {
-        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+/// FNV-1a (64 bits) of `text`: a stable tag of a repository's name in a Job's name.
+fn tag(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
 
-/// The name of the Job of one attempt: `lw-repair-<repository tag>-<number>-<time>` (the number
-/// and the time in hexadecimal), unique per repository, pull request and second. At most 52
-/// characters, so that the Secret of its read token ([`fetch_secret_name`]) is a DNS label too.
-/// The Job's annotations name them for people.
+/// `n` in base 36, lower case: at most 13 characters for a `u64`.
+fn base36(mut n: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from_digit((n % 36) as u32, 36).expect("a digit below 36"));
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
+}
+
+/// The name of the Job of one attempt: `lw-repair-<repository tag>-<number>-<time>`, each in base
+/// 36 (the tag a 64-bit hash of the repository's name in lower case, the time in seconds). Two
+/// attempts of one repository and pull request in different seconds differ; two repositories get
+/// the same name only if their tags collide (a 64-bit hash) and the number and the second are the
+/// same too. At most 51 characters, so that the Secret of its read token
+/// ([`fetch_secret_name`]) is a DNS label too. The Job's annotations name them for people.
 pub fn job_name(repo: &str, number: u64, now: crate::model::Time) -> String {
     format!(
-        "lw-repair-{:08x}-{number:x}-{:x}",
-        tag(&repo.to_ascii_lowercase()),
-        now.max(0)
+        "lw-repair-{}-{}-{}",
+        base36(tag(&repo.to_ascii_lowercase())),
+        base36(number),
+        base36(now.max(0).unsigned_abs())
     )
 }
 
