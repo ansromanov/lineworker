@@ -256,8 +256,13 @@ regenerable files without a model where a repository opts in ([Repair without a
 model](docs/design.md#repair-without-a-model)), and other conflicts with Claude Code headless
 where a repository opts in ([Repair with a model](docs/design.md#repair-with-a-model); not yet
 run against a real model), and red checks the same way where it also opts into that case
-([Red checks with a model](docs/design.md#red-checks-with-a-model)). Not built yet: a review
-step. The
+([Red checks with a model](docs/design.md#red-checks-with-a-model)). A repair runs the pull
+request's code (the regeneration and the fast check) as lineworker's own user: enable it only for
+repositories whose same-repository pull requests you trust. An isolated runner, a Kubernetes Job
+per attempt whose stage that runs that code holds no credential, is designed and can be
+configured per repository, but this version cannot start it yet: such a repository's repair
+fails closed ([An isolated runner](docs/design.md#an-isolated-runner-kubernetes-job)). Not built
+yet: a review step. The
 plan is in [ROADMAP.md](ROADMAP.md); the design and the reasoning are in
 [docs/design.md](docs/design.md) (see [Known gaps](docs/design.md#known-gaps) for what a public
 tool still lacks). `Retry-After` is accepted as seconds or as an HTTP date (RFC 9110), measured from now; a date already past waits one second. Without a notifier the only guard against acting on a branch someone is

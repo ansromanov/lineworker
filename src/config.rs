@@ -60,6 +60,13 @@
 //! [repository.repair.model]
 //! model = "haiku"   # max_turns = 20, timeout_secs = 900, per_day = 5, deny_paths = [...]
 //! # cases = ["conflict", "red"]   # also red checks; the default is ["conflict"]
+//! # Optional: where the repair runs; "local" (lineworker's process) without it. A Kubernetes
+//! # Job is designed but cannot start in this version: the repair fails closed.
+//! # [repository.repair.runner]
+//! # kind = "kubernetes-job"
+//! # image = "registry.example/acme/deploy-repair@sha256:..."
+//! # namespace = "lineworker-repair"
+//! # model_secret = "deploy-repair-model"
 //!
 //! # Optional: tell the author's working session through chappe first and wait `wait_secs`
 //! # (default 600, at most a day) before acting. Where nobody works on the branch, offer it to

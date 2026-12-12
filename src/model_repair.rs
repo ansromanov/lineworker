@@ -123,7 +123,8 @@ pub fn describe(task: &Task) -> String {
         "{what}: claude -p with {model}, tools {tools}, at most {turns} turns and {secs} s, a \
          prompt of about {template} bytes plus at most {diff} bytes of {data}; then the fast \
          check `{check}`, and only if it passes and every changed path is allowed: claim the \
-         branch, push {commit} and comment ({cost})",
+         branch, push {commit} and comment ({cost}){runner}",
+        runner = crate::repair_job::describe(&task.config.runner),
         model = m.model,
         tools = TOOLS.join(", "),
         turns = m.max_turns,

@@ -41,6 +41,8 @@ pub struct RepairSection {
     /// Repairing with a model what the repair without one cannot (needs a top-level
     /// `[model]`); with it, `regenerable` and `regenerate` may be left out.
     pub model: Option<crate::model_repair_decide::ModelRepairSection>,
+    /// Where the repair runs (default: in lineworker's process).
+    pub runner: Option<crate::repair_job::RunnerSection>,
 }
 
 /// What a repair of a repository may do, with the defaults filled in.
@@ -58,6 +60,8 @@ pub struct RepairConfig {
     pub allow_gitea: bool,
     /// The repair with a model, when configured.
     pub model: Option<crate::model_repair_decide::ModelRepairConfig>,
+    /// Where the repair runs.
+    pub runner: crate::repair_job::RepairRunner,
 }
 
 impl RepairSection {
@@ -85,6 +89,14 @@ impl RepairSection {
                 "the repair of {repo:?} has a zero limit; remove the section to turn repair off"
             ));
         }
+        let model = self.model.as_ref().map(|m| m.config(repo)).transpose()?;
+        let timeout_secs = self.timeout_secs.unwrap_or(600);
+        // The regeneration and the fast check, and the model's run.
+        let budget = 2 * timeout_secs + model.as_ref().map_or(0, |m| m.timeout_secs);
+        let runner = match &self.runner {
+            Some(r) => r.config(repo, model.is_some(), budget)?,
+            None => crate::repair_job::RepairRunner::Local,
+        };
         Ok(RepairConfig {
             regenerable: self.regenerable.clone(),
             regenerate: self.regenerate.clone(),
@@ -92,10 +104,11 @@ impl RepairSection {
             attempts_per_head: self.attempts_per_head.unwrap_or(2),
             per_pull_per_day: self.per_pull_per_day.unwrap_or(3),
             per_day: self.per_day.unwrap_or(10),
-            timeout_secs: self.timeout_secs.unwrap_or(600),
+            timeout_secs,
             on_gitea: false,
             allow_gitea: self.allow_gitea.unwrap_or(false),
-            model: self.model.as_ref().map(|m| m.config(repo)).transpose()?,
+            model,
+            runner,
         })
     }
 }
