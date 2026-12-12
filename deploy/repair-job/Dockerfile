@@ -7,6 +7,10 @@
 # the Job mounts at run time. The Job runs it as 65532 with a read-only root file system; the
 # working copy, the homes and the caches are emptyDirs.
 #
+# The base images and the claude CLI are pinned by version only, so that this example builds as
+# written; musl-tools comes from the Debian mirror unpinned. For production, pin the base images
+# by digest and the CLI by a lock file (see README.md, "Pin every input for production").
+#
 # Build from the repository's root:
 #   docker build -f deploy/repair-job/Dockerfile -t shop-repair:1 .
 

@@ -23,6 +23,22 @@ docker build -f deploy/repair-job/Dockerfile -t registry.example/acme/shop-repai
 docker push registry.example/acme/shop-repair:1   # then use …@sha256:<digest> in the config
 ```
 
+**Pin every input for production.** The example names its base images and the claude CLI by
+version (`rust:1.100.1-bookworm`, `node:22.22-bookworm-slim`, `@anthropic-ai/claude-code@2.1.322`)
+so that it builds as written, but a tag can be moved and the Debian packages it installs are
+whatever the mirror serves that day. For an image you run, name each base image by digest and
+keep the digests up to date with a tool such as Renovate or Dependabot:
+
+```sh
+docker buildx imagetools inspect docker.io/library/rust:1.100.1-bookworm   # prints Digest: sha256:…
+# then: FROM docker.io/library/rust:1.100.1-bookworm@sha256:<that digest>
+```
+
+Install the claude CLI from a lock file (`npm ci` with a committed `package-lock.json`, whose
+integrity hashes npm checks) rather than by version alone, and build from a pinned lineworker
+release. The Job's own `image` must be named by digest too (`…@sha256:<digest>`), so that what
+runs is exactly what was built.
+
 For another repository, start from the image its CI uses and keep the last stage's `COPY` lines,
 `ENV` and `USER`. Whoever can push this image runs code next to the model's credential: keep its
 registry as tightly controlled as the cluster.
