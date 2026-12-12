@@ -37,7 +37,7 @@ one into a class, without a model:
 | Conflict | the branch cannot merge | hands it over (conflict repair is planned) |
 | Not queued | green, but nobody queued it | queues it (GitHub auto-merge; other queues, such as `gitea-mq`, as optional adapters) |
 | Unresolved threads, not reviewed | green, but threads of a review bot you named are open, or (when configured) its author left no code-review marker | hands it over |
-| Moving, skipped | running checks, drafts, `WIP:`, a person's open "request changes", release pull requests | leaves it alone |
+| Moving, skipped | running checks, drafts, `WIP:`, a person's open "request changes", release pull requests (titles and labels of the usual release tools; configurable with `release_titles` and `release_labels`) | leaves it alone |
 
 A pull request is acted on only after it has stayed in one class for a while (`quiet_secs`, 10 minutes by default) with no new commit and no comment from its author. lineworker checks the default branch first, so that one broken `main` is not mistaken for many broken pull
 requests, and it reports commits that reached the default branch without going through the queue.
