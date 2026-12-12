@@ -37,6 +37,7 @@ fn a_pull_request_is_read_with_its_history() {
         comments: &comments,
         base_moved_at: 1,
         queue: Queue::NotQueued,
+        gitea_mq: false,
     });
     assert_eq!(
         (pr.number, pr.author.as_str(), pr.head.as_str()),
@@ -76,6 +77,7 @@ fn a_pull_request_is_read_with_its_history() {
         comments: &json!([]),
         base_moved_at: 1,
         queue: Queue::NotQueued,
+        gitea_mq: false,
     });
     assert_eq!(pr.mergeable, Mergeable::Clean);
     assert!(!pr.changes_requested);
@@ -118,6 +120,7 @@ fn queue(
         &timeline,
         "abc",
         parse_rfc3339(HEAD_AT).unwrap(),
+        true,
     )
 }
 
@@ -304,7 +307,7 @@ fn the_queue_s_own_statuses_do_not_keep_a_pull_request_from_being_green() {
 #[test]
 fn a_head_the_queue_already_passed_is_ready_to_merge() {
     let head_commit = json!({"commit": {"committer": {"date": "2026-11-19T05:00:00Z"}}});
-    let read = |state: &str| {
+    let read = |state: &str, configured: bool| {
         let combined = json!({"statuses": [
             {"context": "gitea-mq", "status": state, "updated_at": "2026-11-19T06:00:00Z"}]});
         pull_request(PullData {
@@ -316,9 +319,46 @@ fn a_head_the_queue_already_passed_is_ready_to_merge() {
             comments: &json!([]),
             base_moved_at: 1,
             queue: Queue::NotQueued,
+            gitea_mq: configured,
         })
         .merge_ready
     };
-    assert!(read("success"));
-    assert!(!read("failure"));
+    assert!(read("success", true));
+    assert!(!read("failure", true));
+    // Without `merge_queue = "gitea-mq"` the status is an ordinary check.
+    assert!(!read("success", false));
+}
+
+#[test]
+fn gitea_mq_statuses_and_comments_are_read_only_where_it_is_configured() {
+    let pending = json!({"statuses": [
+        {"context": "gitea-mq", "status": "pending", "updated_at": "2026-11-19T05:30:00Z"}]});
+    let removed = json!([{"body": "Removed from merge queue: new commits",
+        "created_at": "2026-11-19T05:40:00Z"}]);
+    let read = |statuses: &serde_json::Value, comments: &serde_json::Value, mq: bool| {
+        queue_state(
+            statuses,
+            comments,
+            &json!([]),
+            "abc",
+            parse_rfc3339(HEAD_AT).unwrap(),
+            mq,
+        )
+    };
+    assert!(matches!(
+        read(&pending, &json!([]), true),
+        Queue::Queued { .. }
+    ));
+    assert_eq!(read(&pending, &json!([]), false), Queue::NotQueued);
+    assert!(matches!(
+        read(&json!({}), &removed, true),
+        Queue::Removed { .. }
+    ));
+    assert_eq!(read(&json!({}), &removed, false), Queue::NotQueued);
+    // A scheduled merge is Gitea's own, whatever the queue.
+    let scheduled = json!([{"type": "pull_scheduled_merge", "created_at": "2026-11-19T05:01:00Z"}]);
+    assert!(matches!(
+        queue_state(&json!({}), &json!([]), &scheduled, "abc", 0, false),
+        Queue::Queued { .. }
+    ));
 }

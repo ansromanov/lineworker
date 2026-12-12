@@ -105,6 +105,8 @@ fn main() -> ExitCode {
                         ForgeKind::Gitea
                     },
                     &config,
+                    repo,
+                    &forge[2..],
                 )?;
                 Ok((forge, config.for_repository(repo)))
             })();
@@ -160,7 +162,7 @@ fn adapter_for(
         // The default GitHub or Gitea of the environment.
         return match (kind, legacy_app) {
             (ForgeKind::GitHub, Some(app)) => with_app(app, None, &repo.name),
-            _ => adapter(kind, file).map(Some),
+            _ => adapter(kind, file, &repo.name, &repo.forge).map(Some),
         };
     };
     match kind {
@@ -197,7 +199,9 @@ fn adapter_for(
                 None => std::env::var("GITEA_TOKEN").ok(),
             };
             Ok(Some(Box::new(
-                Gitea::new(&url, token).with_account(section.account.clone()),
+                Gitea::new(&url, token)
+                    .with_account(section.account.clone())
+                    .with_gitea_mq(gitea_mq(file, &repo.name, &repo.forge)),
             )))
         }
     }
@@ -261,7 +265,17 @@ fn with_app(app: &App, api: Option<&str>, repo: &str) -> Result<Option<Box<dyn A
     }))
 }
 
-fn adapter(kind: ForgeKind, file: &File) -> Result<Box<dyn Adapter>, String> {
+/// Whether `repo`, on the forge named `forge`, is configured with `merge_queue = "gitea-mq"`.
+fn gitea_mq(file: &File, repo: &str, forge: &str) -> bool {
+    file.for_repository_on(repo, forge).queue_enabled
+}
+
+fn adapter(
+    kind: ForgeKind,
+    file: &File,
+    repo: &str,
+    forge: &str,
+) -> Result<Box<dyn Adapter>, String> {
     Ok(match kind {
         ForgeKind::GitHub => {
             let token = std::env::var("GITHUB_TOKEN")
@@ -275,7 +289,11 @@ fn adapter(kind: ForgeKind, file: &File) -> Result<Box<dyn Adapter>, String> {
             let url =
                 std::env::var("GITEA_URL").map_err(|_| "Gitea needs GITEA_URL".to_string())?;
             let account = file.gitea.as_ref().and_then(|g| g.account.clone());
-            Box::new(Gitea::new(&url, std::env::var("GITEA_TOKEN").ok()).with_account(account))
+            Box::new(
+                Gitea::new(&url, std::env::var("GITEA_TOKEN").ok())
+                    .with_account(account)
+                    .with_gitea_mq(gitea_mq(file, repo, forge)),
+            )
         }
     })
 }

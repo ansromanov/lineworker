@@ -5,8 +5,9 @@
 //! lineworker's own markers) and the time of the head commit. Per repository: the required
 //! checks of the default branch (from its protection) and its recent commits.
 //!
-//! The merge queue is `gitea-mq`: a pull request is queued while its `gitea-mq` status is
-//! pending or a merge is scheduled, and removed when the queue says so in a comment. Limits
+//! The merge queue is `gitea-mq`, read only for a repository configured with
+//! `merge_queue = "gitea-mq"` (elsewhere its statuses are ordinary checks): a pull request is
+//! queued while its `gitea-mq` status is pending or a merge is scheduled, and removed when the queue says so in a comment. Limits
 //! of this version: an infrastructure failure is told from the status description only
 //! ("Failing after 1s", "Has been cancelled"), logs are not read; reading the protection needs
 //! admin rights, without them every check counts as required.
@@ -31,6 +32,9 @@ pub struct Gitea {
     token: Option<String>,
     /// The account named in the configuration, for a token that cannot read `/user`.
     account: Option<String>,
+    /// The repository is configured with `merge_queue = "gitea-mq"`: only then are its statuses
+    /// and comments read as a queue; otherwise they are ordinary checks and comments.
+    gitea_mq: bool,
     agent: ureq::Agent,
 }
 
@@ -46,6 +50,7 @@ impl Gitea {
             api: format!("{}/api/v1", url.trim_end_matches('/')),
             token: token.filter(|t| !t.trim().is_empty()),
             account: None,
+            gitea_mq: false,
             agent,
         }
     }
@@ -54,6 +59,13 @@ impl Gitea {
     /// read `/user`.
     pub fn with_account(mut self, account: Option<String>) -> Gitea {
         self.account = account;
+        self
+    }
+
+    /// Whether the repository read through this client queues through `gitea-mq`
+    /// (`merge_queue = "gitea-mq"`).
+    pub fn with_gitea_mq(mut self, on: bool) -> Gitea {
+        self.gitea_mq = on;
         self
     }
 
@@ -194,17 +206,18 @@ impl Forge for Gitea {
                 me: Some(me.as_str()),
                 detail: &detail,
                 head_commit: &head_commit,
-                queue: queue_state(&status, &comments, &timeline, head, head_at),
+                queue: queue_state(&status, &comments, &timeline, head, head_at, self.gitea_mq),
                 checks: checks(&status, &required),
                 reviews: &Value::Array(reviews),
                 comments: &comments,
                 base_moved_at,
+                gitea_mq: self.gitea_mq,
             }));
         }
         Ok(Snapshot {
             repo: repo.to_string(),
             default_branch,
-            can_queue: queue_guarded(&required),
+            can_queue: self.gitea_mq && queue_guarded(&required),
             warnings: vec![],
             pulls,
             main: MainInput {
@@ -346,13 +359,16 @@ fn changes_requested(reviews: &Value) -> bool {
 }
 
 /// Where the pull request is with respect to `gitea-mq`. `statuses` is the combined status of
-/// the head, `comments` the comments and `timeline` the timeline of the pull request.
+/// the head, `comments` the comments and `timeline` the timeline of the pull request. Without
+/// `gitea_mq` (the repository is not configured with it) the queue's status and its removal
+/// comments are not read; a scheduled merge is Gitea's own and counts either way.
 pub fn queue_state(
     statuses: &Value,
     comments: &Value,
     timeline: &Value,
     head: &str,
     head_pushed_at: Time,
+    gitea_mq: bool,
 ) -> Queue {
     let all = || statuses["statuses"].as_array().into_iter().flatten();
     let state = |s: &Value| {
@@ -362,8 +378,9 @@ pub fn queue_state(
             .map(str::to_string)
     };
     let at = |v: &Value, key: &str| v[key].as_str().and_then(parse_rfc3339).unwrap_or(0);
-    if let Some(s) =
-        all().find(|s| s["context"] == "gitea-mq" && state(s).as_deref() == Some("pending"))
+    if gitea_mq
+        && let Some(s) =
+            all().find(|s| s["context"] == "gitea-mq" && state(s).as_deref() == Some("pending"))
     {
         return Queue::Queued {
             since: at(s, "updated_at"),
@@ -393,7 +410,7 @@ pub fn queue_state(
         })
         .max_by_key(|c| at(c, "created_at"))
         .filter(|c| at(c, "created_at") >= head_pushed_at);
-    let Some(c) = removal else {
+    let Some(c) = removal.filter(|_| gitea_mq) else {
         return Queue::NotQueued;
     };
     let text = c["body"].as_str().unwrap_or_default().to_lowercase();
@@ -450,6 +467,8 @@ pub struct PullData<'a> {
     pub comments: &'a Value,
     pub queue: Queue,
     pub base_moved_at: Time,
+    /// The repository queues through `gitea-mq` (see [`Gitea::with_gitea_mq`]).
+    pub gitea_mq: bool,
 }
 
 pub fn pull_request(d: PullData<'_>) -> PullRequest {
@@ -492,10 +511,10 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
         },
         // A scheduled merge waits for `gitea-mq` (see `queue_guarded`), unless the queue
         // already passed this head: then Gitea would merge at once.
-        merge_ready: d
-            .checks
-            .iter()
-            .any(|c| is_queue_status(&c.name) && c.state == CheckState::Success),
+        merge_ready: d.gitea_mq
+            && d.checks
+                .iter()
+                .any(|c| is_queue_status(&c.name) && c.state == CheckState::Success),
         checks: d.checks,
         queue: d.queue,
         last_author_comment_at: comments
