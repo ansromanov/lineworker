@@ -331,8 +331,8 @@ session) is repaired when `repair_decision` (`src/repair_decide.rs`, pure) allow
 - after `per_pull_per_day` repairs of the pull request or `per_day` of the repository within 24
   hours, the hand-off with "the repairs of the day are spent". `per_day` counts the `repair`
   markers on the repository's **open** pull requests: a repair on a pull request closed since is
-  not counted, and there is no limit across repositories or the whole installation yet
-  ([#153](https://github.com/ansromanov/lineworker/issues/153)).
+  not counted. The limit across repositories (`[model] repairs_per_day`) counts model repairs
+  only: a repair without a model costs nothing.
 
 The attempt (`src/repair.rs`, through the `Workspace` trait of `src/workspace.rs`; the local
 implementation drives the `git` binary in a fresh temporary directory, removed afterwards):
@@ -431,7 +431,47 @@ is told as before), a pull request whose author a subscription does not serve
 (`ModelSection::permits`), a head it pushed from, a head handed to a person, a head the model
 said it could not resolve (then: the hand-off), and spent limits (`attempts_per_head`, then the
 hand-off; `per_pull_per_day` and `per_day`, then the hand-off "the repairs of the day are
-spent"). A usage limit holds every model run (below).
+spent"; then `[model] repairs_per_day`, the same hand-off, see
+[A daily limit across repositories](#a-daily-limit-across-repositories)). A usage limit holds
+every model run (below).
+
+**A daily limit across repositories.** `per_day` counts the markers on one repository's open
+pull requests, so every repository spends its own budget and a repair on a pull request that
+was closed since is forgotten. `[model] repairs_per_day` caps the model repairs (both cases)
+of the whole installation, every repository and forge, within 24 hours (rolling, like
+`per_day`). It is counted in the state store
+([ADR 0001](adr/0001-planner-executor-state.md)), not in markers, so closing and reopening a
+pull request does not give a run back:
+
+```toml
+[model]
+repairs_per_day = 20                          # unset (the default): no such limit
+store_file = "/var/lib/lineworker/store.tsv"  # required with repairs_per_day
+```
+
+- A model run is recorded in the store when the executor returns from it and it started: a
+  pushed, a failed and an unresolved run all count, and so does one that stopped at a usage
+  limit. A run left out for a configuration problem (a credential that cannot be read, a Job
+  runner outside a cluster) never started and is not counted; recording before the start would
+  let such a problem, retried every pass, spend the installation's budget. The price: a run cut
+  off with lineworker's process (killed while the model works) is not recorded.
+- Before each repository the pass reads what is left; a model repair planned earlier in the
+  same pass counts too. When nothing is left, the pull request is handed to a person with "the
+  repairs of the day are spent", as for `per_day`.
+- The repair without a model is not counted: it costs nothing.
+- Fail closed: when the store cannot be read, no model repair starts and nothing is written to
+  the pull requests (they wait, as for a usage limit); the run reports it once and fails. A run
+  the store cannot record is a failure of that repository's pass.
+- The file (`src/store.rs`, `FileStore`) holds one `key<TAB>time` line per use. Every record
+  rewrites it through a temporary file beside it (mode 0600, synced, then renamed), keeping only
+  the last 24 hours, so it stays small. A missing file is an empty store (the first run); its
+  directory must exist. A line that cannot be read (torn or edited) is left out. It holds no
+  secret, only keys such as `model_repair` and `acme/shop#7:writes` with times.
+- One lineworker per file: two processes writing it at once can lose a use. A CronJob needs
+  `concurrencyPolicy: Forbid` and a volume that survives runs (a PersistentVolumeClaim) mounted
+  where `store_file` points; with an `emptyDir` every run starts from an empty store and the
+  limit holds only within one pass. `serve` needs the same volume to keep the count across a
+  restart.
 
 **The attempt** (`src/model_repair.rs`, through the `Workspace` trait and a `ModelRunner`):
 
@@ -1224,12 +1264,13 @@ repositories still use `GITEA_TOKEN`. `lineworker scan` reads no configuration f
   Built for the repair without a model, as `[repository.repair]` keys counted from the `repair`
   markers on the pull requests (so a restart forgets nothing): `attempts_per_head` (2),
   `per_pull_per_day` (3) and `per_day` (10, over the repository's open pull requests only: a
-  repair on a pull request that was closed since is not counted; no limit across repositories
-  yet, [#153](https://github.com/ansromanov/lineworker/issues/153)).
+  repair on a pull request that was closed since is not counted).
 - A time limit and a turn limit on every run. Built for the repair with a model, as
   `[repository.repair.model]` keys counted from the `model-repair` markers: `attempts_per_head`
   (1), `per_pull_per_day` (2), `per_day` (5, open pull requests only), `max_turns` (20),
-  `timeout_secs` (900), `max_diff_bytes` (60000).
+  `timeout_secs` (900), `max_diff_bytes` (60000). Across every repository and forge, closed pull
+  requests included: `[model] repairs_per_day` (no limit by default), counted in the state store
+  (`store_file`), see [A daily limit across repositories](#a-daily-limit-across-repositories).
 - When the model reports a usage limit, nothing starts until the reset time it reports (built;
   one hour when it cannot be read).
 - With a subscription, no run starts above configured shares of the five-hour and weekly limits,
@@ -1285,6 +1326,10 @@ auth = "api_key"                  # the default: ANTHROPIC_API_KEY, or the key i
 # auth = "subscription"
 # personal_use = true             # required: you state it is individual use
 # subscription_authors = ["me"]   # required: only these authors' pull requests use it
+
+# Optional: model repairs across every repository within 24 hours, counted in a file.
+# repairs_per_day = 20
+# store_file = "/var/lib/lineworker/store.tsv"
 ```
 
 The configuration is checked at start: `subscription` without `personal_use = true` or without
@@ -1308,9 +1353,9 @@ examples in `deploy/`.
 without a model, and other conflicts with Claude Code headless, where the repository opts in;
 failing checks are handed over (their repair with a model is the next step of #34). The repair
 with a model was not run against a real model yet. The budgets of a repository's repairs are
-counted over its open pull requests only, with no limit across repositories or the installation
-and no shares of a subscription's five-hour and weekly limits
-([#153](https://github.com/ansromanov/lineworker/issues/153)); a usage-limit reset seen in one
+counted over its open pull requests only; the model repairs of the whole installation can be
+capped with `[model] repairs_per_day` (a file store, one process per file), and there are no
+shares of a subscription's five-hour and weekly limits; a usage-limit reset seen in one
 repository holds the others only within one process. The model and the fast check run as
 lineworker's own user, in its working copy, with no isolation beyond Claude Code's
 `--restricted` mode and the scrubbed environment; a Kubernetes Job per attempt is built

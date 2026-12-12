@@ -105,7 +105,7 @@ fn a_dry_run_never_reaches_the_executor_or_the_store() {
         out.report
     );
     assert!(exec.got.borrow().is_empty());
-    assert_eq!(store.used("acme/shop#7:writes", 0), 0);
+    assert_eq!(store.used("acme/shop#7:writes", 0), Ok(0));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn an_applied_run_hands_the_plan_to_the_executor_and_records_it() {
         "{}",
         out.report
     );
-    assert_eq!(store.used("acme/shop#7:writes", LATER), 1);
+    assert_eq!(store.used("acme/shop#7:writes", LATER), Ok(1));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn a_refusal_is_a_failure_and_is_not_recorded() {
         "{}",
         out.report
     );
-    assert_eq!(store.used("acme/shop#7:writes", 0), 0);
+    assert_eq!(store.used("acme/shop#7:writes", 0), Ok(0));
 }
 
 #[test]

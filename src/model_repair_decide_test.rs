@@ -16,6 +16,7 @@ fn facts() -> ModelFacts<'static> {
         runs_today: 0,
         blocked_until: None,
         gitea_unverified: false,
+        portfolio: Portfolio::Off,
     }
 }
 
@@ -557,4 +558,53 @@ fn a_log_problem_names_its_own_reason_for_the_hand_off() {
     ] {
         assert_eq!(problem.hand_reason(), want, "{problem:?}");
     }
+}
+
+#[test]
+fn the_limit_across_repositories_hands_over_when_spent_and_holds_when_unreadable() {
+    let c = config();
+    let with = |portfolio| ModelFacts {
+        portfolio,
+        ..facts()
+    };
+    let decide =
+        |f: &ModelFacts<'_>| model_repair_decision(&conflict(), &c, Case::Conflict, None, T, f);
+    assert_eq!(decide(&with(Portfolio::Off)), ModelDecision::Repair);
+    assert_eq!(decide(&with(Portfolio::Left(1))), ModelDecision::Repair);
+    assert_eq!(
+        decide(&with(Portfolio::Left(0))),
+        ModelDecision::Skip(ModelSkip::DayBudgetSpent)
+    );
+    assert_eq!(
+        decide(&with(Portfolio::Unreadable)),
+        ModelDecision::Skip(ModelSkip::StoreUnreadable)
+    );
+    // What hands a pull request over without spending anything still does.
+    let mut spent = conflict();
+    spent
+        .history
+        .model_repairs
+        .push(record(&spent.head, None, None, T - 10));
+    assert_eq!(
+        model_repair_decision(
+            &spent,
+            &c,
+            Case::Conflict,
+            None,
+            T,
+            &with(Portfolio::Unreadable)
+        ),
+        ModelDecision::Skip(ModelSkip::AttemptsSpent)
+    );
+}
+
+#[test]
+fn the_portfolio_is_what_is_left_of_the_limit() {
+    assert_eq!(portfolio(None, Err("broken".into())), Portfolio::Off);
+    assert_eq!(portfolio(Some(3), Ok(1)), Portfolio::Left(2));
+    assert_eq!(portfolio(Some(3), Ok(7)), Portfolio::Left(0));
+    assert_eq!(
+        portfolio(Some(3), Err("broken".into())),
+        Portfolio::Unreadable
+    );
 }

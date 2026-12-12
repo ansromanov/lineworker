@@ -1,0 +1,113 @@
+//! The store in a file: it survives a new instance (a restart), keeps only a day, reads past
+//! a broken line and fails closed when the file cannot be read.
+
+use super::*;
+
+const T: Time = 1_800_000_000;
+
+/// A fresh directory for one test, and the store file's path in it.
+fn place(name: &str) -> (PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("lineworker-store-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("store.tsv").to_str().unwrap().to_string();
+    (dir, file)
+}
+
+#[test]
+fn a_use_survives_a_new_instance_and_a_missing_file_is_empty() {
+    let (dir, file) = place("persist");
+    assert_eq!(FileStore::new(&file).used("k", 0), Ok(0));
+    FileStore::new(&file).record("k", T).unwrap();
+    FileStore::new(&file).record("k", T + 10).unwrap();
+    FileStore::new(&file).record("other", T + 10).unwrap();
+    let again = FileStore::new(&file);
+    assert_eq!(again.used("k", 0), Ok(2));
+    assert_eq!(again.used("k", T + 5), Ok(1));
+    assert_eq!(again.used("missing", 0), Ok(0));
+    assert!(
+        !dir.join("store.tmp").exists(),
+        "the temporary file is renamed"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_record_keeps_only_the_last_day() {
+    let (dir, file) = place("prune");
+    let s = FileStore::new(&file);
+    s.record("k", T).unwrap();
+    s.record("k", T + 3600).unwrap();
+    s.record("k", T + DAY).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        text,
+        format!("k\t{}\nk\t{}\n", T + 3600, T + DAY),
+        "the use of a day ago is dropped"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_broken_or_torn_line_is_left_out() {
+    let (dir, file) = place("corrupt");
+    // A good line, junk, an empty key, a bad time, bytes that are not UTF-8, and a last line
+    // without its newline.
+    let bytes = [
+        format!("k\t{T}\nnot a line\n\t{T}\nk\tsoon\n").into_bytes(),
+        vec![0xff, 0xfe, b'\n'],
+        format!("k\t{}", T + 1).into_bytes(),
+    ]
+    .concat();
+    std::fs::write(&file, bytes).unwrap();
+    let s = FileStore::new(&file);
+    assert_eq!(s.used("k", 0), Ok(2));
+    s.record("k", T + 2).unwrap();
+    assert_eq!(s.used("k", 0), Ok(3));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("k\t{T}\nk\t{}\nk\t{}\n", T + 1, T + 2),
+        "a record rewrites only the lines it could read"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_that_cannot_be_read_or_written_is_an_error() {
+    let (dir, file) = place("unreadable");
+    // A directory where the file should be: neither readable as a file nor replaceable.
+    std::fs::create_dir(&file).unwrap();
+    let s = FileStore::new(&file);
+    let e = s.used("k", 0).unwrap_err();
+    assert!(e.contains("cannot read the store"), "{e}");
+    assert!(s.record("k", T).is_err());
+    // A directory that does not exist: nothing to read yet, and the first record fails.
+    let gone = FileStore::new(dir.join("no/such/dir/store.tsv").to_str().unwrap());
+    assert_eq!(gone.used("k", 0), Ok(0));
+    assert!(gone.record("k", T).unwrap_err().contains("cannot write"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_key_with_a_tab_or_a_newline_is_refused() {
+    let (dir, file) = place("key");
+    let s = FileStore::new(&file);
+    for key in ["a\tb", "a\nb", ""] {
+        assert!(s.record(key, T).is_err(), "{key:?}");
+    }
+    assert!(!std::path::Path::new(&file).exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_file_is_readable_by_its_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = place("mode");
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    FileStore::new(&file).record("k", T).unwrap();
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    std::fs::remove_dir_all(dir).unwrap();
+}
