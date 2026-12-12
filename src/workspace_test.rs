@@ -7,7 +7,6 @@ use crate::act::{Write, Writer};
 use crate::process::{TAIL, Tail};
 use crate::repair::{Task, run};
 use crate::repair_decide::RepairSection;
-use std::time::Instant;
 
 #[test]
 fn the_token_goes_only_into_the_environment_of_git_and_is_redacted() {
@@ -469,7 +468,7 @@ fn a_command_s_background_processes_neither_hold_the_run_nor_outlive_it() {
     let mut ws = LocalGit::new().unwrap();
     let sh = |s: &str| vec!["sh".to_string(), "-c".to_string(), s.to_string()];
     // It exits at once, leaving a process that holds its output open.
-    let started = Instant::now();
+    let started = std::time::Instant::now();
     let ran = ws
         .run(
             &sh("sleep 30 & echo $! > bg.pid; echo done"),
@@ -488,7 +487,7 @@ fn a_command_s_background_processes_neither_hold_the_run_nor_outlive_it() {
         "the background process outlived the command"
     );
     // It runs past its timeout with a background process: both are killed.
-    let started = Instant::now();
+    let started = std::time::Instant::now();
     let ran = ws
         .run(
             &sh("sleep 30 & echo $! > bg2.pid; sleep 30"),
