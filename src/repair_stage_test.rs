@@ -283,6 +283,12 @@ impl crate::model_run::ModelRunner for Answers {
     }
 }
 
+/// A working copy without the model's credential.
+fn clean(dir: &std::path::Path) -> Result<Option<String>, String> {
+    assert_eq!(dir, std::path::Path::new("/work"));
+    Ok(None)
+}
+
 fn answers(answer: &'static str) -> Answers {
     Answers {
         answer,
@@ -297,7 +303,7 @@ fn the_model_stage_runs_the_model_on_the_fetched_conflict_and_judges_its_answer(
     let log: Log = Rc::default();
     let fetched = fetch(&mut Fake::new(&log), None, &t);
     let runner = answers("done\nLINEWORKER: RESOLVED");
-    let state = model(&Fake::new(&log), &runner, &t, fetched.clone(), T);
+    let state = model(&Fake::new(&log), &runner, &t, fetched.clone(), T, &clean);
     assert!(state.outcome.is_none(), "{:?}", state.outcome);
     assert!(ready(&state, &t));
     assert!(runner.prompts.borrow()[0].contains("<<<<<<<"));
@@ -308,6 +314,7 @@ fn the_model_stage_runs_the_model_on_the_fetched_conflict_and_judges_its_answer(
         &t,
         fetched.clone(),
         T,
+        &clean,
     );
     assert!(
         matches!(state.outcome, Some(JobOutcome::Unresolved { .. })),
@@ -318,7 +325,7 @@ fn the_model_stage_runs_the_model_on_the_fetched_conflict_and_judges_its_answer(
     // A credential that cannot be read is a problem of the configuration.
     let mut broken = answers("LINEWORKER: RESOLVED");
     broken.ready = Err("cannot read the model credential".into());
-    let state = model(&Fake::new(&log), &broken, &t, fetched.clone(), T);
+    let state = model(&Fake::new(&log), &broken, &t, fetched.clone(), T, &clean);
     assert!(matches!(
         state.outcome,
         Some(JobOutcome::Unauthenticated { .. })
@@ -331,9 +338,38 @@ fn the_model_stage_runs_the_model_on_the_fetched_conflict_and_judges_its_answer(
         why: "x".into(),
     });
     let runner = answers("LINEWORKER: RESOLVED");
-    let state = model(&Fake::new(&log), &runner, &t, ended, T);
+    let state = model(&Fake::new(&log), &runner, &t, ended, T, &clean);
     assert!(runner.prompts.borrow().is_empty());
     assert!(matches!(state.outcome, Some(JobOutcome::Failed { .. })));
+}
+
+#[test]
+fn a_model_that_left_its_credential_in_the_working_copy_returns_nothing() {
+    let t = task(Case::Conflict, true);
+    let log: Log = Rc::default();
+    let fetched = fetch(&mut Fake::new(&log), None, &t);
+    let runner = answers("done\nLINEWORKER: RESOLVED");
+    let leaked = |_: &std::path::Path| Ok(Some("docs/notes.txt".to_string()));
+    let state = model(&Fake::new(&log), &runner, &t, fetched.clone(), T, &leaked);
+    match &state.outcome {
+        Some(JobOutcome::Unresolved { why }) => {
+            assert!(
+                why.contains("credential") && why.contains("docs/notes.txt"),
+                "{why}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!ready(&state, &t));
+    // The scan itself failing fails the attempt too.
+    let broken = |_: &std::path::Path| Err("cannot read /work/x".to_string());
+    let state = model(&Fake::new(&log), &runner, &t, fetched, T, &broken);
+    assert!(
+        matches!(state.outcome, Some(JobOutcome::Failed { ref stage, .. }) if stage == "model"),
+        "{:?}",
+        state.outcome
+    );
+    assert!(!ready(&state, &t));
 }
 
 #[test]
@@ -486,6 +522,63 @@ fn finish_reports_an_attempt_that_ended_or_failed_without_a_bundle() {
 }
 
 #[test]
+fn a_result_with_thousands_of_files_and_the_largest_bundle_stays_within_the_bound() {
+    // Paths that JSON escapes to six bytes a character, and more of them than are shown.
+    let path = |i: usize| format!("{i}/{}", "\u{1}".repeat(5_000));
+    let files: Vec<String> = (0..5_000).map(path).collect();
+    let r = JobResult {
+        version: crate::repair_job::TASK_VERSION,
+        outcome: JobOutcome::Unfit {
+            files: files.clone(),
+        },
+        files,
+        check: Some((false, format!("{}\n", "\u{1}".repeat(100_000)).repeat(50))),
+        report: Some(ModelReport {
+            model: "\u{1}".repeat(100_000),
+            subtype: "\u{1}".repeat(100_000),
+            result: format!("{}\nLINEWORKER: RESOLVED", "\u{1}".repeat(100_000)),
+            ..ModelReport::default()
+        }),
+        bundle: Some(STANDARD.encode(vec![0xff; MAX_BUNDLE_BYTES])),
+    };
+    let line = result_line(&r);
+    assert!(
+        line.len() <= MAX_RESULT_BYTES,
+        "{} > {MAX_RESULT_BYTES}",
+        line.len()
+    );
+    let back = parse_result(&line, MAX_RESULT_BYTES).unwrap();
+    let shown = |files: &[String]| {
+        assert!(files.len() <= 51, "{}", files.len());
+        assert!(
+            files[..files.len() - 1]
+                .iter()
+                .all(|f| f.chars().count() <= 201)
+        );
+        assert_eq!(
+            files.last().unwrap(),
+            &format!("…and {} more", 5_000 - (files.len() - 1))
+        );
+        assert!(files[0].starts_with("0/") && files[0].ends_with('…'));
+    };
+    shown(&back.files);
+    let JobOutcome::Unfit { files } = &back.outcome else {
+        panic!("{:?}", back.outcome)
+    };
+    shown(files);
+    assert_eq!(back.bundle, r.bundle);
+    // A short list is kept as it is.
+    let mut few = r.clone();
+    few.files = vec!["Cargo.lock".into(), "src/lib.rs".into()];
+    few.outcome = JobOutcome::Unfit {
+        files: few.files.clone(),
+    };
+    let back = parse_result(&result_line(&few), MAX_RESULT_BYTES).unwrap();
+    assert_eq!(back.files, few.files);
+    assert_eq!(back.outcome, few.outcome);
+}
+
+#[test]
 fn the_result_is_one_bounded_line_without_secrets_that_reads_back() {
     let mut report = ModelReport {
         result: format!("{}\nLINEWORKER: RESOLVED", "x".repeat(100_000)),
@@ -546,12 +639,15 @@ fn the_stages_repair_a_conflict_on_real_git_and_return_a_bundle_git_accepts() {
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let open = |stage: &str| LocalGit::at(&work, &root.join(format!("home-{stage}"))).unwrap();
-    let state = fetch(&mut open("fetch"), None, &t);
+    // Each stage reads only its own part of the task, as the manifest gives it.
+    let part = |stage: &str| crate::repair_job::stage_task(&t, stage);
+    let state = fetch(&mut open("fetch"), None, &part("fetch"));
     assert!(state.outcome.is_none(), "{:?}", state.outcome);
-    assert!(ready(&state, &t));
-    let out = commands(&mut open("commands"), &t, true);
+    assert!(ready(&state, &part("fetch")));
+    let out = commands(&mut open("commands"), &part("commands"), true);
     assert!(out.check.as_ref().unwrap().ok, "{out:?}");
-    let r = finish(&mut open("finish"), &t, &state, &out);
+    assert!(out.regenerate.as_ref().unwrap().ok, "{out:?}");
+    let r = finish(&mut open("finish"), &part("finish"), &state, &out);
     let JobOutcome::Ready { commit } = &r.outcome else {
         panic!("{:?}", r.outcome);
     };

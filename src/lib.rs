@@ -48,6 +48,7 @@ pub mod repair_job;
 pub mod repair_stage;
 pub mod retry;
 pub mod scan;
+pub mod secret_scan;
 pub mod serve;
 pub mod stats;
 pub mod stats_view;

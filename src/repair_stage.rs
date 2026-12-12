@@ -6,10 +6,13 @@
 //!   It reads the attempt's read token from its mounted file, if there is one, and gives it to
 //!   git only through git's environment ([`Remote::auth_env`]), never argv or a URL.
 //! - `model` runs the model on the prepared conflict or the failed checks' logs, with the
-//!   credential of its mounted file, through [`ModelRunner`] (Claude Code `--restricted`, no
-//!   shell), and judges the answer as a repair in lineworker's process does.
+//!   credential of its mounted file, through [`ModelRunner`] (Claude Code `--restricted`: no
+//!   shell, file tools confined to the working copy), and judges the answer as a repair in
+//!   lineworker's process does. A model that left its credential in any file of the working copy
+//!   returns nothing ([`crate::secret_scan`]).
 //! - `commands` runs the pull request's code: the regeneration and the fast check. It reads one
-//!   file, whether it should run at all, and no credential or state.
+//!   file, whether it should run at all, and no credential or state; its task holds only the
+//!   commands and their limit ([`crate::repair_job::stage_task`]).
 //! - `finish` commits what the commands left and prints the one result line ([`result_line`]),
 //!   with a `git bundle` of the commit. It pushes nothing and decides nothing lineworker does
 //!   not decide again: lineworker checks the bundle in its own working copy before it pushes.
@@ -59,6 +62,12 @@ pub const MAX_RESULT_BYTES: usize = MAX_BUNDLE_BYTES / 3 * 4 + 256 * 1024;
 const ANSWER_BYTES: usize = 4000;
 /// How long a reason in a result may be.
 const WHY_CHARS: usize = 500;
+/// How many files a list in a result shows, and how much of each path.
+const SHOWN_FILES: usize = 50;
+const PATH_CHARS: usize = 200;
+/// How much of the fast check's output and of a model's name a result keeps.
+const CHECK_BYTES: usize = 8000;
+const NAME_CHARS: usize = 100;
 
 /// A stage of the Job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,13 +267,20 @@ pub fn fetch(ws: &mut dyn Workspace, token: Option<String>, task: &JobTask) -> S
     state
 }
 
-/// `model`: the model on what `fetch` prepared, judged as in lineworker's process.
+/// Finds the file of a working copy that holds the model's credential (see
+/// [`crate::secret_scan::find`]).
+pub type Scan<'a> = &'a dyn Fn(&std::path::Path) -> Result<Option<String>, String>;
+
+/// `model`: the model on what `fetch` prepared, judged as in lineworker's process. Then the
+/// working copy is searched with `scan`: a model that wrote its credential into a file returns
+/// nothing, whatever it answered.
 pub fn model(
     ws: &dyn Workspace,
     runner: &dyn ModelRunner,
     task: &JobTask,
     mut state: StageState,
     now: Time,
+    scan: Scan<'_>,
 ) -> StageState {
     let Some(m) = &task.model else {
         return state;
@@ -305,12 +321,22 @@ pub fn model(
             return state;
         }
     };
-    state.outcome = judge(&m.model, &report, now).map(JobOutcome::from);
+    state.outcome = match scan(&dir) {
+        Ok(None) => judge(&m.model, &report, now).map(JobOutcome::from),
+        Ok(Some(file)) => Some(JobOutcome::Unresolved {
+            why: format!("the model left its credential in the working copy ({file})"),
+        }),
+        Err(e) => Some(failed(
+            "model",
+            format!("the working copy cannot be searched for the model's credential: {e}"),
+        )),
+    };
     state.report = Some(report);
     state
 }
 
-/// `commands`: the regeneration (without a model) and the fast check, when `ready`.
+/// `commands`: the regeneration (without a model, when there is one) and the fast check, when
+/// `ready`.
 pub fn commands(ws: &mut dyn Workspace, task: &JobTask, ready: bool) -> CommandsResult {
     let mut out = CommandsResult::default();
     if !ready {
@@ -324,7 +350,7 @@ pub fn commands(ws: &mut dyn Workspace, task: &JobTask, ready: bool) -> Commands
             ..Ran::default()
         })
     };
-    if task.model.is_none() {
+    if task.model.is_none() && !task.regenerate.is_empty() {
         let regenerate = run(ws, &task.regenerate);
         let ok = regenerate.ok;
         out.regenerate = Some(regenerate);
@@ -423,11 +449,45 @@ fn bounded(text: &str) -> String {
         .collect()
 }
 
+/// The end of `text`, at most `bytes` long.
+fn tail(text: &str, bytes: usize) -> &str {
+    let mut start = text.len().saturating_sub(bytes);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+/// `files` as a result shows them: the first [`SHOWN_FILES`], each at most [`PATH_CHARS`] (a
+/// longer one ends in `…`), then `…and N more` for the rest.
+fn shown(files: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = files
+        .iter()
+        .take(SHOWN_FILES)
+        .map(|f| {
+            let mut p: String = f.chars().take(PATH_CHARS).collect();
+            if p.len() < f.len() {
+                p.push('…');
+            }
+            p
+        })
+        .collect();
+    if files.len() > SHOWN_FILES {
+        out.push(format!("…and {} more", files.len() - SHOWN_FILES));
+    }
+    out
+}
+
 /// The one line `finish` prints: [`RESULT_PREFIX`] and the result as JSON, with every text that
-/// may echo the pull request or a tool bounded and scrubbed of what may be a secret.
+/// may echo the pull request or a tool bounded and scrubbed of what may be a secret. Beside the
+/// bundle, it stays within [`MAX_RESULT_BYTES`] whatever the texts hold.
 pub fn result_line(r: &JobResult) -> String {
     let mut r = r.clone();
+    r.files = shown(&r.files);
     r.outcome = match r.outcome {
+        JobOutcome::Unfit { files } => JobOutcome::Unfit {
+            files: shown(&files),
+        },
         JobOutcome::Unresolved { why } => JobOutcome::Unresolved { why: bounded(&why) },
         JobOutcome::Unauthenticated { why } => JobOutcome::Unauthenticated { why: bounded(&why) },
         JobOutcome::Failed { stage, why } => JobOutcome::Failed {
@@ -436,17 +496,16 @@ pub fn result_line(r: &JobResult) -> String {
         },
         other => other,
     };
-    if let Some((_, tail)) = &mut r.check {
-        *tail = scrub(tail);
+    if let Some((_, output)) = &mut r.check {
+        *output = scrub(tail(output, CHECK_BYTES));
     }
     if let Some(report) = &mut r.report {
-        let answer = report.result.trim_end();
-        let mut start = answer.len().saturating_sub(ANSWER_BYTES);
-        while !answer.is_char_boundary(start) {
-            start += 1;
-        }
+        report.model = report.model.chars().take(NAME_CHARS).collect();
+        report.subtype = report.subtype.chars().take(NAME_CHARS).collect();
         // The verdict is the answer's last line; what may be a secret is dropped before it.
-        let lines: Vec<&str> = answer[start..].lines().collect();
+        let lines: Vec<&str> = tail(report.result.trim_end(), ANSWER_BYTES)
+            .lines()
+            .collect();
         let (last, rest) = lines.split_last().map_or(("", &[][..]), |(l, r)| (*l, r));
         let mut kept: Vec<String> = rest
             .iter()
@@ -545,7 +604,9 @@ pub fn main(stage: &str) -> Result<(), String> {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs() as Time);
-            let state = model(&open()?, &runner, &task, state, now);
+            let secret = files.read(MODEL_TOKEN)?.unwrap_or_default();
+            let scan = |dir: &std::path::Path| crate::secret_scan::find(dir, &secret);
+            let state = model(&open()?, &runner, &task, state, now, &scan);
             files.write(STATE_FILE, &json(&state)?)?;
             if ready(&state, &task) {
                 files.write(READY_FILE, "")?;

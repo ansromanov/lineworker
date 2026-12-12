@@ -453,6 +453,70 @@ fn the_task_carries_what_the_stages_need_and_no_credential() {
     assert_eq!(back, spec);
 }
 
+/// The task each container of `job` is given, as it reads it.
+fn task_of(job: &Value, stage: &str) -> (String, JobTask) {
+    let text = named(job, stage)["env"][0]["value"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let task = serde_json::from_str(&text).unwrap();
+    (text, task)
+}
+
+#[test]
+fn each_container_is_given_only_its_own_part_of_the_task() {
+    const LOG: &str = "CANARY-LOG-of-a-failed-check";
+    const HOST: &str = "canary-remote.example.com";
+    let mut t = task(Case::RedChecks);
+    t.logs[0].log = LOG.into();
+    t.config.model.as_mut().unwrap().deny_paths = vec!["CANARY-DENY/**".into()];
+    let RepairRunner::KubernetesJob(config) = t.config.runner.clone() else {
+        panic!("local")
+    };
+    let remote = Remote::new(format!("https://{HOST}/acme/shop.git"), None);
+    let spec = job_task(&t, &remote, true).unwrap();
+    let j = manifest("n", &config, &spec).unwrap();
+    // The pull request's code runs in `commands` and may read its environment: the commands
+    // and their limit only, no log, nothing of the model's prompt, no remote.
+    let (text, commands) = task_of(&j, "commands");
+    for canary in [LOG, HOST, "CANARY-DENY", "fix/login", "acme/shop", "haiku"] {
+        assert!(!text.contains(canary), "{canary} in {text}");
+    }
+    assert_eq!(commands.fast_check, spec.fast_check);
+    assert_eq!(commands.timeout_secs, spec.timeout_secs);
+    assert!(commands.model.is_none() && commands.regenerate.is_empty());
+    // `fetch` gets the remote and the refs, no log.
+    let (text, fetch) = task_of(&j, "fetch");
+    assert!(!text.contains(LOG), "{text}");
+    assert_eq!(
+        (
+            fetch.url.as_str(),
+            fetch.branch.as_str(),
+            fetch.head.as_str()
+        ),
+        (spec.url.as_str(), "fix/login", spec.head.as_str())
+    );
+    assert!(fetch.model.is_some() && fetch.fast_check.is_empty());
+    // `model` gets the log and what its prompt names, not the remote.
+    let (text, model) = task_of(&j, "model");
+    assert!(text.contains(LOG) && !text.contains(HOST), "{text}");
+    assert_eq!(model.fast_check, spec.fast_check);
+    assert!(model.regenerate.is_empty());
+    // `finish` gets the refs it bundles against.
+    let (text, finish) = task_of(&j, "finish");
+    assert!(!text.contains(LOG) && !text.contains(HOST), "{text}");
+    assert_eq!(
+        (finish.head, finish.base),
+        (spec.head.clone(), spec.base.clone())
+    );
+    // Without a model, the commands get the regeneration and no model.
+    let spec = job_task(&t, &remote, false).unwrap();
+    let j = manifest("n", &config, &spec).unwrap();
+    let (_, commands) = task_of(&j, "commands");
+    assert_eq!(commands.regenerate, spec.regenerate);
+    assert!(commands.model.is_none());
+}
+
 #[test]
 fn a_remote_with_credentials_in_its_address_or_a_task_too_large_is_refused() {
     let t = task(Case::Conflict);

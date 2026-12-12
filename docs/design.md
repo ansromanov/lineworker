@@ -671,17 +671,24 @@ lineworker's.
 **How the stages hand over.** `fetch` writes the state (the seal, the conflicting files, the
 conflict diff for the model, or the outcome of an attempt that ended there) to `/state/state.json`;
 `model` adds the model's report, judged as in lineworker's process (a usage limit, a refused
-credential, another model, `UNRESOLVED`). The last stage before the commands writes a marker,
+credential, another model, `UNRESOLVED`), and then searches every file of the working copy
+(tracked or not, allowed by the path policy or not, `.git` included; only git's object store is
+skipped) for the model's credential: as it is, trimmed, and in base64 (standard and URL-safe, at
+any offset). A credential found ends the attempt as `unresolved` with the file's path, whatever
+the model answered, so it never reaches the bundle. The last stage before the commands writes a marker,
 `/work/.git/lineworker-ready`, when they may run: the commands stage reads that one file and
 nothing else of the earlier stages, runs the regeneration (without a model) and the fast check,
 and writes their status and the end of their output to `/out/commands.json`. `finish` checks the
 seal, stages what changed, commits it and prints the result line: `LINEWORKER-RESULT ` and JSON
 (version 1) with the outcome (`ready` with the commit, `unfit`, `unresolved`, `usage-limit`,
 `unauthenticated` or `failed` with a stage), the files, the fast check's status and end of output
-(scrubbed like a comment's), the model's report (its answer cut to its last 4000 bytes and
-scrubbed, the verdict kept) and the commit as a `git bundle` without the history of the head and
+(scrubbed like a comment's, its last 8000 bytes), the model's report (its answer cut to its last
+4000 bytes and scrubbed, the verdict kept; its model and subtype at most 100 characters) and the commit as a `git bundle` without the history of the head and
 the base, in base64, at most 4 MiB (a larger change fails the attempt). Reasons are cut to their
-last line, scrubbed, at most 500 characters. A stage exits non-zero only when it cannot read its
+last line, scrubbed, at most 500 characters. A list of files shows its first 50 paths, each cut
+to 200 characters (`…` marks a cut one), then `…and N more`; lineworker takes the paths that
+count from the bundle, not from this list. So the line beside the bundle stays within 256 KiB
+whatever the texts hold, and lineworker reads at most the bundle's base64 and that. A stage exits non-zero only when it cannot read its
 task or write its files; the read token is given to git only in its environment, and no stage
 prints a credential.
 
@@ -691,7 +698,12 @@ credentials), the branch, the head, the base, the case, `regenerable`, `regenera
 `fast_check`, `timeout_secs`, the model's limits and path policy and the name of the variable its
 credential goes in (only for a repair with a model: a repair without one carries no model, and
 its Job has no model stage, even in a repository that also repairs with one), and the failed
-checks' logs for red checks. Every stage gets exactly
+checks' logs for red checks. Each container gets only its own part of it (`stage_task`; the
+fields it does not read are empty): `fetch` the remote, the refs, `regenerable` and the model;
+`model` the refs, the logs, `fast_check` and the model; `commands` only `regenerate` (without a
+model), `fast_check` and `timeout_secs`; `finish` the head and the base. The pull request's code
+runs as the same user as every stage and can read its own container's environment, so it sees no
+log, nothing of the model's prompt and no remote. Every stage gets exactly
 `LINEWORKER_TASK`, `HOME` and `TMPDIR`; `enableServiceLinks` is off, so the namespace's service
 variables are not added either. A stage refuses a task of another version.
 
@@ -778,7 +790,15 @@ policy allows, and a policy that allows public HTTPS wholesale also allows a pub
 API endpoint. It holds no credential to use there (no service-account token, no forge token). It can change the working copy, and so what
 `finish` commits, the fast check's verdict and the end of its output; lineworker checks the
 commit, not the verdict. The model stage holds the model's credential while it reads the pull
-request's text, as today (no shell, no network tools). The disk limits are only as good as the
+request's text, as today (no shell, no network tools): the credential is in the environment of
+the `claude` process and in its mounted file. `--restricted` confines the file tools to the
+working copy (checked with Claude Code 2.1.322: a `Read` of a path outside it, or of a symlink in
+it that points outside, is refused), so the model has no tool that reads the file or the
+process's environment; if it learned its credential some other way and wrote it into the working
+copy, the search after the model ends the attempt. The search knows only the forms above: a
+credential written in another encoding, or carried out in the model's answer, is not caught. The
+real limit is the credential's own scope: give the Job a model credential used for nothing else,
+with a spending limit, that can be revoked on its own. The disk limits are only as good as the
 node's measurement of ephemeral storage (see above). The image is trusted: whoever can push it
 runs code next to the model's credential. The Kubernetes node and its runtime are the boundary;
 a container escape is out of scope.
