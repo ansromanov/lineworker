@@ -5,11 +5,13 @@
 //! - `<!-- lineworker: rerun head=SHA -->`: an infrastructure failure of SHA was rerun;
 //! - `<!-- lineworker: repair from=SHA pushed=SHA -->` (`pushed=none` when nothing was
 //!   pushed, then `why=unfit` when no retry on that head can help): a repair ran;
+//! - `<!-- lineworker: model-repair from=SHA pushed=SHA|none [why=unresolved|usage-limit]
+//!   [until=UNIX] -->`: a repair with a model ran;
 //! - `<!-- lineworker: handed head=SHA class=CLASS -->`: the pull request was handed to a person
 //!   at SHA while it was in CLASS;
 //! - `<!-- lineworker: queued head=SHA -->`: SHA was put into a label queue.
 
-use crate::model::{Handed, History, QueueRecord, Repair, Time};
+use crate::model::{Handed, History, ModelRepairRecord, QueueRecord, Repair, Time};
 
 /// The marker line of a comment, for lineworker to write.
 pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
@@ -61,6 +63,17 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
                         from_head,
                         pushed_head: field("pushed").filter(|p| p != "none"),
                         why: field("why"),
+                    });
+                }
+            }
+            "model-repair" => {
+                if let Some(from_head) = field("from") {
+                    h.model_repairs.push(ModelRepairRecord {
+                        at,
+                        from_head,
+                        pushed_head: field("pushed").filter(|p| p != "none"),
+                        why: field("why"),
+                        until: field("until").and_then(|u| u.parse().ok()),
                     });
                 }
             }
@@ -177,6 +190,27 @@ mod tests {
         assert_eq!(h.repairs[0].pushed_head, None);
         assert_eq!(h.repairs[1].pushed_head.as_deref(), Some("fed"));
         assert!(is_marked(&fixed) && !is_marked("plain comment"));
+    }
+
+    #[test]
+    fn a_model_repair_is_read_back_with_its_reason_and_reset() {
+        let limited = marker(
+            "model-repair",
+            &[
+                ("from", "abc"),
+                ("pushed", "none"),
+                ("why", "usage-limit"),
+                ("until", "1800000000"),
+            ],
+        );
+        let pushed = marker("model-repair", &[("from", "def"), ("pushed", "fed")]);
+        let h = history([(limited.as_str(), 10), (pushed.as_str(), 20)]);
+        assert_eq!(h.model_repairs.len(), 2);
+        assert_eq!(h.model_repairs[0].why.as_deref(), Some("usage-limit"));
+        assert_eq!(h.model_repairs[0].until, Some(1_800_000_000));
+        assert_eq!(h.model_repairs[1].pushed_head.as_deref(), Some("fed"));
+        // Not counted as a repair without a model.
+        assert!(h.repairs.is_empty());
     }
 
     #[test]

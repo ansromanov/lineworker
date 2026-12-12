@@ -100,6 +100,19 @@ pub struct Repair {
     pub why: Option<String>,
 }
 
+/// One repair with a model, read back from its marked comment (`model-repair`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelRepairRecord {
+    pub at: Time,
+    pub from_head: String,
+    pub pushed_head: Option<String>,
+    /// `unresolved` (the model could not; a person must), `usage-limit` (no attempt: the
+    /// model's usage limit was hit), or none.
+    pub why: Option<String>,
+    /// With `usage-limit`: no model run starts before this time.
+    pub until: Option<Time>,
+}
+
 /// What lineworker already did for a pull request. It keeps no database: an adapter reads
 /// this back from the marked comments lineworker left.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,6 +121,8 @@ pub struct History {
     /// Heads whose infrastructure failure lineworker already reran.
     pub reruns: Vec<String>,
     pub repairs: Vec<Repair>,
+    /// The repairs with a model.
+    pub model_repairs: Vec<ModelRepairRecord>,
     /// When lineworker handed the pull request to a person.
     pub handed: Vec<Handed>,
     /// The heads lineworker put into a label queue, and when.

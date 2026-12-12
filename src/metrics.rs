@@ -484,6 +484,38 @@ pub fn action(action: &str, outcome: &str, n: usize) {
     }
 }
 
+/// Counts a model run of `step` (`repair`) with its `outcome` (pushed, unresolved,
+/// usage_limit, failed) and, when the run reported them, its tokens and its cost.
+pub fn model_run(step: &str, outcome: &str, report: Option<&crate::model_usage::ModelReport>) {
+    add(
+        "lineworker_model_runs_total",
+        "Model runs by step and outcome",
+        &[("step", step), ("outcome", outcome)],
+        1.0,
+    );
+    let Some(r) = report else { return };
+    let u = &r.usage;
+    for (kind, n) in [
+        ("input", u.input),
+        ("output", u.output),
+        ("cache_read", u.cache_read),
+        ("cache_write", u.cache_write),
+    ] {
+        add(
+            "lineworker_model_tokens_total",
+            "Tokens of model runs by step and kind, as the runs reported them",
+            &[("step", step), ("kind", kind)],
+            n as f64,
+        );
+    }
+    add(
+        "lineworker_model_cost_usd_total",
+        "The list-price equivalent of model runs in US dollars, as the runs reported it",
+        &[("step", step)],
+        r.cost_usd,
+    );
+}
+
 /// Counts a notice delivery to `notifier` (chappe or webhook) with its outcome.
 pub fn notification(notifier: &str, outcome: &str) {
     add(

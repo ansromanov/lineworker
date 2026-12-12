@@ -12,6 +12,7 @@ use crate::executor::{Done, Executor, Refused};
 use crate::forge::Forge;
 use crate::mainline::assess;
 use crate::model::{PullRequest, Time};
+use crate::model_repair_decide::{ModelDecision, ModelFacts, ModelSkip, model_repair_decision};
 use crate::notify::{Notice, Notifier};
 use crate::repair::Task;
 use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
@@ -35,6 +36,11 @@ pub enum Item {
     Skipped { number: u64, why: String },
     /// A conflict to repair without a model.
     Repair {
+        pr: Box<PullRequest>,
+        task: Box<Task>,
+    },
+    /// A conflict to repair with a model.
+    ModelRepair {
         pr: Box<PullRequest>,
         task: Box<Task>,
     },
@@ -95,6 +101,16 @@ pub fn plan_with(
     let mut classes: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     let mut stuck = Vec::new();
     let mut repairs_today = crate::repair_decide::repairs_today(&snapshot.pulls, now);
+    let mut model_runs = crate::model_repair_decide::runs_today(&snapshot.pulls, now);
+    // A usage limit is the account's: one recorded on any pull request, or seen by this
+    // process in another repository, holds every model run.
+    let blocked = [
+        crate::model_repair_decide::blocked_until(&snapshot.pulls),
+        crate::model_repair_decide::gate().until(),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
     if let (Some(_), Some(to), Some(_)) = (notifier, &config.notify, &main.red) {
         items.push(Item::MainRed {
             branch: snapshot.default_branch.clone(),
@@ -141,21 +157,60 @@ pub fn plan_with(
                 repairs_today,
             };
             let live = pr.author_session.as_deref();
-            match repair_decision(pr, Some(rc), &pr.history, live, now, &facts) {
+            let task = || {
+                Box::new(Task {
+                    repo: snapshot.repo.clone(),
+                    number: pr.number,
+                    head: pr.head.clone(),
+                    branch: pr.head_branch.clone(),
+                    base: pr.base_branch.clone(),
+                    default_branch: snapshot.default_branch.clone(),
+                    project: config.notify.as_ref().map(|n| n.project.clone()),
+                    config: rc.clone(),
+                })
+            };
+            // A repository that regenerates nothing leaves every conflict to the model.
+            let mut no_model = if rc.regenerable.is_empty() {
+                RepairDecision::Skip(Skip::Unfit)
+            } else {
+                repair_decision(pr, Some(rc), &pr.history, live, now, &facts)
+            };
+            if let (RepairDecision::Skip(Skip::Unfit), Some(mc)) = (no_model, &rc.model) {
+                let facts = ModelFacts {
+                    name: &snapshot.repo,
+                    default_branch: &snapshot.default_branch,
+                    runs_today: model_runs,
+                    blocked_until: blocked,
+                    gitea_unverified: rc.on_gitea && !rc.allow_gitea,
+                };
+                match model_repair_decision(pr, mc, live, now, &facts) {
+                    ModelDecision::Repair => {
+                        model_runs += 1;
+                        items.push(Item::ModelRepair {
+                            pr: Box::new(pr.clone()),
+                            task: task(),
+                        });
+                        continue;
+                    }
+                    // Pushed and the forge has not caught up, or waiting for a usage limit's
+                    // reset: nothing to write now.
+                    ModelDecision::Skip(ModelSkip::AlreadyPushed | ModelSkip::UsageLimit(_)) => {
+                        continue;
+                    }
+                    ModelDecision::Skip(ModelSkip::Unresolved | ModelSkip::AttemptsSpent) => {}
+                    ModelDecision::Skip(ModelSkip::PullBudgetSpent | ModelSkip::DayBudgetSpent) => {
+                        no_model = RepairDecision::Skip(Skip::DayBudgetSpent);
+                    }
+                    // Not lineworker's to repair: as without the section.
+                    ModelDecision::Skip(_) => no_model = RepairDecision::Skip(Skip::Off),
+                }
+            }
+            match no_model {
                 RepairDecision::Repair => {
                     repairs_today += 1;
                     items.push(Item::Repair {
                         pr: Box::new(pr.clone()),
-                        task: Box::new(Task {
-                            repo: snapshot.repo.clone(),
-                            number: pr.number,
-                            head: pr.head.clone(),
-                            branch: pr.head_branch.clone(),
-                            base: pr.base_branch.clone(),
-                            default_branch: snapshot.default_branch.clone(),
-                            project: config.notify.as_ref().map(|n| n.project.clone()),
-                            config: rc.clone(),
-                        }),
+                        task: task(),
                     });
                     continue;
                 }
@@ -359,29 +414,44 @@ pub fn run_with(
                 });
                 lines.push_str(&format!("{branch}: {line}\n"));
             }
-            Item::Repair { pr, task } => {
-                crate::metrics::action("repair", "planned", 1);
-                let what = crate::repair::describe(task);
+            Item::Repair { pr, task } | Item::ModelRepair { pr, task } => {
+                let model = matches!(item, Item::ModelRepair { .. });
+                let (action, short) = if model {
+                    ("model_repair", "repair the conflict with a model")
+                } else {
+                    ("repair", "repair the conflict without a model")
+                };
+                crate::metrics::action(action, "planned", 1);
+                let what = if model {
+                    crate::model_repair::describe(task)
+                } else {
+                    crate::repair::describe(task)
+                };
                 let mut reason = None;
                 let line = if !apply {
                     format!("would {what}")
                 } else {
-                    match executor.repair(&planned.repo, task, now) {
+                    let result = if model {
+                        executor.model_repair(&planned.repo, task, now)
+                    } else {
+                        executor.repair(&planned.repo, task, now)
+                    };
+                    match result {
                         Ok(report) => {
                             let outcome = if report.pushed.is_some() {
                                 "done"
                             } else {
                                 "failed"
                             };
-                            crate::metrics::action("repair", outcome, 1);
-                            store.record(&key(&planned.repo, pr.number, "repair"), now);
+                            crate::metrics::action(action, outcome, 1);
+                            store.record(&key(&planned.repo, pr.number, action), now);
                             report.line
                         }
                         Err(e) => {
-                            crate::metrics::action("repair", "failed", 1);
+                            crate::metrics::action(action, "failed", 1);
                             failures += 1;
                             reason = Some(e.clone());
-                            format!("failed to repair the conflict: {e}")
+                            format!("failed to {short}: {e}")
                         }
                     }
                 };
@@ -390,7 +460,7 @@ pub fn run_with(
                     repo: planned.repo.clone(),
                     number: pr.number,
                     url: pr.url.clone(),
-                    what: "repair the conflict without a model".into(),
+                    what: short.into(),
                     outcome: outcome_of(apply, &line, failures > failures_before).into(),
                     to: None,
                     reason,
@@ -494,3 +564,7 @@ mod tests;
 #[cfg(test)]
 #[path = "pass_repair_test.rs"]
 mod repair_tests;
+
+#[cfg(test)]
+#[path = "pass_model_test.rs"]
+mod model_tests;

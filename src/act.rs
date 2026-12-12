@@ -570,6 +570,7 @@ pub fn run(
         notifier,
         reported: crate::store::reported(),
         workspaces: None,
+        runner: None,
     };
     crate::pass::run(
         forge,

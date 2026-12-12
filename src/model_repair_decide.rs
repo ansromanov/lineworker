@@ -1,0 +1,332 @@
+//! Whether lineworker may repair a conflict with a model, with what limits, and which paths
+//! the model's change may touch. Pure, apart from the process-wide [`Gate`] of a usage limit.
+//!
+//! A repository opts in with `[repository.repair.model]` (beside a top-level `[model]`, which
+//! says how the model is paid for and whose pull requests may use it). The budgets are counted
+//! from the `model-repair` markers on the pull requests, so a restart forgets nothing; a usage
+//! limit is a marker too (`why=usage-limit until=…`), so every pull request of the repository
+//! waits for the reset.
+
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use serde::Deserialize;
+
+use crate::model::{PullRequest, Time};
+use crate::model_access::ModelSection;
+use crate::repair_decide::safe_branch;
+
+const DAY: Time = 24 * 3600;
+
+/// The most of the conflict diff a prompt may hold (and a workspace reads).
+pub const MAX_DIFF_CAP: usize = 64 * 1024;
+
+/// What a model's change may never touch unless a repository says otherwise.
+pub const DEFAULT_DENY: &[&str] = &[".github/", "**/*.pem", "**/.env*"];
+
+/// The `[repository.repair.model]` section as written.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRepairSection {
+    /// The model (default `haiku`); a run that reports another model is a failure.
+    pub model: Option<String>,
+    /// Turns of one run (default 20).
+    pub max_turns: Option<u32>,
+    /// The time one run may take, in seconds (default 900).
+    pub timeout_secs: Option<u64>,
+    /// The most of the conflict diff the prompt holds (default 60000, at most 65536).
+    pub max_diff_bytes: Option<usize>,
+    /// Failed runs on one head before the hand-off (default 1).
+    pub attempts_per_head: Option<usize>,
+    /// Runs on one pull request within 24 hours (default 2).
+    pub per_pull_per_day: Option<usize>,
+    /// Runs in the repository within 24 hours, counted on its open pull requests (default 5).
+    pub per_day: Option<usize>,
+    /// Paths the change may touch; empty or unset: any path that is not denied.
+    pub allowed_paths: Option<Vec<String>>,
+    /// Paths it may never touch; replaces [`DEFAULT_DENY`].
+    pub deny_paths: Option<Vec<String>>,
+}
+
+/// A repair with a model of one repository, with the defaults filled in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelRepairConfig {
+    pub model: String,
+    pub max_turns: u32,
+    pub timeout_secs: u64,
+    pub max_diff_bytes: usize,
+    pub attempts_per_head: usize,
+    pub per_pull_per_day: usize,
+    pub per_day: usize,
+    pub allowed_paths: Vec<String>,
+    pub deny_paths: Vec<String>,
+    /// The `[model]` section: how the model is paid for and whose pull requests may use it.
+    pub access: ModelSection,
+}
+
+impl ModelRepairSection {
+    /// The section checked and with its defaults; the error names `repo`.
+    pub fn config(&self, repo: &str) -> Result<ModelRepairConfig, String> {
+        let model = self.model.clone().unwrap_or_else(|| "haiku".into());
+        if model.trim().is_empty() || model.starts_with('-') {
+            return Err(format!("the model repair of {repo:?} names no model"));
+        }
+        let zero = [self.attempts_per_head, self.per_pull_per_day, self.per_day].contains(&Some(0))
+            || self.max_turns == Some(0)
+            || self.timeout_secs == Some(0)
+            || self.max_diff_bytes == Some(0);
+        if zero {
+            return Err(format!(
+                "the model repair of {repo:?} has a zero limit; remove the section to turn it off"
+            ));
+        }
+        if self.max_diff_bytes.is_some_and(|b| b > MAX_DIFF_CAP) {
+            return Err(format!(
+                "the model repair of {repo:?} has max_diff_bytes above {MAX_DIFF_CAP}"
+            ));
+        }
+        let lists = [&self.allowed_paths, &self.deny_paths];
+        if lists
+            .into_iter()
+            .flatten()
+            .any(|l| l.iter().any(|p| p.trim().is_empty()))
+        {
+            return Err(format!(
+                "the model repair of {repo:?} has an empty entry in allowed_paths or deny_paths"
+            ));
+        }
+        Ok(ModelRepairConfig {
+            model,
+            max_turns: self.max_turns.unwrap_or(20),
+            timeout_secs: self.timeout_secs.unwrap_or(900),
+            max_diff_bytes: self.max_diff_bytes.unwrap_or(60_000),
+            attempts_per_head: self.attempts_per_head.unwrap_or(1),
+            per_pull_per_day: self.per_pull_per_day.unwrap_or(2),
+            per_day: self.per_day.unwrap_or(5),
+            allowed_paths: self.allowed_paths.clone().unwrap_or_default(),
+            deny_paths: self
+                .deny_paths
+                .clone()
+                .unwrap_or_else(|| DEFAULT_DENY.iter().map(|s| s.to_string()).collect()),
+            access: ModelSection::default(),
+        })
+    }
+}
+
+/// Whether `path` matches `pattern`: a pattern ending in `/` is a directory and everything in
+/// it; one starting with `**/` matches at any depth, the top included; otherwise it is the
+/// whole path, `*` being any text (`/` included).
+pub fn path_matches(pattern: &str, path: &str) -> bool {
+    let p = pattern.trim();
+    if p.ends_with('/') {
+        return path.starts_with(p);
+    }
+    if let Some(rest) = p.strip_prefix("**/") {
+        return crate::mainline::glob(rest, path)
+            || crate::mainline::glob(&format!("*/{rest}"), path);
+    }
+    crate::mainline::glob(p, path)
+}
+
+impl ModelRepairConfig {
+    /// Whether the model's change may touch `path`.
+    pub fn path_allowed(&self, path: &str) -> bool {
+        let sane = !path.is_empty()
+            && !path.starts_with('/')
+            && !path.split('/').any(|c| c == ".." || c == ".git");
+        sane && !self.deny_paths.iter().any(|d| path_matches(d, path))
+            && (self.allowed_paths.is_empty()
+                || self.allowed_paths.iter().any(|a| path_matches(a, path)))
+    }
+
+    /// The paths of `paths` the change may not touch.
+    pub fn refused(&self, paths: &[String]) -> Vec<String> {
+        paths
+            .iter()
+            .filter(|p| !self.path_allowed(p))
+            .cloned()
+            .collect()
+    }
+}
+
+/// What is known about the repository of a pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelFacts<'a> {
+    pub name: &'a str,
+    pub default_branch: &'a str,
+    /// Model runs on the repository's open pull requests within 24 hours, including those
+    /// planned earlier in this pass.
+    pub runs_today: usize,
+    /// The latest reset of a usage limit, from the markers or this process.
+    pub blocked_until: Option<Time>,
+    /// The repository is on Gitea and its repair section does not say `allow_gitea = true`.
+    pub gitea_unverified: bool,
+}
+
+/// Why no model repair runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelSkip {
+    GiteaUnverified,
+    ProtectedBranch,
+    Fork,
+    BadBranchName,
+    LiveSession,
+    /// `[model]` is a subscription that does not serve this author.
+    NotPermitted,
+    AlreadyPushed,
+    Handed,
+    /// Nothing starts before this time: a usage limit.
+    UsageLimit(Time),
+    /// The model said it could not resolve this head: a person must.
+    Unresolved,
+    AttemptsSpent,
+    PullBudgetSpent,
+    DayBudgetSpent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelDecision {
+    Repair,
+    Skip(ModelSkip),
+}
+
+/// Whether lineworker may repair the conflict of `pr` with a model now. `live` is the working
+/// session the notifier knows on its branch.
+pub fn model_repair_decision(
+    pr: &PullRequest,
+    config: &ModelRepairConfig,
+    live: Option<&str>,
+    now: Time,
+    repo: &ModelFacts<'_>,
+) -> ModelDecision {
+    let skip = ModelDecision::Skip;
+    if repo.gitea_unverified {
+        return skip(ModelSkip::GiteaUnverified);
+    }
+    let (head, base) = (pr.head_branch.as_str(), pr.base_branch.as_str());
+    if head.is_empty()
+        || base.is_empty()
+        || head == base
+        || head.eq_ignore_ascii_case(repo.default_branch)
+    {
+        return skip(ModelSkip::ProtectedBranch);
+    }
+    if pr.from_fork(repo.name) {
+        return skip(ModelSkip::Fork);
+    }
+    if !safe_branch(head) || !safe_branch(base) {
+        return skip(ModelSkip::BadBranchName);
+    }
+    if live.is_some() {
+        return skip(ModelSkip::LiveSession);
+    }
+    if !config.access.permits(&pr.author) {
+        return skip(ModelSkip::NotPermitted);
+    }
+    let h = &pr.history;
+    let from_head: Vec<_> = h
+        .model_repairs
+        .iter()
+        .filter(|r| r.from_head == pr.head)
+        .collect();
+    if from_head.iter().any(|r| r.pushed_head.is_some()) {
+        return skip(ModelSkip::AlreadyPushed);
+    }
+    if h.handed.iter().any(|x| {
+        x.head == pr.head
+            && x.class
+                .as_deref()
+                .is_none_or(|c| c == crate::classify::Class::Conflict.slug())
+    }) {
+        return skip(ModelSkip::Handed);
+    }
+    if let Some(until) = repo.blocked_until.filter(|u| *u > now) {
+        return skip(ModelSkip::UsageLimit(until));
+    }
+    if from_head
+        .iter()
+        .any(|r| r.why.as_deref() == Some("unresolved"))
+    {
+        return skip(ModelSkip::Unresolved);
+    }
+    let attempts = from_head.iter().filter(|r| !limited(r)).count();
+    if attempts >= config.attempts_per_head {
+        return skip(ModelSkip::AttemptsSpent);
+    }
+    let today = h
+        .model_repairs
+        .iter()
+        .filter(|r| !limited(r) && now - r.at < DAY)
+        .count();
+    if today >= config.per_pull_per_day {
+        return skip(ModelSkip::PullBudgetSpent);
+    }
+    if repo.runs_today >= config.per_day {
+        return skip(ModelSkip::DayBudgetSpent);
+    }
+    ModelDecision::Repair
+}
+
+/// A run that stopped at a usage limit: no attempt, no budget spent.
+fn limited(r: &crate::model::ModelRepairRecord) -> bool {
+    r.why.as_deref() == Some("usage-limit")
+}
+
+/// Model runs recorded on `pulls` within 24 hours of `now`.
+pub fn runs_today(pulls: &[PullRequest], now: Time) -> usize {
+    pulls
+        .iter()
+        .flat_map(|p| &p.history.model_repairs)
+        .filter(|r| !limited(r) && now - r.at < DAY)
+        .count()
+}
+
+/// The latest usage-limit reset recorded on `pulls`.
+pub fn blocked_until(pulls: &[PullRequest]) -> Option<Time> {
+    pulls
+        .iter()
+        .flat_map(|p| &p.history.model_repairs)
+        .filter_map(|r| r.until)
+        .max()
+}
+
+/// The latest usage-limit reset this process saw, across repositories: a limit is the
+/// account's, not one repository's.
+#[derive(Debug, Default)]
+pub struct Gate(AtomicI64);
+
+impl Gate {
+    pub fn note(&self, until: Time) {
+        self.0.fetch_max(until, Ordering::Relaxed);
+    }
+
+    pub fn until(&self) -> Option<Time> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|t| *t > 0)
+    }
+}
+
+/// The process's [`Gate`].
+pub fn gate() -> &'static Gate {
+    static GATE: Gate = Gate(AtomicI64::new(0));
+    &GATE
+}
+
+impl ModelSkip {
+    /// A line for the report.
+    pub fn describe(self) -> String {
+        match self {
+            ModelSkip::UsageLimit(t) => format!(
+                "the model's usage limit holds every model run until {}",
+                crate::time::utc(t)
+            ),
+            ModelSkip::NotPermitted => {
+                "the [model] subscription does not serve this pull request's author".into()
+            }
+            ModelSkip::Unresolved => "the model could not resolve this head".into(),
+            other => format!("{other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "model_repair_decide_test.rs"]
+mod tests;
