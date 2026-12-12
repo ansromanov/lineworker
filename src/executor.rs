@@ -91,26 +91,18 @@ impl Executor for InProcess<'_> {
     fn model_repair(&self, repo: &str, task: &Task, now: Time) -> Result<Report, String> {
         let workspaces = self.workspaces.ok_or("no repair runner is configured")?;
         let runner = self.runner.ok_or("no model runner is configured")?;
-        // A credential that cannot be read is the configuration's problem: said once per
-        // repository and process, then quietly; no attempt is made or recorded, so nothing is
+        // A credential that cannot be read or is refused is the configuration's problem: said
+        // once per repository and process, then quietly; no attempt is recorded, so nothing is
         // spent and nothing is handed to a person.
         if let Err(e) = runner.ready() {
             let e = crate::act::config_problem(&format!("the model cannot run: {e}"));
-            if self.reported.first(&format!("{repo}: {e}")) {
-                return Err(e);
-            }
-            return Ok(Report {
-                pushed: None,
-                line: "left out the repair with a model (a configuration problem reported \
-                       before)"
-                    .into(),
-            });
+            return self.once(repo, e);
         }
         let remote = self
             .writer
             .git_remote(repo)
             .ok_or("this forge gives no git remote to push to")?;
-        crate::model_repair::run(
+        match crate::model_repair::run(
             workspaces,
             runner,
             self.writer,
@@ -120,6 +112,23 @@ impl Executor for InProcess<'_> {
             &crate::repair::agent(),
             now,
             crate::model_repair_decide::gate(),
-        )
+        ) {
+            Err(e) if e.starts_with(crate::act::CONFIG) => self.once(repo, e),
+            other => other,
+        }
+    }
+}
+
+impl InProcess<'_> {
+    /// A configuration problem `e`: the error the first time for `repo`, a quiet line after.
+    fn once(&self, repo: &str, e: String) -> Result<Report, String> {
+        if self.reported.first(&format!("{repo}: {e}")) {
+            return Err(e);
+        }
+        Ok(Report {
+            pushed: None,
+            line: "left out the repair with a model (a configuration problem reported before)"
+                .into(),
+        })
     }
 }

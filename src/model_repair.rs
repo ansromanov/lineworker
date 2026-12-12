@@ -44,6 +44,11 @@ pub enum ModelOutcome {
         until: Time,
         read: bool,
     },
+    /// The credential was refused (see [`crate::model_usage::auth_failure`]): a problem of the
+    /// configuration, so no record is written.
+    Unauthenticated {
+        why: String,
+    },
     /// Nothing was pushed: `stage` failed with `why`.
     Failed {
         stage: &'static str,
@@ -186,6 +191,12 @@ pub fn run(
         gate.note(*until);
     }
     crate::metrics::model_run("repair", outcome_label(&a.outcome), a.report.as_ref());
+    // Not the pull request's problem: no record, so no attempt is spent and no person is asked.
+    if let ModelOutcome::Unauthenticated { why } = &a.outcome {
+        return Err(crate::act::config_problem(&format!(
+            "the model cannot run: {why}"
+        )));
+    }
     writer.write(
         &task.repo,
         &Write::Comment {
@@ -216,6 +227,11 @@ pub fn run(
             "tried to {what}: the {stage} failed ({}); nothing was pushed",
             scrub(&last_lines(why, 1))
         ),
+        // Returned as a configuration problem before this line is made.
+        ModelOutcome::Unauthenticated { why } => format!(
+            "tried to {what}: the model's credential was refused ({}); nothing was pushed",
+            scrub(why)
+        ),
     };
     let line = match unreleased {
         Some(e) => format!("{line}; releasing the claim failed: {e}"),
@@ -230,6 +246,7 @@ fn outcome_label(o: &ModelOutcome) -> &'static str {
         ModelOutcome::Pushed { .. } => "pushed",
         ModelOutcome::Unresolved { .. } => "unresolved",
         ModelOutcome::UsageLimit { .. } => "usage_limit",
+        ModelOutcome::Unauthenticated { .. } => "unauthenticated",
         ModelOutcome::Failed { .. } => "failed",
     }
 }
@@ -317,6 +334,12 @@ fn attempt(
                 until: now + LIMIT_BACKOFF,
                 read: false,
             },
+        };
+        return a;
+    }
+    if crate::model_usage::auth_failure(&report) {
+        a.outcome = ModelOutcome::Unauthenticated {
+            why: last_lines(report.result.trim(), 1),
         };
         return a;
     }
@@ -474,7 +497,9 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
                 ("until", &until),
             ]);
         }
-        ModelOutcome::Failed { .. } => fields.push(("pushed", "none")),
+        ModelOutcome::Failed { .. } | ModelOutcome::Unauthenticated { .. } => {
+            fields.push(("pushed", "none"))
+        }
     }
     let files = if a.files.is_empty() {
         "none".to_string()
@@ -513,6 +538,11 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
             "**lineworker** tried to repair the conflict with a model (files: {files}; fast \
              check `{check}`), and the {stage} failed: {}. Nothing was pushed.",
             scrub(&last_lines(why, 1))
+        ),
+        ModelOutcome::Unauthenticated { why } => format!(
+            "**lineworker** could not run the model: its credential was refused ({}). Nothing \
+             was pushed.",
+            scrub(why)
         ),
     };
     if let Some((false, out)) = &a.check {

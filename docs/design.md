@@ -457,8 +457,10 @@ its login had expired. Its result is the fixture `src/testdata/claude_result_aut
 (`modelUsage`, the model's name, `total_cost_usd`) and the text of a usage limit are still the
 documented ones, not captured.
 
-**A credential that cannot be read** (a missing or empty file, an unset variable) is a problem
-of the configuration: the run is not started and nothing is recorded or handed over; the first
+**A credential that cannot be read** (a missing or empty file, an unset variable) **or that is
+refused** (an error result naming a failed login, an invalid key or a 401; the phrases are
+`model_usage::AUTH_FAILURES`) is a problem of the configuration: nothing is pushed, recorded,
+commented or handed over, and no attempt is spent; the first
 pass of a process reports `config: the model cannot run: …` and fails, later passes say "a
 configuration problem reported before" quietly.
 

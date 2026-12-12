@@ -320,13 +320,13 @@ fn another_model_a_failed_run_or_silence_is_a_failed_attempt() {
 
 #[test]
 fn a_failed_run_says_what_the_model_answered() {
-    // As Claude Code reports a failed login: an error whose subtype is "success".
-    let mut failed = report("Failed to authenticate: the session expired");
+    // As Claude Code reports an API error: an error whose subtype is "success".
+    let mut failed = report("API Error: 529 overloaded");
     failed.is_error = true;
     failed.subtype = "success".into();
     let (_, _, comments) = attempt(|_| {}, Ok(failed));
     let body = comments.last().unwrap();
-    assert!(body.contains("Failed to authenticate"), "{body}");
+    assert!(body.contains("API Error: 529 overloaded"), "{body}");
     assert!(!body.contains("ended with success"), "{body}");
 }
 
@@ -471,4 +471,44 @@ fn after_a_usage_limit_the_next_planned_repair_does_not_run_the_model() {
     assert!(second.line.starts_with("left out "), "{}", second.line);
     // Nothing is written for the skipped one.
     assert_eq!(forge.1.borrow().len(), comments);
+}
+
+#[test]
+fn a_failed_login_is_a_configuration_problem_with_no_comment_and_no_push() {
+    let failed =
+        crate::model_usage::parse_report(include_str!("testdata/claude_result_auth_error.json"))
+            .unwrap();
+    let log: Log = Rc::default();
+    let forge = Forge(log.clone(), RefCell::default());
+    let runner = Runner {
+        log: log.clone(),
+        answer: Ok(failed),
+    };
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let gate = crate::model_repair_decide::Gate::default();
+    let e = run(
+        &Open(Fake::new(&log)),
+        &runner,
+        &forge,
+        None,
+        &remote,
+        &task(),
+        "lineworker@test",
+        T,
+        &gate,
+    )
+    .unwrap_err();
+    assert!(e.starts_with(crate::act::CONFIG), "{e}");
+    assert!(e.contains("Failed to authenticate"), "{e}");
+    assert!(
+        forge.1.borrow().is_empty(),
+        "no comment: {:?}",
+        forge.1.borrow()
+    );
+    let log = log.borrow();
+    assert!(
+        !log.iter().any(|l| l == "commit" || l.starts_with("push")),
+        "{log:?}"
+    );
+    assert_eq!(gate.until(), None);
 }

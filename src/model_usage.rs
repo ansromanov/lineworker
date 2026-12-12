@@ -112,6 +112,27 @@ pub fn parse_report(stdout: &str) -> Result<ModelReport, String> {
     Ok(report)
 }
 
+/// What an answer that failed on its login says (lower case): Claude Code 2.1.322 answers an
+/// expired login with "Failed to authenticate: OAuth session expired …" (the fixture
+/// `src/testdata/claude_result_auth_error.json`); a bad key with "Invalid API key"; the API
+/// with a 401 `authentication_error`.
+pub const AUTH_FAILURES: [&str; 7] = [
+    "failed to authenticate",
+    "invalid api key",
+    "authentication_error",
+    "api error: 401",
+    "oauth token has expired",
+    "oauth session expired",
+    "please run /login",
+];
+
+/// Whether the run failed because its credential was refused: a problem of the configuration,
+/// not of the pull request.
+pub fn auth_failure(report: &ModelReport) -> bool {
+    let text = report.result.to_lowercase();
+    report.is_error && AUTH_FAILURES.iter().any(|p| text.contains(p))
+}
+
 /// The usage limit a failed run reports, if it is one. Claude Code says either
 /// `… usage limit reached|<unix time>` or, in newer versions, a sentence with the local time of
 /// the reset (`… resets 3pm`), which is not read: then the reset is unknown. An API key's rate

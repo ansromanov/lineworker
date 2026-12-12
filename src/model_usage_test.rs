@@ -189,3 +189,33 @@ fn a_real_failed_result_is_read_as_an_error_with_no_model_and_no_cost() {
     );
     assert_eq!(limit_of(&r), None);
 }
+
+#[test]
+fn an_authentication_failure_is_told_from_other_errors() {
+    let real = parse_report(include_str!("testdata/claude_result_auth_error.json")).unwrap();
+    assert!(auth_failure(&real));
+    let error = |text: &str| ModelReport {
+        is_error: true,
+        result: text.into(),
+        ..Default::default()
+    };
+    for (text, auth) in [
+        ("Failed to authenticate: OAuth session expired", true),
+        ("Invalid API key · Please run /login", true),
+        ("API Error: 401 {\"type\":\"authentication_error\"}", true),
+        ("OAuth token has expired", true),
+        ("Please run /login", true),
+        ("API Error: 500 internal server error", false),
+        ("Claude AI usage limit reached|1800007200", false),
+        ("error_max_turns", false),
+        ("", false),
+    ] {
+        assert_eq!(auth_failure(&error(text)), auth, "{text}");
+    }
+    // Only an error: an answer that talks about logins is not one.
+    let fine = ModelReport {
+        result: "Failed to authenticate is a string in the diff".into(),
+        ..Default::default()
+    };
+    assert!(!auth_failure(&fine));
+}
