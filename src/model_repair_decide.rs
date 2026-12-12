@@ -1,17 +1,19 @@
-//! Whether lineworker may repair a conflict with a model, with what limits, and which paths
-//! the model's change may touch. Pure, apart from the process-wide [`Gate`] of a usage limit.
+//! Whether lineworker may repair a conflict or red checks with a model, with what limits, which
+//! paths the model's change may touch, and which logs of failed checks it is given. Pure, apart
+//! from the process-wide [`Gate`] of a usage limit.
 //!
 //! A repository opts in with `[repository.repair.model]` (beside a top-level `[model]`, which
 //! says how the model is paid for and whose pull requests may use it). The budgets are counted
-//! from the `model-repair` markers on the pull requests, so a restart forgets nothing; a usage
-//! limit is a marker too (`why=usage-limit until=…`), so every pull request of the repository
-//! waits for the reset.
+//! from the `model-repair` markers on the pull requests (both cases together), so a restart
+//! forgets nothing; a usage limit is a marker too (`why=usage-limit until=…`), so every pull
+//! request of the repository waits for the reset.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use serde::Deserialize;
 
-use crate::model::{PullRequest, Time};
+use crate::classify::Class;
+use crate::model::{CheckState, PullRequest, Time};
 use crate::model_access::ModelSection;
 use crate::repair_decide::safe_branch;
 
@@ -22,6 +24,36 @@ pub const MAX_DIFF_CAP: usize = 64 * 1024;
 
 /// What a model's change may never touch unless a repository says otherwise.
 pub const DEFAULT_DENY: &[&str] = &[".github/", "**/*.pem", "**/.env*"];
+
+/// What a model may repair: a conflict (`"conflict"`), or the failed required checks of a
+/// pull request's head (`"red"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum Case {
+    #[serde(rename = "conflict")]
+    Conflict,
+    #[serde(rename = "red")]
+    RedChecks,
+}
+
+impl Case {
+    /// The class of a pull request this case repairs.
+    pub fn class(self) -> Class {
+        match self {
+            Case::Conflict => Class::Conflict,
+            Case::RedChecks => Class::Red,
+        }
+    }
+}
+
+/// The most failed required checks whose logs one prompt holds.
+pub const MAX_FAILED_CHECKS: usize = 3;
+
+/// The end of the log of one failed required check, as the forge gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedLog {
+    pub check: String,
+    pub log: String,
+}
 
 /// The `[repository.repair.model]` section as written.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -45,6 +77,8 @@ pub struct ModelRepairSection {
     pub allowed_paths: Option<Vec<String>>,
     /// Paths it may never touch; replaces [`DEFAULT_DENY`].
     pub deny_paths: Option<Vec<String>>,
+    /// What the model repairs (default `["conflict"]`; `"red"` adds failed checks).
+    pub cases: Option<Vec<Case>>,
 }
 
 /// A repair with a model of one repository, with the defaults filled in.
@@ -59,6 +93,7 @@ pub struct ModelRepairConfig {
     pub per_day: usize,
     pub allowed_paths: Vec<String>,
     pub deny_paths: Vec<String>,
+    pub cases: Vec<Case>,
     /// The `[model]` section: how the model is paid for and whose pull requests may use it.
     pub access: ModelSection,
 }
@@ -94,6 +129,13 @@ impl ModelRepairSection {
                 "the model repair of {repo:?} has an empty entry in allowed_paths or deny_paths"
             ));
         }
+        let mut cases = self.cases.clone().unwrap_or(vec![Case::Conflict]);
+        if cases.is_empty() {
+            return Err(format!(
+                "the model repair of {repo:?} has no cases; remove the section to turn it off"
+            ));
+        }
+        cases.dedup();
         Ok(ModelRepairConfig {
             model,
             max_turns: self.max_turns.unwrap_or(20),
@@ -107,6 +149,7 @@ impl ModelRepairSection {
                 .deny_paths
                 .clone()
                 .unwrap_or_else(|| DEFAULT_DENY.iter().map(|s| s.to_string()).collect()),
+            cases,
             access: ModelSection::default(),
         })
     }
@@ -196,6 +239,10 @@ pub enum ModelSkip {
     AttemptsSpent,
     PullBudgetSpent,
     DayBudgetSpent,
+    /// The repository does not let the model repair this case.
+    CaseOff,
+    /// Red checks: no failed required check, or one failed because of the infrastructure.
+    NotAChangeFailure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,16 +251,23 @@ pub enum ModelDecision {
     Skip(ModelSkip),
 }
 
-/// Whether lineworker may repair the conflict of `pr` with a model now. `live` is the working
+/// Whether lineworker may repair `case` of `pr` with a model now. `live` is the working
 /// session the notifier knows on its branch.
 pub fn model_repair_decision(
     pr: &PullRequest,
     config: &ModelRepairConfig,
+    case: Case,
     live: Option<&str>,
     now: Time,
     repo: &ModelFacts<'_>,
 ) -> ModelDecision {
     let skip = ModelDecision::Skip;
+    if !config.cases.contains(&case) {
+        return skip(ModelSkip::CaseOff);
+    }
+    if case == Case::RedChecks && !change_failure(pr) {
+        return skip(ModelSkip::NotAChangeFailure);
+    }
     if repo.gitea_unverified {
         return skip(ModelSkip::GiteaUnverified);
     }
@@ -246,12 +300,10 @@ pub fn model_repair_decision(
     if from_head.iter().any(|r| r.pushed_head.is_some()) {
         return skip(ModelSkip::AlreadyPushed);
     }
-    if h.handed.iter().any(|x| {
-        x.head == pr.head
-            && x.class
-                .as_deref()
-                .is_none_or(|c| c == crate::classify::Class::Conflict.slug())
-    }) {
+    if h.handed
+        .iter()
+        .any(|x| x.head == pr.head && x.class.as_deref().is_none_or(|c| c == case.class().slug()))
+    {
         return skip(ModelSkip::Handed);
     }
     if let Some(until) = repo.blocked_until.filter(|u| *u > now) {
@@ -284,6 +336,56 @@ pub fn model_repair_decision(
 /// A run that stopped at a usage limit: no attempt, no budget spent.
 fn limited(r: &crate::model::ModelRepairRecord) -> bool {
     r.why.as_deref() == Some("usage-limit")
+}
+
+/// The failed required checks of `pr`'s head.
+fn failed_required(pr: &PullRequest) -> impl Iterator<Item = &crate::model::Check> {
+    pr.checks
+        .iter()
+        .filter(|c| c.required && c.state == CheckState::Failure)
+}
+
+/// Whether `pr`'s head failed a required check because of the change: at least one failed,
+/// and none of them because of the infrastructure (that is rerun first, and a second failure a
+/// rule still names the infrastructure's is left to a person).
+fn change_failure(pr: &PullRequest) -> bool {
+    let mut failed = failed_required(pr).peekable();
+    failed.peek().is_some() && failed.all(|c| !c.infrastructure)
+}
+
+/// The end of the log of every failed required check of `pr`, read with `read` (the forge's
+/// reader). `Err` when one cannot be attributed to a job the forge can read (no log
+/// reference: a status of another system), the forge gives none or an empty one, or more than
+/// [`MAX_FAILED_CHECKS`] failed: then no model runs.
+pub fn failed_logs(
+    pr: &PullRequest,
+    mut read: impl FnMut(&crate::model::Check) -> Option<String>,
+) -> Result<Vec<FailedLog>, String> {
+    let failed: Vec<_> = failed_required(pr).collect();
+    if failed.is_empty() {
+        return Err("no required check failed".into());
+    }
+    if failed.len() > MAX_FAILED_CHECKS {
+        return Err(format!(
+            "{} failed checks, more than the {MAX_FAILED_CHECKS} one prompt holds",
+            failed.len()
+        ));
+    }
+    failed
+        .into_iter()
+        .map(|c| {
+            if c.log_ref.is_none() {
+                return Err(format!("the forge keeps no log of the check {:?}", c.name));
+            }
+            match read(c) {
+                Some(log) if !log.trim().is_empty() => Ok(FailedLog {
+                    check: c.name.clone(),
+                    log,
+                }),
+                _ => Err(format!("the log of the check {:?} cannot be read", c.name)),
+            }
+        })
+        .collect()
 }
 
 /// Model runs recorded on `pulls` within 24 hours of `now`.
@@ -337,6 +439,8 @@ impl ModelSkip {
                 "the [model] subscription does not serve this pull request's author".into()
             }
             ModelSkip::Unresolved => "the model could not resolve this head".into(),
+            ModelSkip::CaseOff => "the repository does not let the model repair this".into(),
+            ModelSkip::NotAChangeFailure => "no required check failed because of the change".into(),
             other => format!("{other:?}"),
         }
     }

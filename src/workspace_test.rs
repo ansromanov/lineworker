@@ -173,6 +173,8 @@ fn task(head: &str, fast_check: &str) -> Task {
         }
         .config("acme/shop")
         .unwrap(),
+        case: crate::model_repair_decide::Case::Conflict,
+        logs: vec![],
     }
 }
 
@@ -684,4 +686,70 @@ fn local_git_pushes_nothing_when_the_change_adds_a_symlink() {
     assert_eq!(git(&bare, &["rev-parse", "refs/heads/feat"]), head);
     assert!(comments.0.borrow().last().unwrap().contains("symlink"));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A runner that fixes `feature.txt`, as a red check's log would ask.
+struct Fixer;
+
+impl crate::model_run::ModelRunner for Fixer {
+    fn run(
+        &self,
+        run: &crate::model_run::ModelRun<'_>,
+    ) -> Result<crate::model_usage::ModelReport, String> {
+        assert!(
+            run.prompt.contains("expected fixed"),
+            "the prompt holds the log"
+        );
+        std::fs::write(run.dir.join("feature.txt"), "fixed\n").unwrap();
+        Ok(crate::model_usage::ModelReport {
+            model: "claude-haiku-5-5".into(),
+            result: "LINEWORKER: RESOLVED".into(),
+            ..Default::default()
+        })
+    }
+}
+
+#[test]
+fn local_git_pushes_a_red_checks_fix_as_one_ordinary_commit_on_the_head() {
+    let root = scratch("model-red");
+    let head = remote_with_conflict(&root, false);
+    let bare = root.join("remote.git");
+    let remote = Remote::new(bare.to_str().unwrap(), None);
+    let comments = Comments::default();
+    let mut task = model_task(&head, "grep -qx fixed feature.txt");
+    task.case = crate::model_repair_decide::Case::RedChecks;
+    task.logs = vec![crate::model_repair_decide::FailedLog {
+        check: "test".into(),
+        log: "feature.txt: expected fixed".into(),
+    }];
+    let report = crate::model_repair::run(
+        &LocalGits,
+        &Fixer,
+        &comments,
+        None,
+        &remote,
+        &task,
+        "lineworker@test",
+        0,
+        &crate::model_repair_decide::Gate::default(),
+    )
+    .unwrap();
+    let tip = git(&bare, &["rev-parse", "refs/heads/feat"]);
+    let parents = git(&bare, &["rev-list", "--parents", "-n", "1", &tip]);
+    let _ = std::fs::remove_dir_all(&root);
+    let pushed = report
+        .pushed
+        .clone()
+        .unwrap_or_else(|| panic!("{report:?} {:?}", comments.0));
+    assert_eq!(tip, pushed);
+    // One parent, the head: no merge of the base.
+    assert_eq!(parents, format!("{tip} {head}"));
+    assert!(
+        comments
+            .0
+            .borrow()
+            .last()
+            .unwrap()
+            .contains("model-repair case=red from=")
+    );
 }

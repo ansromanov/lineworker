@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::tests::pull;
-use crate::model::{Handed, Mergeable, ModelRepairRecord};
+use crate::model::{CheckState, Handed, Mergeable, ModelRepairRecord};
 use crate::model_access::{Auth, ModelSection};
 
 const T: Time = 1_800_000_000;
@@ -121,7 +121,7 @@ fn paths_are_denied_by_the_deny_list_and_kept_to_the_allowed_list() {
 #[test]
 fn a_conflict_that_no_rule_stops_is_repaired() {
     assert_eq!(
-        model_repair_decision(&conflict(), &config(), None, T, &facts()),
+        model_repair_decision(&conflict(), &config(), Case::Conflict, None, T, &facts()),
         ModelDecision::Repair
     );
 }
@@ -129,7 +129,7 @@ fn a_conflict_that_no_rule_stops_is_repaired() {
 #[test]
 fn each_rule_stops_a_model_repair() {
     let skip = |pr: &PullRequest, c: &ModelRepairConfig, live: Option<&str>, f: &ModelFacts| {
-        match model_repair_decision(pr, c, live, T, f) {
+        match model_repair_decision(pr, c, Case::Conflict, live, T, f) {
             ModelDecision::Skip(s) => Some(s),
             ModelDecision::Repair => None,
         }
@@ -252,11 +252,11 @@ fn a_subscription_serves_only_its_authors() {
     let mut mine = conflict();
     mine.author = "Me".into();
     assert_eq!(
-        model_repair_decision(&mine, &c, None, T, &facts()),
+        model_repair_decision(&mine, &c, Case::Conflict, None, T, &facts()),
         ModelDecision::Repair
     );
     assert_eq!(
-        model_repair_decision(&conflict(), &c, None, T, &facts()),
+        model_repair_decision(&conflict(), &c, Case::Conflict, None, T, &facts()),
         ModelDecision::Skip(ModelSkip::NotPermitted)
     );
 }
@@ -271,7 +271,7 @@ fn a_usage_limit_is_no_failed_attempt_and_old_runs_leave_the_day() {
         .model_repairs
         .push(record("old", Some("x"), None, T - 2 * 24 * 3600));
     assert_eq!(
-        model_repair_decision(&pr, &config(), None, T, &facts()),
+        model_repair_decision(&pr, &config(), Case::Conflict, None, T, &facts()),
         ModelDecision::Repair
     );
     assert_eq!(runs_today(std::slice::from_ref(&pr), T), 0);
@@ -342,4 +342,212 @@ fn paths_are_compared_without_case_and_without_a_leading_dot_slash() {
     .config("acme/shop")
     .unwrap();
     assert!(only_src.path_allowed("./SRC/lib.rs"));
+}
+
+/// A pull request whose required check `test` failed on its head, with a log to read.
+fn red() -> PullRequest {
+    let mut pr = pull(T);
+    let mut failed = crate::model::tests::check("test", CheckState::Failure, Some(T + 60));
+    failed.log_ref = Some("41".into());
+    pr.checks = vec![failed];
+    pr
+}
+
+fn both_cases() -> ModelRepairConfig {
+    ModelRepairSection {
+        cases: Some(vec![Case::Conflict, Case::RedChecks]),
+        ..Default::default()
+    }
+    .config("acme/shop")
+    .unwrap()
+}
+
+#[test]
+fn only_conflicts_go_to_the_model_unless_the_repository_names_red_checks() {
+    assert_eq!(config().cases, vec![Case::Conflict]);
+    assert_eq!(both_cases().cases, vec![Case::Conflict, Case::RedChecks]);
+    let none = ModelRepairSection {
+        cases: Some(vec![]),
+        ..Default::default()
+    }
+    .config("acme/shop")
+    .unwrap_err();
+    assert!(none.contains("cases"), "{none}");
+    use crate::config::File;
+    let file = |cases: &str| {
+        File::parse(&format!(
+            "[model]\napi_key_file = \"/k\"\n[[repository]]\nname = \"acme/shop\"\n\
+             [repository.repair]\nfast_check = [\"check\"]\n[repository.repair.model]\n{cases}"
+        ))
+    };
+    let parsed = file("cases = [\"conflict\", \"red\"]\n").unwrap();
+    let m = parsed.repair_for("acme/shop").unwrap().model.unwrap();
+    assert_eq!(m.cases, vec![Case::Conflict, Case::RedChecks]);
+    assert!(file("cases = [\"threads\"]\n").is_err());
+}
+
+#[test]
+fn a_real_failure_of_a_required_check_is_repaired_only_where_red_checks_are_opted_in() {
+    let f = facts();
+    let decide = |pr: &PullRequest, c: &ModelRepairConfig| {
+        model_repair_decision(pr, c, Case::RedChecks, None, T, &f)
+    };
+    assert_eq!(decide(&red(), &both_cases()), ModelDecision::Repair);
+    assert_eq!(
+        decide(&red(), &config()),
+        ModelDecision::Skip(ModelSkip::CaseOff)
+    );
+    // A conflict is still repaired by default.
+    assert_eq!(
+        model_repair_decision(&conflict(), &config(), Case::Conflict, None, T, &f),
+        ModelDecision::Repair
+    );
+    let only_red = ModelRepairSection {
+        cases: Some(vec![Case::RedChecks]),
+        ..Default::default()
+    }
+    .config("acme/shop")
+    .unwrap();
+    assert_eq!(
+        model_repair_decision(&conflict(), &only_red, Case::Conflict, None, T, &f),
+        ModelDecision::Skip(ModelSkip::CaseOff)
+    );
+}
+
+#[test]
+fn each_rule_stops_a_red_checks_repair() {
+    let c = both_cases();
+    let f = facts();
+    let with = |change: fn(&mut PullRequest)| {
+        let mut pr = red();
+        change(&mut pr);
+        pr
+    };
+    let table: Vec<(PullRequest, ModelSkip)> = vec![
+        // The infrastructure's failure is rerun, not repaired.
+        (
+            with(|p| p.checks[0].infrastructure = true),
+            ModelSkip::NotAChangeFailure,
+        ),
+        // One infrastructure failure next to the change's: still not the model's.
+        (
+            with(|p| {
+                let mut lost = p.checks[0].clone();
+                lost.name = "build".into();
+                lost.infrastructure = true;
+                p.checks.push(lost);
+            }),
+            ModelSkip::NotAChangeFailure,
+        ),
+        // A check that is not required says nothing.
+        (
+            with(|p| p.checks[0].required = false),
+            ModelSkip::NotAChangeFailure,
+        ),
+        (
+            with(|p| p.checks[0].state = CheckState::Success),
+            ModelSkip::NotAChangeFailure,
+        ),
+        (
+            with(|p| p.head_repo = Some("fork/shop".into())),
+            ModelSkip::Fork,
+        ),
+        (
+            with(|p| p.head_branch = "main".into()),
+            ModelSkip::ProtectedBranch,
+        ),
+        // The same head is never repaired twice, whatever the case of the first run.
+        (
+            with(|p| {
+                p.history
+                    .model_repairs
+                    .push(record("h1", Some("h2"), None, T - 10))
+            }),
+            ModelSkip::AlreadyPushed,
+        ),
+        (
+            with(|p| {
+                p.history
+                    .model_repairs
+                    .push(record("h1", None, None, T - 10))
+            }),
+            ModelSkip::AttemptsSpent,
+        ),
+        (
+            with(|p| {
+                p.history.handed.push(Handed {
+                    head: "h1".into(),
+                    class: Some("red".into()),
+                })
+            }),
+            ModelSkip::Handed,
+        ),
+    ];
+    for (pr, want) in table {
+        assert_eq!(
+            model_repair_decision(&pr, &c, Case::RedChecks, None, T, &f),
+            ModelDecision::Skip(want),
+            "{want:?}"
+        );
+    }
+    // A hand-off of the head in another class does not stop it.
+    let mut pr = red();
+    pr.history.handed.push(Handed {
+        head: "h1".into(),
+        class: Some("conflict".into()),
+    });
+    assert_eq!(
+        model_repair_decision(&pr, &c, Case::RedChecks, None, T, &f),
+        ModelDecision::Repair
+    );
+    assert_eq!(
+        model_repair_decision(&red(), &c, Case::RedChecks, Some("s"), T, &f),
+        ModelDecision::Skip(ModelSkip::LiveSession)
+    );
+}
+
+#[test]
+fn the_logs_of_the_failed_checks_are_read_or_nothing_runs() {
+    let read = |pr: &PullRequest, log: Option<&str>| {
+        failed_logs(pr, |c| {
+            assert_eq!(c.log_ref.as_deref(), Some("41"));
+            log.map(str::to_string)
+        })
+    };
+    let logs = read(&red(), Some("error[E0599]: no method")).unwrap();
+    assert_eq!(
+        logs,
+        vec![FailedLog {
+            check: "test".into(),
+            log: "error[E0599]: no method".into()
+        }]
+    );
+    // Unavailable: the forge gives nothing, or only blanks.
+    assert!(read(&red(), None).unwrap_err().contains("test"));
+    assert!(read(&red(), Some(" \n")).is_err());
+    // Not attributable: a failed check with no log the forge can read (a status of another
+    // system).
+    let mut external = red();
+    external.checks[0].log_ref = None;
+    assert!(read(&external, Some("x")).is_err());
+    // Too many failed checks to fit one prompt.
+    let mut many = red();
+    for n in 0..MAX_FAILED_CHECKS {
+        let mut c = many.checks[0].clone();
+        c.name = format!("job{n}");
+        many.checks.push(c);
+    }
+    assert!(
+        read(&many, Some("x"))
+            .unwrap_err()
+            .contains("failed checks")
+    );
+    // Checks that passed or are not required are not read.
+    let mut mixed = red();
+    let mut other = mixed.checks[0].clone();
+    other.name = "optional".into();
+    other.required = false;
+    other.log_ref = None;
+    mixed.checks.push(other);
+    assert_eq!(read(&mixed, Some("boom")).unwrap().len(), 1);
 }

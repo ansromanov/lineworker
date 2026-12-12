@@ -12,7 +12,9 @@ use crate::executor::{Done, Executor, Refused};
 use crate::forge::Forge;
 use crate::mainline::assess;
 use crate::model::{PullRequest, Time};
-use crate::model_repair_decide::{ModelDecision, ModelFacts, ModelSkip, model_repair_decision};
+use crate::model_repair_decide::{
+    Case, FailedLog, ModelDecision, ModelFacts, ModelSkip, failed_logs, model_repair_decision,
+};
 use crate::notify::{Notice, Notifier};
 use crate::repair::Task;
 use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
@@ -39,7 +41,7 @@ pub enum Item {
         pr: Box<PullRequest>,
         task: Box<Task>,
     },
-    /// A conflict to repair with a model.
+    /// A conflict or failed checks to repair with a model.
     ModelRepair {
         pr: Box<PullRequest>,
         task: Box<Task>,
@@ -157,18 +159,7 @@ pub fn plan_with(
                 repairs_today,
             };
             let live = pr.author_session.as_deref();
-            let task = || {
-                Box::new(Task {
-                    repo: snapshot.repo.clone(),
-                    number: pr.number,
-                    head: pr.head.clone(),
-                    branch: pr.head_branch.clone(),
-                    base: pr.base_branch.clone(),
-                    default_branch: snapshot.default_branch.clone(),
-                    project: config.notify.as_ref().map(|n| n.project.clone()),
-                    config: rc.clone(),
-                })
-            };
+            let task = || task_of(&snapshot, pr, config, rc, Case::Conflict, vec![]);
             // A repository that regenerates nothing leaves every conflict to the model.
             let mut no_model = if rc.regenerable.is_empty() {
                 RepairDecision::Skip(Skip::Unfit)
@@ -176,14 +167,8 @@ pub fn plan_with(
                 repair_decision(pr, Some(rc), &pr.history, live, now, &facts)
             };
             if let (RepairDecision::Skip(Skip::Unfit), Some(mc)) = (no_model, &rc.model) {
-                let facts = ModelFacts {
-                    name: &snapshot.repo,
-                    default_branch: &snapshot.default_branch,
-                    runs_today: model_runs,
-                    blocked_until: blocked,
-                    gitea_unverified: rc.on_gitea && !rc.allow_gitea,
-                };
-                match model_repair_decision(pr, mc, live, now, &facts) {
+                let facts = model_facts(&snapshot, rc, model_runs, blocked);
+                match model_repair_decision(pr, mc, Case::Conflict, live, now, &facts) {
                     ModelDecision::Repair => {
                         model_runs += 1;
                         items.push(Item::ModelRepair {
@@ -232,6 +217,45 @@ pub fn plan_with(
                 RepairDecision::Skip(_) => {}
             }
         }
+        // Red checks: after a rerun of an infrastructure failure (decided before), and only for
+        // a failure of the change on the head.
+        if let Some(rc) = repair
+            && let Some(mc) = &rc.model
+            && decision == Decision::Act(Action::RepairFailure { class: Class::Red })
+        {
+            let facts = model_facts(&snapshot, rc, model_runs, blocked);
+            let live = pr.author_session.as_deref();
+            match model_repair_decision(pr, mc, Case::RedChecks, live, now, &facts) {
+                // The logs are read only for a head the model may repair; without them it
+                // goes to a person, as without the opt-in.
+                ModelDecision::Repair => {
+                    if let Ok(logs) = failed_logs(pr, |c| forge.check_log(&snapshot.repo, c)) {
+                        model_runs += 1;
+                        items.push(Item::ModelRepair {
+                            pr: Box::new(pr.clone()),
+                            task: task_of(&snapshot, pr, config, rc, Case::RedChecks, logs),
+                        });
+                        continue;
+                    }
+                }
+                ModelDecision::Skip(ModelSkip::AlreadyPushed | ModelSkip::UsageLimit(_)) => {
+                    continue;
+                }
+                ModelDecision::Skip(ModelSkip::Unresolved | ModelSkip::AttemptsSpent) => {
+                    decision = Decision::HandToOwner {
+                        class: Class::Red,
+                        why: HandReason::RepairFailed,
+                    };
+                }
+                ModelDecision::Skip(ModelSkip::PullBudgetSpent | ModelSkip::DayBudgetSpent) => {
+                    decision = Decision::HandToOwner {
+                        class: Class::Red,
+                        why: HandReason::BudgetSpent,
+                    };
+                }
+                ModelDecision::Skip(_) => {}
+            }
+        }
         let writes = plan_writes(pr, &decision, can, config, now);
         if !writes.is_empty() {
             items.push(Item::Pull {
@@ -247,6 +271,45 @@ pub fn plan_with(
         report,
         items,
     })
+}
+
+/// The repair of `case` of `pr`.
+fn task_of(
+    snapshot: &crate::forge::Snapshot,
+    pr: &PullRequest,
+    config: &Config,
+    rc: &RepairConfig,
+    case: Case,
+    logs: Vec<FailedLog>,
+) -> Box<Task> {
+    Box::new(Task {
+        repo: snapshot.repo.clone(),
+        number: pr.number,
+        head: pr.head.clone(),
+        branch: pr.head_branch.clone(),
+        base: pr.base_branch.clone(),
+        default_branch: snapshot.default_branch.clone(),
+        project: config.notify.as_ref().map(|n| n.project.clone()),
+        config: rc.clone(),
+        case,
+        logs,
+    })
+}
+
+/// What the decision of a model repair knows about the repository.
+fn model_facts<'a>(
+    snapshot: &'a crate::forge::Snapshot,
+    rc: &RepairConfig,
+    runs_today: usize,
+    blocked_until: Option<Time>,
+) -> ModelFacts<'a> {
+    ModelFacts {
+        name: &snapshot.repo,
+        default_branch: &snapshot.default_branch,
+        runs_today,
+        blocked_until,
+        gitea_unverified: rc.on_gitea && !rc.allow_gitea,
+    }
 }
 
 /// The row of the stats page for a pull request that is stuck (not healthy, not skipped).
@@ -417,7 +480,11 @@ pub fn run_with(
             Item::Repair { pr, task } | Item::ModelRepair { pr, task } => {
                 let model = matches!(item, Item::ModelRepair { .. });
                 let (action, short) = if model {
-                    ("model_repair", "repair the conflict with a model")
+                    let short = match task.case {
+                        Case::Conflict => "repair the conflict with a model",
+                        Case::RedChecks => "repair the failed checks with a model",
+                    };
+                    ("model_repair", short)
                 } else {
                     ("repair", "repair the conflict without a model")
                 };

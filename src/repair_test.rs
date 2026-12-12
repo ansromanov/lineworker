@@ -148,6 +148,8 @@ fn task() -> Task {
         }
         .config("acme/shop")
         .unwrap(),
+        case: crate::model_repair_decide::Case::Conflict,
+        logs: vec![],
     }
 }
 

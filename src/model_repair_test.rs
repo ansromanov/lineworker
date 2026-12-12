@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::act::{Write, Writer};
-use crate::model_repair_decide::ModelRepairSection;
+use crate::model_repair_decide::{Case, FailedLog, ModelRepairSection};
 use crate::model_usage::{ModelReport, Usage};
 use crate::repair_decide::RepairSection;
 use crate::workspace::{Ran, Remote, Seal, Workspace, Workspaces};
@@ -181,6 +181,8 @@ fn task() -> Task {
         default_branch: "main".into(),
         project: None,
         config,
+        case: Case::Conflict,
+        logs: vec![],
     }
 }
 
@@ -205,6 +207,15 @@ fn attempt(
     change: impl FnOnce(&mut Fake),
     answer: Result<ModelReport, String>,
 ) -> (Report, Vec<String>, Vec<String>) {
+    attempt_on(&task(), change, answer)
+}
+
+/// [`attempt`] of `task`.
+fn attempt_on(
+    task: &Task,
+    change: impl FnOnce(&mut Fake),
+    answer: Result<ModelReport, String>,
+) -> (Report, Vec<String>, Vec<String>) {
     let log: Log = Rc::default();
     let mut fake = Fake::new(&log);
     change(&mut fake);
@@ -221,7 +232,7 @@ fn attempt(
         &forge,
         None,
         &remote,
-        &task(),
+        task,
         "lineworker@test",
         T,
         &gate,
@@ -511,4 +522,127 @@ fn a_failed_login_is_a_configuration_problem_with_no_comment_and_no_push() {
         "{log:?}"
     );
     assert_eq!(gate.until(), None);
+}
+
+/// A red-checks repair of `test`, whose log names the file to fix.
+fn red_task() -> Task {
+    let mut t = task();
+    t.case = Case::RedChecks;
+    t.config.model.as_mut().unwrap().cases = vec![Case::Conflict, Case::RedChecks];
+    t.logs = vec![FailedLog {
+        check: "test".into(),
+        log: "error[E0599]: no method `run` at src/lib.rs:3".into(),
+    }];
+    t
+}
+
+#[test]
+fn a_fixed_red_check_is_pushed_as_one_ordinary_commit_on_the_head_without_a_merge() {
+    let (r, log, comments) = attempt_on(
+        &red_task(),
+        |_| {},
+        Ok(report("fixed\nLINEWORKER: RESOLVED")),
+    );
+    assert_eq!(
+        r.pushed.as_deref(),
+        Some("beefcafe99"),
+        "{log:?} {comments:?}"
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|l| !l.starts_with("model "))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            "checkout fix/login@h1 main",
+            "seal",
+            "run check",
+            "changes",
+            "special src/lib.rs",
+            "stage src/lib.rs",
+            "commit",
+            "comment <!-- lineworker: claimed -->",
+            "push fix/login",
+            "comment <!-- lineworker: released -->",
+            "comment <!-- lineworker: model-repair case=red from=h1 pushed=beefcafe99 -->",
+        ]
+    );
+    let body = comments.last().unwrap();
+    assert!(body.contains("failed check"), "{body}");
+    assert!(body.contains("`test`"), "{body}");
+    assert!(body.contains("`check` passed"), "{body}");
+    assert!(body.contains("6 turns"), "{body}");
+    assert!(!body.contains("merge"), "{body}");
+    assert!(
+        r.line
+            .starts_with("did repair the failed checks with a model: pushed beefcaf "),
+        "{}",
+        r.line
+    );
+}
+
+#[test]
+fn a_red_checks_run_that_changes_nothing_or_a_denied_path_or_fails_its_check_pushes_nothing() {
+    let resolved = || Ok(report("LINEWORKER: RESOLVED"));
+    let (r, log, comments) = attempt_on(&red_task(), |f| f.changed = vec![], resolved());
+    assert_eq!(r.pushed, None);
+    assert!(!log.iter().any(|l| l == "commit"), "{log:?}");
+    assert!(
+        comments
+            .last()
+            .unwrap()
+            .starts_with("<!-- lineworker: model-repair case=red from=h1 pushed=none -->")
+    );
+    assert!(comments.last().unwrap().contains("changed nothing"));
+    let (r, _, comments) = attempt_on(
+        &red_task(),
+        |f| f.changed = vec![".github/workflows/ci.yml".into()],
+        resolved(),
+    );
+    assert_eq!(r.pushed, None);
+    assert!(
+        comments
+            .last()
+            .unwrap()
+            .contains(".github/workflows/ci.yml")
+    );
+    let (r, _, comments) = attempt_on(
+        &red_task(),
+        |f| {
+            f.changed = vec!["src/lib.rs".into(), "link".into()];
+            f.special = vec!["link".into()];
+        },
+        resolved(),
+    );
+    assert_eq!(r.pushed, None);
+    assert!(comments.last().unwrap().contains("symlink"));
+    let (r, _, comments) = attempt_on(&red_task(), |f| f.check_ok = false, resolved());
+    assert_eq!(r.pushed, None);
+    assert!(comments.last().unwrap().contains("E0425"));
+    let (r, _, comments) = attempt_on(
+        &red_task(),
+        |_| {},
+        Ok(report(
+            "LINEWORKER: UNRESOLVED the test needs a design decision",
+        )),
+    );
+    assert_eq!(r.pushed, None);
+    assert!(comments.last().unwrap().starts_with(
+        "<!-- lineworker: model-repair case=red from=h1 pushed=none why=unresolved -->"
+    ));
+}
+
+#[test]
+fn the_dry_run_of_red_checks_names_the_failed_checks_and_the_log_cap() {
+    let d = describe(&red_task());
+    for part in [
+        "failed checks",
+        "`test`",
+        "claude -p",
+        "one commit",
+        "`check`",
+    ] {
+        assert!(d.contains(part), "{part}: {d}");
+    }
+    assert!(!d.contains("merge commit") && !d.contains("E0599"), "{d}");
 }

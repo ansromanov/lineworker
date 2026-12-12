@@ -58,22 +58,25 @@ model](design.md#repair-without-a-model).
 | `per_day` | `10` | Repairs of the repository within 24 hours, counted from the markers on its **open** pull requests (closed ones are not counted; no installation-wide limit yet, [#153](https://github.com/ansromanov/lineworker/issues/153)). |
 | `allow_gitea` | `false` | Repair on a Gitea forge; off until pushing with the token is verified there. GitHub ignores it. |
 | `timeout_secs` | `600` | The time each command may take. |
-| `model` | off | A `[repository.repair.model]` table: repair other conflicts with a model (below). With it, `regenerable` and `regenerate` may both be left out: then every conflict goes to the model. |
+| `model` | off | A `[repository.repair.model]` table: repair other conflicts, and optionally red checks, with a model (below). With it, `regenerable` and `regenerate` may both be left out: then every conflict goes to the model. |
 
 ### `[repository.repair.model]`
 
 Repairs, with Claude Code headless (`claude -p`), a conflict the repair without a model cannot
-take (a conflict in code). Needs a top-level `[model]`. See [Repair with a
-model](design.md#repair-with-a-model). The same trust warning as above applies: the fast check
-runs the pull request's code, and the model reads it.
+take (a conflict in code), and, where `cases` names `"red"`, the failed required checks of a
+head from the end of their logs. Needs a top-level `[model]`. See [Repair with a
+model](design.md#repair-with-a-model) and [Red checks with a
+model](design.md#red-checks-with-a-model). The same trust warning as above applies: the fast
+check runs the pull request's code, and the model reads it.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `model` | `haiku` | The model; a run whose result reports another model is a failure. |
+| `cases` | `["conflict"]` | What the model repairs: `"conflict"`, `"red"` (failed required checks: the end of their logs goes into the prompt as data, one ordinary commit is pushed on the head), or both. An empty list is refused; remove the section to turn the model off. |
 | `max_turns` | `20` | Turns of one run. |
 | `timeout_secs` | `900` | The time one run may take. |
-| `max_diff_bytes` | `60000` | The most of the conflict diff the prompt holds (at most 65536); a longer one is cut with a marker. |
-| `attempts_per_head` | `1` | Failed runs on one head before the pull request goes to a person. |
+| `max_diff_bytes` | `60000` | The most of the conflict diff, or of the failed checks' logs (shared among them, each keeping its end), the prompt holds (at most 65536); a longer one is cut with a marker. |
+| `attempts_per_head` | `1` | Failed runs on one head before the pull request goes to a person. This and the two below count both cases together. |
 | `per_pull_per_day` | `2` | Runs on one pull request within 24 hours. |
 | `per_day` | `5` | Runs in the repository within 24 hours, counted on its **open** pull requests (no installation-wide limit yet, [#153](https://github.com/ansromanov/lineworker/issues/153)). |
 | `allowed_paths` | any | Paths the change may touch. A pattern ending in `/` is a directory; one starting with `**/` matches at any depth; otherwise the whole path, `*` being any text. Case does not count, nor a leading `./`; a symlink or submodule in the change is always refused. |
