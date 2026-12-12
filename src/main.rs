@@ -453,7 +453,10 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     // The state store: the limit of model repairs across repositories counts in it.
     let model = file.model.as_ref();
     let store: Box<dyn lineworker::store::Store> = match model.and_then(|m| m.store_file.as_ref()) {
-        Some(path) => Box::new(lineworker::store::FileStore::new(path)),
+        // A record that fails holds the model repairs of the rest of the pass.
+        Some(path) => Box::new(lineworker::store::Latched::new(
+            lineworker::store::FileStore::new(path),
+        )),
         None => Box::new(lineworker::store::NoStore),
     };
     // A store that cannot be read or written holds every model repair: said once per pass.

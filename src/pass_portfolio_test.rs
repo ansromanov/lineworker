@@ -384,3 +384,33 @@ fn a_store_that_cannot_be_written_holds_the_repair_before_it_starts() {
     assert!(exec.model_repairs.borrow().is_empty(), "{}", out.report);
     assert!(exec.writes.borrow().is_empty(), "{}", out.report);
 }
+
+#[test]
+fn after_a_failed_record_no_further_limited_repair_starts_in_the_pass() {
+    let exec = Recording::default();
+    let out = pass(
+        &exec,
+        &ReadOnly(MemoryStore::default()),
+        "acme/shop",
+        vec![conflict(5), conflict(6), conflict(7)],
+        Some(5),
+        true,
+    );
+    assert_eq!(
+        *exec.model_repairs.borrow(),
+        vec![("acme/shop".into(), 5)],
+        "{}",
+        out.report
+    );
+    // Said once; the others are held, not handed over.
+    assert_eq!(out.failures, 1, "{}", out.report);
+    assert!(exec.writes.borrow().is_empty(), "{}", out.report);
+    assert_eq!(
+        out.report
+            .matches("could not record an earlier run")
+            .count(),
+        2,
+        "{}",
+        out.report
+    );
+}

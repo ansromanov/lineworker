@@ -179,3 +179,58 @@ fn a_symbolic_link_is_refused_as_the_store_and_never_followed_for_the_temporary_
     assert!(linked.is_symlink(), "the link is not replaced");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_leftover_temporary_file_is_skipped_for_a_fresh_name() {
+    let (dir, file) = place("collide");
+    let path = std::path::Path::new(&file);
+    let taken = dir.join(".store.tsv.leftover.tmp");
+    std::fs::write(&taken, "old").unwrap();
+    let fresh = dir.join(".store.tsv.fresh.tmp");
+    let got = write_private_as(b"new", [taken.clone(), fresh.clone()]).unwrap();
+    assert_eq!(got, fresh);
+    assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "new");
+    assert_eq!(
+        std::fs::read_to_string(&taken).unwrap(),
+        "old",
+        "never overwritten"
+    );
+    // Every candidate taken: an error, and nothing new is left behind.
+    let e = write_private_as(b"new", [taken.clone(), fresh.clone()]).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    // The names it makes differ every time.
+    assert_ne!(temp_name(path), temp_name(path));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A store whose records fail while it still reads.
+struct FailingRecord(MemoryStore);
+
+impl Store for FailingRecord {
+    fn record(&self, _key: &str, _at: Time) -> Result<(), String> {
+        Err("disk full".into())
+    }
+    fn used(&self, key: &str, since: Time) -> Result<usize, String> {
+        self.0.used(key, since)
+    }
+}
+
+#[test]
+fn after_a_failed_record_a_latched_store_is_not_ready_for_the_rest_of_the_pass() {
+    let s = Latched::new(FailingRecord(MemoryStore::default()));
+    assert_eq!(s.ready(), Ok(()));
+    assert_eq!(s.used("k", 0), Ok(0));
+    assert_eq!(s.record("k", T), Err("disk full".into()));
+    let e = s.ready().unwrap_err();
+    assert!(
+        e.contains("could not record") && e.contains("disk full"),
+        "{e}"
+    );
+    assert!(s.used("k", 0).is_err());
+    // A store that works is passed through.
+    let ok = Latched::new(MemoryStore::default());
+    ok.record("k", T).unwrap();
+    assert_eq!(ok.used("k", 0), Ok(1));
+    assert_eq!(ok.ready(), Ok(()));
+}

@@ -465,14 +465,18 @@ store_file = "/var/lib/lineworker/store.tsv"  # required with repairs_per_day
   is created in its directory and removed). When it is not (a missing directory, a read-only
   volume, an unreadable file), no model repair starts and nothing is written to the pull
   requests (they wait, as for a usage limit); the run reports it once and fails. A run the
-  store still cannot record is a failure of that repository's pass.
+  store still cannot record is a failure of that repository's pass, and no further model
+  repair starts for the rest of the pass, in that repository or the next ones (they wait, as
+  above), so the slot it could not record is not spent again.
 - The file (`src/store.rs`, `FileStore`) holds one `key<TAB>time` line per use. Every record
   rewrites it through a new temporary file beside it (a unique name created exclusively, so it
-  never opens an existing file or follows a link; mode 0600; synced, then renamed), keeping
+  never opens an existing file or follows a link, and a name a crash left behind is skipped for
+  a fresh one; mode 0600; synced, then renamed), keeping
   only the last 24 hours, so it stays small. A missing file in an existing directory is an
   empty store (the first run); a missing directory is an error. `store_file` may not be a
   symbolic link: it is refused rather than replaced. A line that cannot be read (torn or
-  edited) is left out. It holds no
+  edited) is left out. The store's directory must be writable by lineworker only: whoever can
+  change it can change the count. It holds no
   secret, only keys such as `model_repair` and `acme/shop#7:writes` with times.
 - One lineworker per file: two processes writing it at once can lose a use. A CronJob needs
   `concurrencyPolicy: Forbid` and a volume that survives runs (a PersistentVolumeClaim) mounted

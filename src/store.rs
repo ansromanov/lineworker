@@ -150,31 +150,99 @@ impl Store for FileStore {
 }
 
 /// Writes `bytes` to a new file beside `path` (never an existing one, never through a link),
-/// readable by its owner only, synced to the disk; returns its path. Nothing is left behind
-/// on an error.
+/// readable by its owner only, synced to the disk; returns its path. A name already taken (a
+/// leftover of a crash) is skipped for a fresh one, a few times; nothing is left behind on an
+/// error.
 fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    use std::io::Write;
+    write_private_as(bytes, (0..8).map(|_| temp_name(path)))
+}
+
+/// A fresh name for a temporary file beside `path`.
+fn temp_name(path: &std::path::Path) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(
-        ".{name}.{}.{}.tmp",
+    path.with_file_name(format!(
+        ".{name}.{}.{nanos}.{}.tmp",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    ))
+}
+
+/// [`write_private`] into the first of `names` that does not exist yet.
+fn write_private_as(
+    bytes: &[u8],
+    names: impl IntoIterator<Item = PathBuf>,
+) -> std::io::Result<PathBuf> {
+    use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&tmp)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    match written {
-        Ok(()) => Ok(tmp),
-        Err(e) => {
-            drop(file);
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
+    let mut taken = std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free name for a temporary file",
+    );
+    for tmp in names {
+        let mut file = match options.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                taken = e;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        return match file.write_all(bytes).and_then(|()| file.sync_all()) {
+            Ok(()) => Ok(tmp),
+            Err(e) => {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        };
+    }
+    Err(taken)
+}
+
+/// A store that, once a record failed, is neither ready nor readable for the rest of its life
+/// (one pass): a use it could not keep must not be spent again by a later repository.
+pub struct Latched<S> {
+    inner: S,
+    failed: Mutex<Option<String>>,
+}
+
+impl<S: Store> Latched<S> {
+    pub fn new(inner: S) -> Latched<S> {
+        Latched {
+            inner,
+            failed: Mutex::new(None),
         }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match &*self.failed.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(e) => Err(format!("the store could not record a use earlier: {e}")),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<S: Store> Store for Latched<S> {
+    fn record(&self, key: &str, at: Time) -> Result<(), String> {
+        self.inner.record(key, at).inspect_err(|e| {
+            *self.failed.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.clone());
+        })
+    }
+    fn used(&self, key: &str, since: Time) -> Result<usize, String> {
+        self.check()?;
+        self.inner.used(key, since)
+    }
+    fn ready(&self) -> Result<(), String> {
+        self.check()?;
+        self.inner.ready()
     }
 }
 

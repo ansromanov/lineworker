@@ -502,6 +502,8 @@ pub fn run_with(
         portfolio_of(repair, store, now),
     )?;
     let limited = limit_of(repair).is_some();
+    // A run the store could not record: no further limited model repair starts in this pass.
+    let mut unkept = false;
     let mut report = planned.report;
     let mut failures = 0;
     let mut lines = String::new();
@@ -562,6 +564,11 @@ pub fn run_with(
                 let mut reason = None;
                 let line = if !apply {
                     format!("would {what}")
+                } else if model && limited && unkept {
+                    crate::metrics::action(action, "skipped", 1);
+                    "left out the repair with a model: the state store could not record an \
+                     earlier run"
+                        .into()
                 } else {
                     let result = if model {
                         executor.model_repair(&planned.repo, task, now)
@@ -580,6 +587,7 @@ pub fn run_with(
                         .flatten()
                         .filter(|_| limited);
                     if let Some(e) = &unrecorded {
+                        unkept = true;
                         failures += 1;
                         reason = Some(format!("the state store could not record it: {e}"));
                     }
