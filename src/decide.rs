@@ -36,6 +36,9 @@ pub struct Config {
     /// Whether lineworker may queue a green pull request at all (see `merge_queue` in the
     /// configuration); when not, a pull request nobody queued is handed to a person.
     pub queue_enabled: bool,
+    /// The label that puts a pull request into a label queue (`merge_queue = "label"`); `None`
+    /// for every other queue.
+    pub queue_label: Option<String>,
 }
 
 impl Default for Config {
@@ -51,6 +54,7 @@ impl Default for Config {
             label: "lineworker: needs a person".into(),
             merge_method: "squash".into(),
             queue_enabled: true,
+            queue_label: None,
         }
     }
 }

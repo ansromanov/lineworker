@@ -12,7 +12,7 @@ are in the [design](design.md#configuration).
 | `label` | `lineworker: needs a person` | The label of a hand-over. |
 | `merge_method` | `squash` | How a queued pull request is merged. |
 | `fail_on_repository_error` | `true` | `false`: a repository that cannot be read is reported with a summary line and the run still succeeds. |
-| `state` | `"comments"` | `"checks"` keeps rerun/notified records in a check run named `lineworker` instead of comments (GitHub App with Checks: write; refused without an app; Gitea ignores it). See [State in a check run](design.md#state-in-a-check-run-github). |
+| `state` | `"comments"` | `"checks"` keeps rerun/notified/queued records in a check run named `lineworker` instead of comments (GitHub App with Checks: write; refused without an app; Gitea ignores it). See [State in a check run](design.md#state-in-a-check-run-github). |
 | `cache_file` | off | A file that remembers `ETag`s between runs, so unchanged reads cost 304s; it must survive runs ([Conditional requests](design.md#conditional-requests)). |
 | `review_bots` | none | Logins of review bots whose unresolved threads block a pull request, for every repository that does not name its own. |
 | `release_titles` | `chore(release)`, `chore: release`, `chore(main): release`, `chore(master): release` | Title prefixes (compared without case) of release pull requests, which lineworker never touches. A list replaces the default; `[]` means none. Used by every repository that does not name its own. |
@@ -24,7 +24,8 @@ are in the [design](design.md#configuration).
 |---|---|---|
 | `name` | required | `owner/name`, compared without case. With a `*` it is a **pattern**: settings for every repository it matches, serving nothing itself. The entry of the same name wins over a pattern. |
 | `forge` | `github` | `github`, `gitea`, or the `name` of a `[[forge]]`. |
-| `merge_queue` | GitHub `forge`, Gitea `none` | `none`, `forge` (GitHub auto-merge or merge queue) or `gitea-mq` (Gitea only). A queue of the wrong forge is an error. |
+| `merge_queue` | GitHub `forge`, Gitea `none` | `none`, `forge` (GitHub auto-merge or merge queue), `gitea-mq` (Gitea only) or `label` (any forge; see `queue_label`). A queue of the wrong forge is an error. |
+| `queue_label` | none | With `merge_queue = "label"` (required there, an error elsewhere): the label that puts a pull request into the queue. lineworker adds it to a green pull request nobody queued; one carrying it counts as queued. A head whose label the queue took off is not labelled again ([A label queue](design.md#a-label-queue)). |
 | `merge_method` | the top level | Overrides it for this repository. |
 | `quiet_secs` | `600` | How long a pull request stays in one class, with no push or comment of its author, before lineworker acts. |
 | `review_bots` | the top level | Replaces the default review bots. |

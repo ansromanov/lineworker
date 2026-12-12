@@ -28,6 +28,7 @@ pub mod github_checks;
 pub mod github_write;
 pub mod http;
 pub mod infra;
+pub mod label_queue;
 pub mod mainline;
 pub mod markers;
 pub mod metrics;

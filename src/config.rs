@@ -36,8 +36,9 @@
 //! release_titles = ["release:"]
 //! release_labels = ["release-pr"]
 //! merge_method = "merge"   # this repository only
-//! # The queue lineworker queues into: `none`, `forge` (GitHub's own; the default on GitHub)
-//! # or `gitea-mq` (Gitea only; the default on Gitea is `none`).
+//! # The queue lineworker queues into: `none`, `forge` (GitHub's own; the default on GitHub),
+//! # `gitea-mq` (Gitea only; the default on Gitea is `none`) or `label` (any forge: a queue
+//! # that reacts to `queue_label`, which lineworker adds).
 //! merge_queue = "forge"
 //! # Review bots whose unresolved threads block a pull request (default none: set it here for
 //! # every repository, or per repository), and the
@@ -229,6 +230,8 @@ pub enum MergeQueue {
     Forge,
     /// `gitea-mq`, a queue that picks up a scheduled merge. Gitea only.
     GiteaMq,
+    /// A queue that reacts to a label (`queue_label`), on any forge.
+    Label,
 }
 
 impl MergeQueue {
@@ -244,7 +247,7 @@ impl MergeQueue {
     fn fits(self, forge: ForgeKind) -> bool {
         matches!(
             (self, forge),
-            (MergeQueue::None, _)
+            (MergeQueue::None | MergeQueue::Label, _)
                 | (MergeQueue::Forge, ForgeKind::GitHub)
                 | (MergeQueue::GiteaMq, ForgeKind::Gitea)
         )
@@ -261,8 +264,11 @@ pub struct Repository {
     #[serde(default = "default_forge")]
     pub forge: String,
     /// The queue to queue into: `none`, `forge` (GitHub's auto-merge or merge queue; the
-    /// default for GitHub) or `gitea-mq` (Gitea only; Gitea's default is `none`).
+    /// default for GitHub), `gitea-mq` (Gitea only; Gitea's default is `none`) or `label`.
     pub merge_queue: Option<MergeQueue>,
+    /// The label that puts a pull request into the queue; required by `merge_queue = "label"`
+    /// and only allowed with it.
+    pub queue_label: Option<String>,
     #[serde(default)]
     pub direct_push_authors: Vec<String>,
     #[serde(default)]
@@ -458,12 +464,48 @@ impl File {
                 && !q.fits(kind)
             {
                 return Err(format!(
-                    "the merge_queue of {:?} does not fit its forge ({kind:?}): use `forge` on GitHub and `gitea-mq` on Gitea, or `none`",
+                    "the merge_queue of {:?} does not fit its forge ({kind:?}): use `forge` on GitHub and `gitea-mq` on Gitea, or `label` or `none`",
                     r.name
                 ));
             }
             if let Some(repair) = &r.repair {
                 repair.config(&r.name)?;
+            }
+            let label_queue = r.merge_queue == Some(MergeQueue::Label);
+            match r.queue_label.as_deref().map(str::trim) {
+                Some("") => {
+                    return Err(format!(
+                        "the configuration of {:?} has an empty queue_label",
+                        r.name
+                    ));
+                }
+                None if label_queue => {
+                    return Err(format!(
+                        "the configuration of {:?} has merge_queue = \"label\" without a queue_label",
+                        r.name
+                    ));
+                }
+                // Handing a pull request to a person must not queue it.
+                Some(l)
+                    if l.eq_ignore_ascii_case(
+                        file.label
+                            .as_deref()
+                            .unwrap_or(&Config::default().label)
+                            .trim(),
+                    ) =>
+                {
+                    return Err(format!(
+                        "the queue_label of {:?} is the label of a hand-off to a person",
+                        r.name
+                    ));
+                }
+                Some(_) if !label_queue => {
+                    return Err(format!(
+                        "the configuration of {:?} has a queue_label without merge_queue = \"label\"",
+                        r.name
+                    ));
+                }
+                _ => {}
             }
             if r.quiet_secs.is_some_and(|s| s < 0) {
                 return Err(format!(
@@ -682,6 +724,7 @@ impl File {
                 && kind.is_none_or(|k| q.fits(k))
             {
                 config.queue_enabled = q != MergeQueue::None;
+                config.queue_label = r.queue_label.as_deref().map(|l| l.trim().to_string());
             }
             let infra = &mut config.infrastructure;
             if let Some(secs) = r.infrastructure_fast_failure_secs {
