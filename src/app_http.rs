@@ -43,6 +43,7 @@ impl UreqApp {
         })?;
         let status = res.status().as_u16();
         crate::metrics::request("github", status, crate::metrics::Conditional::None);
+        crate::metrics::refused("github", method, path, status);
         let text = res.body_mut().read_to_string().unwrap_or_default();
         Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }

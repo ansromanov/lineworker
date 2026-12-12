@@ -485,8 +485,12 @@ bodies and of reading back, not by a real App (none of Checks: write was availab
 pass on a timer (the configuration is read again each pass; a broken one at start exits 2, later
 it is a failed pass and the last picture stays) and serves HTTP: `/metrics` (Prometheus text),
 `/healthz` (200 until the first pass starts and while the last start is at most three intervals
-old, else 503) and `/` (the stats page: recent passes, a row per repository, recent actions with links, API requests
-and rate limits, and the configuration with secrets as file names only; server-rendered, no
+old, else 503) and `/` (the stats page: the stuck pull requests now with their age, last action and who was
+told, each distinct problem once with first and last seen and its count of passes, recent passes
+with only their new errors, a row per repository, recent actions with links and the reason of a
+failure, API requests with the `403`s and `404`s by endpoint, and rate limits, and the
+configuration with secrets as file names only; all of it pure functions of what the passes
+recorded; server-rendered, no
 script, read-only, refreshes itself every 30 s; it keeps the last 50 passes and 200 actions in
 memory and a repository that left the configuration leaves it after the next pass). The page has no authentication of its
 own, so a `--listen` address that is not loopback is refused without `--allow-remote`; behind a
@@ -502,6 +506,9 @@ pass with no failed repository), `lineworker_pass_duration_seconds` (histogram),
 `removed`, `red`, `not-queued`, `threads`, `not-reviewed`; a repository that fails, or is
 removed from the configuration, has no series until it is read again), `lineworker_actions_total{action,outcome}` (`planned` in every pass, `done`, `failed`,
 `refused` or `skipped` when applying), `lineworker_forge_requests_total{forge,status,conditional}`,
+`lineworker_forge_requests_refused_total{forge,status,endpoint}` (the `403` and `404` answers; the
+endpoint is the method and a path template such as `GET /repos/{r}/branch_protections/{branch}`, so
+the label stays bounded),
 `lineworker_notifications_total{notifier,outcome}`, `lineworker_rate_limit_remaining{forge,owner}`
 and `lineworker_rate_limit_waits_total{forge,outcome}`. Labels are bounded (names from the
 configuration and fixed sets), never pull request numbers, users or branches. Counters live in

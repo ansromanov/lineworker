@@ -58,6 +58,7 @@ pub fn plan(
     let main = assess(&snapshot.main, &config.direct_pushes);
     let mut items = Vec::new();
     let mut classes: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut stuck = Vec::new();
     if let (Some(_), Some(to), Some(_)) = (notifier, &config.notify, &main.red) {
         items.push(Item::MainRed {
             branch: snapshot.default_branch.clone(),
@@ -67,6 +68,7 @@ pub fn plan(
     for pr in &snapshot.pulls {
         let mut decision = decide(pr, &main, now, config);
         *classes.entry(decision.class_label()).or_insert(0) += 1;
+        stuck.extend(stuck_row(pr, &decision, config));
         let mut told = None;
         // Asked only about a pull request lineworker would write about by itself.
         if let (Some(n), Some(to)) = (notifier, &config.notify)
@@ -103,11 +105,34 @@ pub fn plan(
         }
     }
     crate::metrics::pull_requests(&snapshot.repo, &classes);
-    crate::stats::global().repo_read(&snapshot.repo, &classes, now);
+    crate::stats::global().repo_read(&snapshot.repo, &classes, stuck, now);
     Ok(Planned {
         repo: snapshot.repo.clone(),
         report,
         items,
+    })
+}
+
+/// The row of the stats page for a pull request that is stuck (not healthy, not skipped).
+fn stuck_row(
+    pr: &PullRequest,
+    decision: &crate::decide::Decision,
+    config: &Config,
+) -> Option<crate::stats::PullRow> {
+    let class = decision.class_label();
+    if matches!(class, "healthy" | "skipped") {
+        return None;
+    }
+    let since = match crate::classify::classify(pr, &config.rules) {
+        crate::classify::State::Stuck { since, .. } => Some(since),
+        _ => None,
+    };
+    Some(crate::stats::PullRow {
+        number: pr.number,
+        title: pr.title.clone(),
+        url: pr.url.clone(),
+        class: class.to_string(),
+        since,
     })
 }
 
@@ -198,6 +223,7 @@ pub fn run(
                     crate::metrics::action("notify_main_red", "planned", 1);
                 }
                 let what = format!("tell whoever works on {branch} (or the owner) that it is red");
+                let mut reason = None;
                 let line = match notice {
                     Err(e) => format!("not told: {e}"),
                     Ok(_) if !apply => format!("would {what}"),
@@ -208,6 +234,7 @@ pub fn run(
                         }
                         Err(e) => {
                             crate::metrics::action("notify_main_red", "failed", 1);
+                            reason = Some(e.clone());
                             failures += 1;
                             format!("tried to {what} and failed: {e}")
                         }
@@ -220,6 +247,8 @@ pub fn run(
                     url: String::new(),
                     what: what.clone(),
                     outcome: outcome_of(apply, &line, failures > failures_before).into(),
+                    to: None,
+                    reason,
                 });
                 lines.push_str(&format!("{branch}: {line}\n"));
             }
@@ -232,6 +261,8 @@ pub fn run(
                     url: String::new(),
                     what: format!("left alone: {why}"),
                     outcome: "skipped".into(),
+                    to: None,
+                    reason: None,
                 });
                 failures += 1;
                 lines.push_str(&format!("#{number}: left alone: {why}\n"));
@@ -243,11 +274,15 @@ pub fn run(
                 for w in writes {
                     crate::metrics::action(&action_of(w), "planned", 1);
                 }
+                let mut reason = None;
+                let mut sent = None;
                 let line = if !apply {
                     format!("would {}", what(writes))
                 } else {
                     let result = executor.run(&planned.repo, writes);
                     count_batch(writes, &result);
+                    reason = crate::stats_view::reason_of(&result);
+                    sent = crate::stats_view::sent_of(writes, &result);
                     match result {
                         Ok((done, failed)) => {
                             failures += failed;
@@ -264,6 +299,12 @@ pub fn run(
                                 let again = executor.run(&planned.repo, &fallback);
                                 count_batch(&fallback, &again);
                                 line.push_str("; then ");
+                                if let Some(r) = crate::stats_view::reason_of(&again) {
+                                    reason = Some(format!(
+                                        "{}; then handing it over failed: {r}",
+                                        reason.unwrap_or_default()
+                                    ));
+                                }
                                 match again {
                                     Ok((done, failed)) => {
                                         failures += failed;
@@ -286,6 +327,8 @@ pub fn run(
                     url: pr.url.clone(),
                     what: what(writes),
                     outcome: outcome_of(apply, &line, failures > failures_before).into(),
+                    to: crate::stats_view::addressee(writes, pr.author_session.as_deref(), sent),
+                    reason,
                 });
                 lines.push_str(&format!("#{}: {line}\n", pr.number));
             }

@@ -1,5 +1,7 @@
-//! What the stats page shows (ADR 0002): the recent passes, a row per repository, the recent
-//! actions, API use and rate limits, and the effective configuration without secrets. [`Stats`]
+//! What the stats page shows (ADR 0002, issue #140): the pull requests stuck now, each distinct
+//! problem once, the recent passes with only their new errors, a row per repository, the recent
+//! actions with the reason of a failure, API use (forbidden and not-found requests by endpoint)
+//! and rate limits, and the effective configuration without secrets. [`Stats`]
 //! is plain data with ring buffers; the process has one behind a `Mutex`, filled by `pass.rs` and
 //! `main.rs`, and [`render`] turns it into HTML. The page is read-only, has no script (an
 //! auto-refresh `<meta>` at most) and escapes everything it did not write itself.
@@ -10,11 +12,13 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::config::File;
 use crate::model::Time;
+use crate::stats_view::{self as view, Problem};
 use crate::time::{human, utc};
 
 const MAX_PASSES: usize = 50;
 const MAX_ACTIONS: usize = 200;
 const MAX_ERRORS: usize = 20;
+const MAX_PROBLEMS: usize = 100;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PassRecord {
@@ -25,16 +29,30 @@ pub struct PassRecord {
     pub errors: Vec<String>,
 }
 
+/// A stuck pull request, as of the last read of its repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PullRow {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    /// The class label, as in the metrics (`red`, `conflict`, ...).
+    pub class: String,
+    /// Since when it is in that class, when the classifier says.
+    pub since: Option<Time>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RepoStatus {
     /// Pull requests by class, as of the last read.
     pub classes: BTreeMap<String, usize>,
+    /// The stuck pull requests, as of the last read.
+    pub pulls: Vec<PullRow>,
     pub read_at: Time,
     pub last_action: Option<(Time, String)>,
     pub last_error: Option<(Time, String)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActionRecord {
     pub at: Time,
     pub repo: String,
@@ -43,6 +61,10 @@ pub struct ActionRecord {
     pub what: String,
     /// `would` (a dry run), `did` or `failed`.
     pub outcome: String,
+    /// Who was told: `session <handle>`, or `owner: nobody on the branch`.
+    pub to: Option<String>,
+    /// Why it failed, as the forge or the notifier said.
+    pub reason: Option<String>,
 }
 
 #[derive(Default)]
@@ -51,6 +73,7 @@ pub struct Stats {
     passes: VecDeque<PassRecord>,
     repos: BTreeMap<String, RepoStatus>,
     actions: VecDeque<ActionRecord>,
+    problems: BTreeMap<String, Problem>,
     config: Vec<(String, String)>,
 }
 
@@ -68,19 +91,28 @@ impl Stats {
             passes: VecDeque::new(),
             repos: BTreeMap::new(),
             actions: VecDeque::new(),
+            problems: BTreeMap::new(),
             config: Vec::new(),
         }
     }
 
     pub fn pass(&mut self, mut record: PassRecord) {
+        view::track(&mut self.problems, &record, MAX_PROBLEMS);
         record.errors.truncate(MAX_ERRORS);
         record.errors = record.errors.iter().map(|e| short(e, 300)).collect();
         push(&mut self.passes, record, MAX_PASSES);
     }
 
-    pub fn repo_read(&mut self, repo: &str, classes: &BTreeMap<&str, usize>, now: Time) {
+    pub fn repo_read(
+        &mut self,
+        repo: &str,
+        classes: &BTreeMap<&str, usize>,
+        pulls: Vec<PullRow>,
+        now: Time,
+    ) {
         let r = self.repos.entry(repo.to_string()).or_default();
         r.classes = classes.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        r.pulls = pulls;
         r.read_at = now;
         r.last_error = None;
     }
@@ -89,6 +121,7 @@ impl Stats {
         let r = self.repos.entry(repo.to_string()).or_default();
         // The metrics drop a failed repository; the page does not keep its old counts either.
         r.classes.clear();
+        r.pulls.clear();
         r.last_error = Some((now, short(error, 300)));
     }
 
@@ -120,6 +153,10 @@ impl Stats {
 
     pub fn repo(&self, name: &str) -> Option<&RepoStatus> {
         self.repos.get(name)
+    }
+
+    pub fn problems(&self) -> &BTreeMap<String, Problem> {
+        &self.problems
     }
 }
 
@@ -186,12 +223,12 @@ pub fn config_rows(file: &File) -> Vec<(String, String)> {
 }
 
 /// A link only if it is http(s), since the address came from a forge.
-fn safe_link(url: &str) -> Option<&str> {
+pub(crate) fn safe_link(url: &str) -> Option<&str> {
     (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
 }
 
 /// At most `max` characters of `text`, with an ellipsis when it was cut.
-fn short(text: &str, max: usize) -> String {
+pub(crate) fn short(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
@@ -199,18 +236,20 @@ fn short(text: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
-fn esc(text: &str) -> String {
+pub(crate) fn esc(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
 
-/// The data of the API table: `(forge, status, conditional, count)`, and the rate limits
-/// `(forge, owner, remaining)`.
+/// The data of the API table: `(forge, status, conditional, count)`, the rate limits
+/// `(forge, owner, remaining)`, and the forbidden and not-found requests
+/// `(forge, status, endpoint, count)`.
 pub struct Api {
     pub requests: Vec<(String, String, String, f64)>,
     pub limits: Vec<(String, String, f64)>,
+    pub refused: Vec<(String, String, String, f64)>,
 }
 
 /// The API numbers of this process, from the metrics.
@@ -236,6 +275,17 @@ pub fn api_now() -> Api {
         limits: crate::metrics::global_series("lineworker_rate_limit_remaining")
             .into_iter()
             .map(|(l, n)| (label(&l, "forge"), label(&l, "owner"), n))
+            .collect(),
+        refused: crate::metrics::global_series(crate::metrics::FORGE_REFUSED)
+            .into_iter()
+            .map(|(l, n)| {
+                (
+                    label(&l, "forge"),
+                    label(&l, "status"),
+                    label(&l, "endpoint"),
+                    n,
+                )
+            })
             .collect(),
     }
 }
@@ -288,39 +338,31 @@ pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
         utc(stats.started)
     );
 
-    let rows: Vec<Vec<String>> = stats
-        .passes
-        .iter()
-        .rev()
-        .map(|p| {
-            let errors = if p.errors.is_empty() {
-                String::new()
-            } else {
-                p.errors
-                    .iter()
-                    .map(|e| esc(e))
-                    .collect::<Vec<_>>()
-                    .join("<br>")
-            };
-            let failed = if p.failed > 0 {
-                format!("<span class=\"bad\">{}</span>", p.failed)
-            } else {
-                "0".into()
-            };
-            vec![
-                esc(&utc(p.at)),
-                format!("{:.1} s", p.seconds),
-                p.repositories.to_string(),
-                failed,
-                errors,
-            ]
-        })
-        .collect();
+    let attention = view::needs_attention(&stats.repos, &stats.actions);
+    table(
+        &mut out,
+        "Needs attention now",
+        &[
+            "pull request",
+            "title",
+            "class",
+            "stuck for",
+            "last action",
+            "told",
+        ],
+        &view::attention_rows(&attention, now),
+    );
+    table(
+        &mut out,
+        "Problems (each once)",
+        &["problem", "first seen", "last seen", "passes"],
+        &view::problem_rows(&stats.problems, stats.passes.back().map(|p| p.at)),
+    );
     table(
         &mut out,
         "Recent passes",
-        &["started", "took", "repositories", "failed", "errors"],
-        &rows,
+        &["started", "took", "repositories", "failed", "new errors"],
+        &view::pass_rows(&stats.passes),
     );
 
     let rows: Vec<Vec<String>> = stats
@@ -383,13 +425,26 @@ pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
                 pull,
                 esc(&short(&a.what, 200)),
                 esc(&a.outcome),
+                a.to.as_deref().map(esc).unwrap_or_default(),
+                a.reason
+                    .as_deref()
+                    .map(|r| format!("<span class=\"bad\">{}</span>", esc(&short(r, 300))))
+                    .unwrap_or_default(),
             ]
         })
         .collect();
     table(
         &mut out,
         "Recent actions",
-        &["when", "repository", "pull request", "what", "outcome"],
+        &[
+            "when",
+            "repository",
+            "pull request",
+            "what",
+            "outcome",
+            "told",
+            "why it failed",
+        ],
         &rows,
     );
 
@@ -402,6 +457,24 @@ pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
         &mut out,
         "API requests",
         &["forge", "status", "conditional", "count"],
+        &rows,
+    );
+    let rows: Vec<Vec<String>> = api
+        .refused
+        .iter()
+        .map(|(f, s, e, n)| {
+            vec![
+                esc(f),
+                esc(s),
+                format!("<code>{}</code>", esc(e)),
+                format!("{n}"),
+            ]
+        })
+        .collect();
+    table(
+        &mut out,
+        "Forbidden and not found, by endpoint",
+        &["forge", "status", "endpoint", "count"],
         &rows,
     );
     let rows: Vec<Vec<String>> = api

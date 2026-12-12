@@ -45,6 +45,7 @@ labels. Counters count from the process start (they restart at zero with every r
 | `lineworker_pull_requests` | gauge | `repo`, `class` | open pull requests by class as of the last pass that read the repository; a repository that failed or left the configuration has no series |
 | `lineworker_actions_total` | counter | `action`, `outcome` | what lineworker planned or did |
 | `lineworker_forge_requests_total` | counter | `forge`, `status`, `conditional` | API requests by HTTP status (`error` when there was no answer) |
+| `lineworker_forge_requests_refused_total` | counter | `forge`, `status`, `endpoint` | the answers `403` and `404` by endpoint: the method and a path template such as `GET /repos/{r}/branch_protections/{branch}` (no owner, repository, number, commit or branch) |
 | `lineworker_notifications_total` | counter | `notifier`, `outcome` | hand-over notices (`chappe`, `webhook`) |
 | `lineworker_rate_limit_remaining` | gauge | `forge`, `owner` | requests left, as the forge last said (`owner` is `-` when the request is not for an owner) |
 | `lineworker_rate_limit_waits_total` | counter | `forge`, `outcome` | waits for a rate limit: `waited`, or `gave_up` |
@@ -86,13 +87,24 @@ may vanish.
 
 `/` is server-rendered HTML with no script (it refreshes itself every 30 seconds) and shows:
 
+- **Needs attention now**: every open pull request that is stuck (red, in conflict, not queued,
+  ...) as of the last read of its repository, stuck longest first: its title, class, how long it
+  has been in that class, the last thing lineworker did about it (with the reason when it
+  failed) and who was told, as the notifier answered: `session <handle>`, `owner: nobody on the
+  branch`, `owner: session <handle> is gone`, `nobody: no one to deliver to` or `nobody now: told
+  before` (on a dry run or a failed notice, the planned addressee).
+- **Problems**: each distinct error of the passes once, with when it was first and last seen and
+  in how many passes (the count of `N write(s) or notice(s) failed` does not make a new problem).
+  It keeps the 100 seen most recently.
 - **Recent passes**: when each of the last 50 started, how long it took, how many repositories
-  failed and why.
+  were read and failed, and only the errors the pass before did not have.
 - **Repositories**: one row each, with its pull requests by class, its last action and its last
   error.
 - **Recent actions**: the last 200 things lineworker would do or did (`would` on a dry run, `did`,
-  `failed`, `skipped`), with a link to the pull request.
-- **API requests** and **rate limits**: the same numbers as the metrics.
+  `failed`, `skipped`), with a link to the pull request, who was told and, for a failure, the
+  error the forge or the notifier gave.
+- **API requests** and **rate limits**: the same numbers as the metrics, and the forbidden and
+  not-found requests by endpoint, which name the request behind a count of `403`s.
 - **Configuration**: the effective settings. A token, a key or a webhook URL is shown as the name
   of the file it is read from; the contents are never read for the page.
 

@@ -269,3 +269,46 @@ fn the_writes_before_a_refusal_are_counted_as_done() {
     assert!(sum("label", "done") > done0);
     assert!(sum("queue", "refused") > refused0);
 }
+
+#[test]
+fn the_page_learns_the_stuck_pull_requests_and_why_a_write_failed() {
+    let snapshot = Repo(Snapshot {
+        repo: "stats-test/reason".into(),
+        ..repo(vec![green()]).0
+    });
+    let exec = Recording {
+        refuse: true,
+        ..Default::default()
+    };
+    run(
+        &snapshot,
+        &exec,
+        None,
+        &MemoryStore::default(),
+        true,
+        "stats-test/reason",
+        LATER,
+        &Config::default(),
+    )
+    .unwrap();
+    let stats = crate::stats::global();
+    let pulls = &stats.repo("stats-test/reason").unwrap().pulls;
+    assert_eq!(pulls.len(), 1);
+    assert_eq!(
+        (pulls[0].number, pulls[0].class.as_str()),
+        (7, "not-queued")
+    );
+    assert!(pulls[0].since.is_some());
+    let action = stats
+        .actions()
+        .iter()
+        .rev()
+        .find(|a| a.repo == "stats-test/reason")
+        .unwrap();
+    assert_eq!(action.outcome, "failed");
+    // The fake refuses the hand-over too.
+    assert_eq!(
+        action.reason.as_deref(),
+        Some("HTTP 500; then handing it over failed: HTTP 500")
+    );
+}

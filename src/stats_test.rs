@@ -4,6 +4,7 @@ fn api() -> Api {
     Api {
         requests: vec![("github".into(), "304".into(), "hit".into(), 19.0)],
         limits: vec![("github".into(), "acme".into(), 4775.0)],
+        refused: vec![],
     }
 }
 
@@ -18,11 +19,14 @@ fn an_empty_page_says_so_in_every_section() {
         &Api {
             requests: vec![],
             limits: vec![],
+            refused: vec![],
         },
         "serve",
         100,
     );
     for title in [
+        "Needs attention now",
+        "Problems",
         "Recent passes",
         "Repositories",
         "Recent actions",
@@ -39,7 +43,7 @@ fn an_empty_page_says_so_in_every_section() {
 #[test]
 fn everything_that_came_from_a_forge_is_escaped() {
     let mut s = Stats::new();
-    s.repo_read("acme/<b>x</b>", &classes(&[("red", 1)]), 10);
+    s.repo_read("acme/<b>x</b>", &classes(&[("red", 1)]), vec![], 10);
     s.repo_failed("acme/\"y\"", "<img src=x onerror=alert(1)>", 10);
     s.action(ActionRecord {
         at: 10,
@@ -48,6 +52,7 @@ fn everything_that_came_from_a_forge_is_escaped() {
         url: "javascript:alert(1)".into(),
         what: "comment <script>".into(),
         outcome: "would".into(),
+        ..ActionRecord::default()
     });
     s.action(ActionRecord {
         at: 11,
@@ -56,6 +61,7 @@ fn everything_that_came_from_a_forge_is_escaped() {
         url: "https://github.com/acme/ok/pull/8?a=1&b=\"2\"".into(),
         what: "queue".into(),
         outcome: "did".into(),
+        ..ActionRecord::default()
     });
     let html = render(&s, &api(), "serve", 20);
     assert!(!html.contains("<b>x</b>") && !html.contains("<img") && !html.contains("<script>"));
@@ -75,9 +81,10 @@ fn a_repository_row_says_what_is_open_and_what_went_wrong() {
     s.repo_read(
         "acme/a",
         &classes(&[("red", 2), ("healthy", 1), ("conflict", 0)]),
+        vec![],
         10,
     );
-    s.repo_read("acme/idle", &classes(&[]), 10);
+    s.repo_read("acme/idle", &classes(&[]), vec![], 10);
     s.repo_failed("acme/b", "404", 10);
     let html = render(&s, &api(), "run", 20);
     assert!(html.contains("red 2, healthy 1"));
@@ -106,6 +113,7 @@ fn the_buffers_keep_only_the_most_recent_records() {
             url: String::new(),
             what: "x".into(),
             outcome: "would".into(),
+            ..ActionRecord::default()
         });
     }
     assert_eq!(s.passes().len(), MAX_PASSES);
@@ -117,8 +125,8 @@ fn the_buffers_keep_only_the_most_recent_records() {
 #[test]
 fn a_repository_that_left_the_configuration_leaves_the_page_after_a_pass() {
     let mut s = Stats::new();
-    s.repo_read("acme/old", &classes(&[]), 10);
-    s.repo_read("acme/kept", &classes(&[]), 100);
+    s.repo_read("acme/old", &classes(&[]), vec![], 10);
+    s.repo_read("acme/kept", &classes(&[]), vec![], 100);
     s.repo_failed("acme/broken", "boom", 100);
     s.finish_pass(100);
     assert!(s.repo("acme/old").is_none());
@@ -186,6 +194,7 @@ fn a_long_action_is_cut_on_the_page() {
         url: String::new(),
         what: "x".repeat(500),
         outcome: "would".into(),
+        ..ActionRecord::default()
     });
     let html = render(&s, &api(), "serve", 5);
     assert!(html.contains(&format!("{}…", "x".repeat(200))) && !html.contains(&"x".repeat(201)));
@@ -194,7 +203,7 @@ fn a_long_action_is_cut_on_the_page() {
 #[test]
 fn a_failed_repository_loses_its_old_counts_and_long_errors_are_cut() {
     let mut s = Stats::new();
-    s.repo_read("acme/a", &classes(&[("red", 2)]), 10);
+    s.repo_read("acme/a", &classes(&[("red", 2)]), vec![], 10);
     s.repo_failed("acme/a", &"e".repeat(1000), 20);
     let r = s.repo("acme/a").unwrap();
     assert!(r.classes.is_empty());
@@ -207,4 +216,103 @@ fn a_failed_repository_loses_its_old_counts_and_long_errors_are_cut() {
         errors: vec!["x".repeat(1000)],
     });
     assert_eq!(s.passes()[0].errors[0].chars().count(), 301);
+}
+
+fn pull_row(number: u64, title: &str, class: &str, since: Time) -> PullRow {
+    PullRow {
+        number,
+        title: title.into(),
+        url: format!("https://forge.example/acme/shop/pulls/{number}"),
+        class: class.into(),
+        since: Some(since),
+    }
+}
+
+/// The whole page with sample data, as the owner opens it.
+#[test]
+fn the_page_puts_what_is_stuck_and_each_problem_once_above_the_passes() {
+    const H: Time = 3600;
+    let mut s = Stats::new();
+    s.repo_read(
+        "acme/shop",
+        &classes(&[("red", 1), ("conflict", 1), ("healthy", 3)]),
+        vec![
+            pull_row(12, "fix: <script>alert(1)</script> the cart", "red", 10 * H),
+            pull_row(9, "feat: old conflict", "conflict", 2 * H),
+        ],
+        12 * H,
+    );
+    s.action(ActionRecord {
+        at: 11 * H,
+        repo: "acme/shop".into(),
+        number: 12,
+        url: "https://forge.example/acme/shop/pulls/12".into(),
+        what: "tell its author's session s-1".into(),
+        outcome: "failed".into(),
+        to: Some("session s-1".into()),
+        reason: Some("chappe: POST /v1/messages: HTTP 422 <too long>".into()),
+    });
+    s.action(ActionRecord {
+        at: 11 * H,
+        repo: "acme/shop".into(),
+        number: 9,
+        url: "https://forge.example/acme/shop/pulls/9".into(),
+        what: "comment".into(),
+        outcome: "did".into(),
+        to: Some("owner: nobody on the branch".into()),
+        reason: None,
+    });
+    for i in 0..58 {
+        let mut errors = vec!["acme/gone: GET /repos/acme/gone: HTTP 404 Not Found".to_string()];
+        if i == 57 {
+            errors.push("acme/shop: 1 write(s) or notice(s) failed".into());
+        }
+        s.pass(PassRecord {
+            at: 5 * H + i * 300,
+            seconds: 3.0,
+            repositories: 4,
+            failed: errors.len(),
+            errors,
+        });
+    }
+    let api = Api {
+        requests: vec![("gitea".into(), "403".into(), "none".into(), 1672.0)],
+        limits: vec![],
+        refused: vec![(
+            "gitea".into(),
+            "403".into(),
+            "GET /repos/{r}/branch_protections/{branch}".into(),
+            1672.0,
+        )],
+    };
+    let html = render(&s, &api, "serve", 12 * H);
+
+    // The order: what is stuck, the problems, then the passes.
+    let at = |t: &str| html.find(t).unwrap_or_else(|| panic!("{t} missing"));
+    assert!(at("Needs attention now") < at("Problems"));
+    assert!(at("Problems") < at("Recent passes"));
+    assert!(at("API requests") < at("Forbidden and not found"));
+
+    // The oldest stuck pull request first, with its age, last action, reason and addressee.
+    assert!(at("#9</a>") < at("#12</a>"));
+    assert!(html.contains("10 h"), "the conflict is 10 h old");
+    assert!(html.contains("owner: nobody on the branch"));
+    assert!(html.contains("session s-1"));
+    assert!(html.contains("HTTP 422 &lt;too long&gt;"));
+    assert!(html.contains("fix: &lt;script&gt;alert(1)&lt;/script&gt; the cart"));
+    assert!(!html.contains("<script>"));
+
+    // The 404 once, with its count of passes, not 58 times.
+    assert_eq!(
+        html.matches("acme/gone: GET /repos/acme/gone: HTTP 404 Not Found")
+            .count(),
+        2
+    );
+    assert!(html.contains(">58<"), "seen in 58 passes");
+    // The passes table shows the 404 only where it was new (the oldest pass kept) and the
+    // failed writes of the last pass.
+    assert!(html.contains("acme/shop: 1 write(s) or notice(s) failed"));
+
+    // The forbidden requests by endpoint.
+    assert!(html.contains("GET /repos/{r}/branch_protections/{branch}"));
 }

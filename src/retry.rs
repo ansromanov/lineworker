@@ -157,6 +157,7 @@ pub fn get<B>(
             status,
             crate::metrics::Conditional::of(etag_sent, status),
         );
+        crate::metrics::refused(forge, "GET", path, status);
         let limits = limits_of(&res);
         if let Some(remaining) = limits
             .remaining

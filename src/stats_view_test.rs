@@ -1,0 +1,363 @@
+use super::*;
+use crate::act::{Write, describe};
+use crate::notify::Sent;
+use crate::notify::{Notice, Reason, To};
+use crate::stats::{ActionRecord, PassRecord, PullRow, RepoStatus};
+use std::collections::{BTreeMap, VecDeque};
+
+fn pass(at: Time, errors: &[&str]) -> PassRecord {
+    PassRecord {
+        at,
+        seconds: 1.0,
+        repositories: 3,
+        failed: errors.len(),
+        errors: errors.iter().map(|e| e.to_string()).collect(),
+    }
+}
+
+#[test]
+fn a_problem_is_keyed_by_its_text_without_the_count_of_failed_writes() {
+    for (error, key) in [
+        (
+            "acme/x: GET /repos/acme/x: HTTP 404 Not Found",
+            "acme/x: GET /repos/acme/x: HTTP 404 Not Found",
+        ),
+        (
+            "acme/x:   HTTP 404\n Not Found ",
+            "acme/x: HTTP 404 Not Found",
+        ),
+        (
+            "acme/x: 3 write(s) or notice(s) failed",
+            "acme/x: write(s) or notice(s) failed",
+        ),
+        (
+            "acme/x: 1 write(s) or notice(s) failed",
+            "acme/x: write(s) or notice(s) failed",
+        ),
+        ("acme/x: HTTP 403", "acme/x: HTTP 403"),
+    ] {
+        assert_eq!(problem_key(error), key, "{error}");
+    }
+}
+
+#[test]
+fn each_problem_is_counted_once_per_pass_with_first_and_last_seen() {
+    // (passes, key, expected (first, last, passes))
+    type Seen = Option<(Time, Time, usize)>;
+    let cases: Vec<(Vec<PassRecord>, &str, Seen)> = vec![
+        (vec![pass(10, &[]), pass(20, &[])], "a: 404", None),
+        (
+            vec![
+                pass(10, &["a: 404"]),
+                pass(20, &["a: 404"]),
+                pass(30, &["a: 404"]),
+            ],
+            "a: 404",
+            Some((10, 30, 3)),
+        ),
+        // Twice in one pass is one pass.
+        (
+            vec![pass(10, &["a: 404", "a:  404"])],
+            "a: 404",
+            Some((10, 10, 1)),
+        ),
+        // Gone in the last pass: last seen stays.
+        (
+            vec![pass(10, &["a: 404"]), pass(20, &["a: 404"]), pass(30, &[])],
+            "a: 404",
+            Some((10, 20, 2)),
+        ),
+        // The count of failed writes changes; it is still one problem.
+        (
+            vec![
+                pass(10, &["b: 2 write(s) or notice(s) failed"]),
+                pass(20, &["b: 4 write(s) or notice(s) failed"]),
+            ],
+            "b: write(s) or notice(s) failed",
+            Some((10, 20, 2)),
+        ),
+    ];
+    for (passes, key, want) in cases {
+        let mut problems = BTreeMap::new();
+        for p in &passes {
+            track(&mut problems, p, 100);
+        }
+        let got = problems
+            .get(key)
+            .map(|p: &Problem| (p.first, p.last, p.passes));
+        assert_eq!(got, want, "{key}");
+    }
+}
+
+#[test]
+fn the_problems_keep_the_most_recently_seen_when_full() {
+    let mut problems = BTreeMap::new();
+    track(&mut problems, &pass(10, &["old"]), 2);
+    track(&mut problems, &pass(20, &["mid"]), 2);
+    track(&mut problems, &pass(30, &["new"]), 2);
+    assert_eq!(
+        problems.keys().cloned().collect::<Vec<_>>(),
+        vec!["mid".to_string(), "new".to_string()]
+    );
+}
+
+#[test]
+fn a_pass_shows_only_the_errors_the_previous_pass_did_not_have() {
+    let cases = [
+        (None, vec!["a: 404"], vec!["a: 404"]),
+        (Some(vec!["a: 404"]), vec!["a: 404"], vec![]),
+        (
+            Some(vec!["a: 404"]),
+            vec!["a: 404", "b: 500"],
+            vec!["b: 500"],
+        ),
+        (
+            Some(vec!["a: 2 write(s) or notice(s) failed"]),
+            vec!["a: 5 write(s) or notice(s) failed"],
+            vec![],
+        ),
+        (Some(vec!["b: 500"]), vec![], vec![]),
+    ];
+    for (previous, current, want) in cases {
+        let previous = previous.map(|e| pass(0, &e));
+        let current = pass(1, &current);
+        assert_eq!(new_errors(previous.as_ref(), &current), want);
+    }
+}
+
+fn row(number: u64, class: &str, since: Option<Time>) -> PullRow {
+    PullRow {
+        number,
+        title: format!("pull {number}"),
+        url: format!("https://forge.example/acme/a/pulls/{number}"),
+        class: class.into(),
+        since,
+    }
+}
+
+fn action(at: Time, repo: &str, number: u64, outcome: &str) -> ActionRecord {
+    ActionRecord {
+        at,
+        repo: repo.into(),
+        number,
+        what: format!("x at {at}"),
+        outcome: outcome.into(),
+        ..ActionRecord::default()
+    }
+}
+
+#[test]
+fn the_stuck_pull_requests_come_oldest_first_with_their_last_action() {
+    let mut repos = BTreeMap::new();
+    repos.insert(
+        "acme/a".to_string(),
+        RepoStatus {
+            pulls: vec![
+                row(1, "red", Some(500)),
+                row(2, "conflict", Some(100)),
+                row(3, "red", None),
+            ],
+            ..RepoStatus::default()
+        },
+    );
+    repos.insert(
+        "acme/b".to_string(),
+        RepoStatus {
+            pulls: vec![row(1, "not-queued", Some(300))],
+            ..RepoStatus::default()
+        },
+    );
+    let actions: VecDeque<ActionRecord> = [
+        action(10, "acme/a", 2, "did"),
+        action(20, "acme/a", 2, "failed"),
+        action(30, "acme/b", 2, "did"),
+        action(40, "acme/a", 0, "did"),
+    ]
+    .into_iter()
+    .collect();
+    let got: Vec<(&str, u64, Option<Time>)> = needs_attention(&repos, &actions)
+        .iter()
+        .map(|a| (a.repo, a.pull.number, a.last.map(|l| l.at)))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("acme/a", 2, Some(20)),
+            ("acme/b", 1, None),
+            ("acme/a", 1, None),
+            ("acme/a", 3, None),
+        ]
+    );
+}
+
+fn notice(to: To) -> Write {
+    Write::Notice {
+        number: 7,
+        notice: Notice {
+            project: "p".into(),
+            to,
+            pull: "acme/a#7".into(),
+            head: "h".into(),
+            reason: Reason::ChecksRed,
+            what: String::new(),
+            why: String::new(),
+            link: None,
+        },
+        required: false,
+    }
+}
+
+#[test]
+fn the_addressee_is_the_session_or_the_owner_when_nobody_works_on_the_branch() {
+    let label = Write::Label {
+        number: 7,
+        label: "x".into(),
+    };
+    let session = || notice(To::Session("s-1".into()));
+    let branch = || notice(To::Branch("fix/x".into()));
+    // (writes, the planner's session, what the notifier said, the addressee)
+    type Case<'a> = (Vec<Write>, Option<&'a str>, Option<Sent>, Option<&'a str>);
+    let cases: Vec<Case> = vec![
+        (vec![label.clone()], None, None, None),
+        (vec![label.clone()], Some("s-1"), Some(Sent::Session), None),
+        // Planned only (a dry run, or the notice failed).
+        (vec![session()], None, None, Some("session s-1")),
+        (
+            vec![label.clone(), branch()],
+            None,
+            None,
+            Some("owner: nobody on the branch"),
+        ),
+        (vec![branch()], Some("s-2"), None, Some("session s-2")),
+        // What the notifier said wins.
+        (
+            vec![session()],
+            None,
+            Some(Sent::Session),
+            Some("session s-1"),
+        ),
+        (
+            vec![branch()],
+            Some("s-2"),
+            Some(Sent::Session),
+            Some("session s-2"),
+        ),
+        (
+            vec![branch()],
+            None,
+            Some(Sent::Session),
+            Some("a session on the branch"),
+        ),
+        (
+            vec![branch()],
+            Some("s-2"),
+            Some(Sent::Owner),
+            Some("owner: nobody on the branch"),
+        ),
+        (
+            vec![session()],
+            None,
+            Some(Sent::Owner),
+            Some("owner: session s-1 is gone"),
+        ),
+        (
+            vec![session()],
+            None,
+            Some(Sent::Nobody),
+            Some("nobody: no one to deliver to"),
+        ),
+        (
+            vec![branch()],
+            None,
+            Some(Sent::AlreadyTold),
+            Some("nobody now: told before"),
+        ),
+    ];
+    for (writes, planned, sent, want) in cases {
+        assert_eq!(
+            addressee(&writes, planned, sent).as_deref(),
+            want,
+            "{writes:?} {sent:?}"
+        );
+    }
+}
+
+#[test]
+fn what_the_notifier_said_is_read_from_the_line_of_the_notice() {
+    let label = Write::Label {
+        number: 7,
+        label: "x".into(),
+    };
+    let n = notice(To::Branch("fix/x".into()));
+    let line = |sent: Sent| format!("did {} ({})", describe(&n), sent.describe());
+    let writes = vec![label.clone(), n.clone()];
+    for sent in [Sent::Session, Sent::Owner, Sent::Nobody, Sent::AlreadyTold] {
+        let result: Result<Done, Refused<'_>> =
+            Ok((vec!["did add the label \"x\"".into(), line(sent)], 0));
+        assert_eq!(sent_of(&writes, &result), Some(sent));
+    }
+    let failed: Result<Done, Refused<'_>> = Ok((
+        vec![
+            "did add the label \"x\"".into(),
+            format!("failed to {}: HTTP 422", describe(&n)),
+        ],
+        1,
+    ));
+    assert_eq!(sent_of(&writes, &failed), None);
+    let refused: Result<Done, Refused<'_>> = Err(Refused {
+        done: (vec![], 0),
+        write: &writes[0],
+        error: "HTTP 403".into(),
+    });
+    assert_eq!(sent_of(&writes, &refused), None);
+}
+
+#[test]
+fn the_reason_of_a_failed_batch_is_the_error_the_executor_gave() {
+    let w = Write::Label {
+        number: 7,
+        label: "x".into(),
+    };
+    let ok = |lines: &[&str], failed| -> Result<Done, Refused<'_>> {
+        Ok((lines.iter().map(|l| l.to_string()).collect(), failed))
+    };
+    let chappe =
+        "failed to tell its author's session s-1: chappe: POST /v1/messages: HTTP 422 too long";
+    let cases: Vec<(Result<Done, Refused<'_>>, Option<&str>)> = vec![
+        (ok(&["did comment \"x\""], 0), None),
+        // A label left out for a configuration problem reported before is not a failure.
+        (
+            ok(
+                &[
+                    "did comment \"x\"",
+                    "left out the label \"x\" (a configuration problem reported before)",
+                ],
+                0,
+            ),
+            None,
+        ),
+        (ok(&["did comment \"x\"", chappe], 1), Some(chappe)),
+        (
+            Err(Refused {
+                done: (vec![], 0),
+                write: &w,
+                error: "POST /repos/a/b/issues/7/labels: HTTP 403 Forbidden".into(),
+            }),
+            Some("POST /repos/a/b/issues/7/labels: HTTP 403 Forbidden"),
+        ),
+        // The parts that failed before the one that stopped the rest come first.
+        (
+            Err(Refused {
+                done: (vec![chappe.into()], 1),
+                write: &w,
+                error: "HTTP 500".into(),
+            }),
+            Some(
+                "failed to tell its author's session s-1: chappe: POST /v1/messages: HTTP 422 too long; HTTP 500",
+            ),
+        ),
+    ];
+    for (result, want) in cases {
+        assert_eq!(reason_of(&result).as_deref(), want);
+    }
+}

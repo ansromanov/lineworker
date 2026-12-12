@@ -331,6 +331,68 @@ pub fn request(forge: &str, status: u16, conditional: Conditional) {
     );
 }
 
+pub const FORGE_REFUSED: &str = "lineworker_forge_requests_refused_total";
+const FORGE_REFUSED_HELP: &str = "API requests a forge answered 403 Forbidden or 404 Not Found, by endpoint (a path template: no owner, repository, number, commit or branch)";
+
+/// Records an answer of 403 or 404 by endpoint; any other status is not counted here.
+pub fn refused(forge: &str, method: &str, path: &str, status: u16) {
+    if status == 403 || status == 404 {
+        add(
+            FORGE_REFUSED,
+            FORGE_REFUSED_HELP,
+            &[
+                ("forge", forge),
+                ("status", &status.to_string()),
+                ("endpoint", &endpoint(method, path)),
+            ],
+            1.0,
+        );
+    }
+}
+
+/// `method` and the template of `path` (a path or a full URL), so the label stays bounded: the
+/// query is dropped, `owner/repo` is `{r}`, a number `{n}`, a commit `{sha}`, a branch `{branch}`
+/// (and what follows it), an owner `{owner}`, and any other segment that is not a plain word `{x}`.
+pub fn endpoint(method: &str, path: &str) -> String {
+    let path = match path.split_once("://") {
+        Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
+        None => path,
+    };
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let path = path
+        .strip_prefix("/api/v3")
+        .or_else(|| path.strip_prefix("/api/v1"))
+        .unwrap_or(path);
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0;
+    if segments.first() == Some(&"repos") && segments.len() >= 3 {
+        out.extend(["repos", "{r}"]);
+        i = 3;
+    }
+    while i < segments.len() {
+        let seg = segments[i];
+        let word = !seg.is_empty()
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c == '_' || c == '-');
+        let after = out.last().copied().unwrap_or_default();
+        if matches!(after, "branch_protections" | "branches") {
+            out.push("{branch}");
+            break;
+        }
+        out.push(match after {
+            "commits" | "statuses" => "{sha}",
+            "users" | "orgs" => "{owner}",
+            _ if seg.chars().all(|c| c.is_ascii_digit()) => "{n}",
+            _ if word => seg,
+            _ => "{x}",
+        });
+        i += 1;
+    }
+    format!("{method} /{}", out.join("/"))
+}
+
 /// The values of the `class` label of `lineworker_pull_requests`.
 pub const CLASSES: [&str; 8] = [
     "healthy",
