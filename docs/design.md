@@ -843,9 +843,9 @@ runs code next to the model's credential. The Kubernetes node and its runtime ar
 a container escape is out of scope.
 
 An error of the Kubernetes API quotes its status and its message, never the answer: the
-message has the service account's token and the values of a Secret lineworker sent blanked out
-(an admission webhook may echo them), then every word that may be a secret, at most 300
-characters.
+message has the service account's token blanked out, then every word that may be a secret, at
+most 300 characters. A refused request that carried a Secret (the read token) quotes only the
+status and the API's `reason` and `code`, never the message, which could reflect a part of it.
 
 **What is verified, and what is not.** Verified with fakes: the order (the Job before its
 Secret, the Secret owned by the Job's `uid`), the Secret and the Job deleted after a success, a

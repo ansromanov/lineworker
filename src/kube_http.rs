@@ -108,6 +108,23 @@ pub fn refused(method: &str, path: &str, status: u16, body: &[u8], secrets: &[&s
         .to_string()
 }
 
+/// The error of a refused call whose body carried secret material (a Secret): the status and the
+/// API's `reason` and `code`, which are enumerations, and never its message, which may reflect
+/// any part of what was sent.
+pub fn refused_carrying_secrets(method: &str, path: &str, status: u16, body: &[u8]) -> String {
+    let answer = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+    let reason = answer["reason"]
+        .as_str()
+        .filter(|r| !r.is_empty() && r.len() <= 64 && r.chars().all(|c| c.is_ascii_alphanumeric()));
+    let code = answer["code"].as_u64().map(|c| c.to_string());
+    let fields: Vec<String> = reason.map(str::to_string).into_iter().chain(code).collect();
+    if fields.is_empty() {
+        format!("{method} {path}: HTTP {status}")
+    } else {
+        format!("{method} {path}: HTTP {status} ({})", fields.join(", "))
+    }
+}
+
 /// The `uid` of a created object.
 pub fn uid_of(body: &[u8]) -> Result<String, String> {
     serde_json::from_slice::<Value>(body)
@@ -222,16 +239,13 @@ impl InCluster {
         if ok.contains(&status) {
             return Ok(bytes);
         }
-        // What this client knows is secret: its own token and the values of a Secret it sent.
-        let mut secrets = vec![token.as_str()];
-        if let Some(body) = body {
-            for key in ["stringData", "data"] {
-                if let Some(values) = body[key].as_object() {
-                    secrets.extend(values.values().filter_map(Value::as_str));
-                }
-            }
+        let carries =
+            body.is_some_and(|b| b.get("stringData").is_some() || b.get("data").is_some());
+        if carries {
+            return Err(refused_carrying_secrets(method, path, status, &bytes));
         }
-        Err(refused(method, path, status, &bytes, &secrets))
+        // Its own token, which every request carries, is blanked out of the message.
+        Err(refused(method, path, status, &bytes, &[token.as_str()]))
     }
 
     fn json(bytes: &[u8], what: &str) -> Result<Value, String> {

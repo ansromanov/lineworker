@@ -101,3 +101,49 @@ fn a_refusal_that_echoes_a_secret_never_quotes_it() {
         "{e}"
     );
 }
+
+#[test]
+fn a_refusal_of_a_request_that_carries_a_secret_never_quotes_the_api_s_message() {
+    let token = "ghs_canaryreadtoken0123456789abcdefXYZ";
+    for fragment in [&token[..12], &token[10..22]] {
+        let body = json!({
+            "kind": "Status", "reason": "Invalid", "code": 422,
+            "message": format!("admission webhook denied the value {fragment} in data"),
+        });
+        let e = refused_carrying_secrets(
+            "POST",
+            "/api/v1/namespaces/r/secrets",
+            422,
+            body.to_string().as_bytes(),
+        );
+        assert!(!e.contains(fragment), "{e}");
+        assert!(!e.contains("admission"), "{e}");
+        assert_eq!(
+            e,
+            "POST /api/v1/namespaces/r/secrets: HTTP 422 (Invalid, 422)"
+        );
+    }
+    // A reason that is not an enumeration is left out too.
+    let body = json!({"reason": format!("x {token}"), "code": 400});
+    assert_eq!(
+        refused_carrying_secrets("POST", "/p", 400, body.to_string().as_bytes()),
+        "POST /p: HTTP 400 (400)"
+    );
+    assert_eq!(
+        refused_carrying_secrets("POST", "/p", 500, b"<html>"),
+        "POST /p: HTTP 500"
+    );
+    // A refusal of a Job stays readable.
+    let body = json!({"reason": "Forbidden", "message": "jobs.batch is forbidden: User \"system:serviceaccount:lw:lw\" cannot create resource \"jobs\""});
+    let e = refused(
+        "POST",
+        "/apis/batch/v1/namespaces/r/jobs",
+        403,
+        body.to_string().as_bytes(),
+        &[],
+    );
+    assert!(
+        e.contains("jobs.batch is forbidden") && e.contains("cannot create resource"),
+        "{e}"
+    );
+}
