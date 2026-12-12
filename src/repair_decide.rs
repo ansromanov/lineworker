@@ -92,7 +92,10 @@ impl RepairSection {
         let model = self.model.as_ref().map(|m| m.config(repo)).transpose()?;
         let timeout_secs = self.timeout_secs.unwrap_or(600);
         // The regeneration and the fast check, and the model's run.
-        let budget = 2 * timeout_secs + model.as_ref().map_or(0, |m| m.timeout_secs);
+        // `None` when they add up beyond what a deadline can hold: a Job runner refuses that.
+        let budget = timeout_secs
+            .checked_mul(2)
+            .and_then(|c| c.checked_add(model.as_ref().map_or(0, |m| m.timeout_secs)));
         let runner = match &self.runner {
             Some(r) => r.config(repo, model.is_some(), budget)?,
             None => crate::repair_job::RepairRunner::Local,

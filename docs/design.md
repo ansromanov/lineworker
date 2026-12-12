@@ -582,23 +582,30 @@ attempt instead, in its repair section:
 ```toml
 [repository.repair.runner]
 kind = "kubernetes-job"           # or "local", the default without this table
-image = "registry.example/acme/shop-repair@sha256:…" # the repository's CI toolchain, git, claude, lineworker
+image = "registry.example/acme/shop-repair:1.4"  # or …@sha256:<64 hex>; the repository's CI toolchain, git, claude, lineworker
 namespace = "lineworker-repair"
 model_secret = "shop-repair-model" # a Secret with the key `token`; required with [repository.repair.model]
-# fetch_secret = "shop-repair-read" # a Secret with the key `token` that can read a private repository
+# fetch_token = true               # a private repository: a read token per attempt (GitHub App only)
 # deadline_secs = …                # the whole Job; default: 2 × timeout_secs + the model's timeout_secs + 600
 # cpu = "2"                        # limits, and the same requests
 # memory = "4Gi"
 # work_size = "10Gi"               # the working copy's emptyDir
+# scratch_size = "2Gi"             # each stage's own emptyDir: its home and caches
 # ttl_secs = 600                   # a finished Job is deleted after this (at least 60)
 # uid = 65532                      # the user and group of the Job, never 0
 ```
 
-The configuration is checked at start: an unknown kind or key, a missing image or namespace, an
-image tagged `latest`, names Kubernetes refuses, a model repair without `model_secret` (or a
-`model_secret` without one), a deadline not longer than the commands and the model may take,
-`uid = 0`, a TTL below 60 seconds, or a quantity Kubernetes cannot read is an error; `kind =
-"local"` takes no other key.
+The configuration is checked at start: an unknown kind or key, a missing namespace, an image that
+is not pinned (it needs a digest, `@sha256:` and 64 hexadecimal digits, or a tag other than
+`latest`; the tag is read after the last `/`, so `host:5000/img` has none and is refused), names
+Kubernetes refuses, a model repair without `model_secret` (or a `model_secret` without one), a
+deadline not longer than the commands and the model may take, timeouts or sizes so large they
+cannot be added up, `uid = 0`, a TTL below 60 seconds, a CPU or memory quantity Kubernetes cannot
+read, or a `work_size` or `scratch_size` that is not a whole size (`10Gi`, `512Mi`, `1G`) is an
+error; `kind = "local"` takes no other key. **A Job runner on a Gitea repository is an error**: a
+Gitea token cannot yet be scoped to one repository for a Job, so repair on Gitea stays in
+lineworker's process (and off unless `allow_gitea`). `fetch_token = true` needs a GitHub App
+(`[github.app]` or the forge's `app`).
 
 **What runs in the Job: the whole attempt, not single commands.** Running only the repository's
 commands in a Job while lineworker keeps the working copy would need a volume both pods mount at
@@ -610,20 +617,34 @@ mounts only what it needs:
 
 | Stage | Runs | Mounts | Credential |
 |-------|------|--------|------------|
-| `fetch` | clone the branch and the base, check the head, merge, take the base's side (no regeneration), seal | `work`, `state` | `fetch_secret`, if set |
+| `fetch` | clone the branch and the base, check the head, merge, take the base's side (no regeneration), seal | `work`, `state` | the attempt's read token, with `fetch_token` |
 | `model` | only with a model: Claude Code as today (`--restricted`, no shell), the prompt built in the Job | `work`, `state` | `model_secret` |
 | `commands` | `regenerate`, `fast_check`: **the pull request's code** | `work`, `out` | none |
 | `finish` | check the seal and the paths as today, commit, write the result | `work`, `state` and `out` read-only | none |
 
 `work` is the working copy (an emptyDir with `work_size` as its limit), `state` the seal and the
-model's report (the commands never see it), `out` the commands' results; every stage also has a
-scratch emptyDir of its own for its home and temporary files, so the model's home is never the
-commands' home. A credential is a file of a Secret volume with only its `token` key, mounted
+model's report (the commands never see it), `out` the commands' results (both 64Mi); every stage
+also has a scratch emptyDir of its own (`scratch_size`) for its home and temporary files, so the
+model's home is never the commands' home. Every emptyDir has a size limit, and every container's
+ephemeral storage (request and limit) is all of them together plus 1 GiB for logs, so the pull
+request's code cannot fill the node's disk: past a limit the kubelet evicts the pod, a failed
+attempt. A credential is a file of a Secret volume with only its `token` key, mounted
 read-only (mode 0440) into the one stage that needs it, at `/var/run/lineworker/fetch` or
 `/var/run/lineworker/model`; it is never an environment variable, an argument or part of the
 task. The stage that runs the pull request's code has none: unlike in lineworker's process, it
 cannot read a credential by its path, because none is mounted in its container, and when it
 ends, every process it started ends with its container.
+
+**The read token of a private repository.** With `fetch_token = true`, lineworker mints a GitHub
+App installation token for this one repository with `contents: read` only, per attempt, and
+writes it into a Secret named `<job name>-fetch` (key `token`). The order: lineworker creates the
+Job first, then the Secret with an `ownerReference` to the live Job (its `uid`), so Kubernetes
+deletes the Secret with the Job; lineworker deletes it after the attempt anyway. The pod cannot
+start before the Secret exists, because its Secret volume is not optional: the kubelet holds the
+pod (`ContainerCreating`) and retries the mount; no container starts and nothing has to wait in
+code. If the Secret cannot be created, lineworker deletes the Job (no attempt is recorded); a
+Secret that never comes ends with the Job's deadline. The token is never in the task, the Job's
+manifest, an argument, a log or a comment; it expires within an hour on its own.
 
 **The Job never pushes.** lineworker keeps its push: the forge token never reaches the Job, and a
 repository that is public needs no credential in the Job but the model's. The `finish` stage
@@ -651,7 +672,7 @@ variables are not added either. A stage refuses a task of another version.
 with `uid` as its user, group and `fsGroup`, the runtime's default seccomp profile, every
 container without privilege escalation, with all capabilities dropped and a read-only root file
 system (only the emptyDirs are writable), no host network, process namespace or path, CPU and
-memory limits equal to the requests, `restartPolicy: Never`, `backoffLimit: 0` (a failed attempt
+memory and ephemeral-storage limits equal to the requests, `restartPolicy: Never`, `backoffLimit: 0` (a failed attempt
 is not retried by Kubernetes), `activeDeadlineSeconds` and `ttlSecondsAfterFinished`. The Job is
 named `lineworker-repair-<tag of the repository>-<number>-<time>` (hexadecimal) and annotated
 with the repository, the pull request and the head.
@@ -665,14 +686,45 @@ than its limit or not of the task's version is a failed attempt too. A Job that 
 created (the API refuses, a quota) is not the pull request's problem: no attempt is recorded.
 lineworker deletes the Job once it has read it; the TTL is the backstop.
 
-**What the deployment provides**: the namespace; the image of each repository (its CI image with
-`git`, `claude` and the `lineworker` binary of the same version as the controller, ideally pinned
-by digest); the Secrets; the controller's RBAC in that namespace only (create, get and delete
-Jobs; get and list Pods; get `pods/log`); and a NetworkPolicy. **The network is the deployment's
-concern**: a pod-level policy cannot tell the stages apart, so the Job's egress is what its
-stages need together (the forge, the model's API, the package registries of the fast check). Deny
-everything else, in particular the Kubernetes API server, the cloud metadata address
-(`169.254.169.254`) and the cluster's other services:
+**What the deployment provides**: a namespace for repairs only; the image of each repository
+(its CI image with `git`, `claude` and the `lineworker` binary of the same version as the
+controller); the model's Secret; the controller's RBAC; and a NetworkPolicy. The controller's
+rights are a Role in that namespace, nothing cluster-wide: Jobs and Secrets to create, read and
+delete, and Pods and their logs to read (the result is the `finish` container's log, the reason
+of a failed stage the pod's status):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: lineworker-repair, namespace: lineworker-repair}
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+```
+
+Bound with a RoleBinding to lineworker's own service account (in its own namespace). With
+`get` on Secrets in that namespace lineworker can also read the model's Secret there; it holds
+the model's credential anyway.
+
+**The network is the deployment's concern**, and lineworker cannot check it. A pod-level policy
+cannot tell the stages apart, so the Job's egress is what its stages need together: the forge,
+the model's API and the package registries of the fast check. The deployer must allow exactly
+those, by address or with the FQDN policy of the cluster's CNI where it has one (Cilium's
+`toFQDNs`, Calico's domain names), and must block the address of the cluster's own API endpoint,
+the cloud metadata address (`169.254.169.254`) and the cluster's other services. A plain
+NetworkPolicy that allows HTTPS to the internet does **not** block an API server reachable on a
+public address, nor anything else public. A skeleton to fill in (DNS, then only the listed
+addresses; the `cidr` lines are placeholders, not an allow-list that is safe as written):
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -685,12 +737,16 @@ spec:
     - ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
       to: [{namespaceSelector: {}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
     - ports: [{port: 443, protocol: TCP}]
-      to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]}}]
+      to:
+        - ipBlock: {cidr: 192.0.2.0/24}     # the forge's addresses (placeholder)
+        - ipBlock: {cidr: 198.51.100.0/24}  # the model API's addresses (placeholder)
+        - ipBlock: {cidr: 203.0.113.0/24}   # the registries' addresses (placeholder)
 ```
 
 **What a Job does not isolate.** Without a NetworkPolicy the pull request's code can reach the
-cluster's network, and with one it can still reach whatever the policy allows (the registries,
-the forge); it holds no credential to use there. It can change the working copy, and so what
+cluster's network, its API endpoint and the internet; with one it can still reach whatever the
+policy allows, and a policy that allows public HTTPS wholesale also allows a publicly reachable
+API endpoint. It holds no credential to use there (no service-account token, no forge token). It can change the working copy, and so what
 `finish` commits, the fast check's verdict and the end of its output; lineworker checks the
 commit, not the verdict. The model stage holds the model's credential while it reads the pull
 request's text, as today (no shell, no network tools). The image is trusted: whoever can push it
@@ -698,14 +754,10 @@ runs code next to the model's credential. The Kubernetes node and its runtime ar
 a container escape is out of scope.
 
 **Not verified yet**: everything past the manifest. No Job was started against a real cluster;
-the stages, the result line, its log limit and the import of the bundle are not built. Planned in
-this order: the `repair-job` stages and an example image; then the in-cluster client (the
-existing HTTP stack, behind a `JobApi` trait with a fake) and the controller's flow.
-
-**Open question**: how a private repository's read credential is minted. A long-lived
-fine-grained token with read access to that one repository in `fetch_secret` works today; a
-GitHub App installation token per attempt would expire on its own but needs lineworker to write a
-Secret per Job (RBAC to create Secrets in the namespace).
+the stages, the result line, its log limit, the read token's Secret and the import of the bundle
+are not built. Planned in this order: the `repair-job` stages and an example image; then the
+in-cluster client (the existing HTTP stack, behind a `JobApi` trait with a fake) and the
+controller's flow.
 
 ### Review (optional)
 
@@ -1103,8 +1155,8 @@ the run, and the price is `total_cost_usd` as Claude Code reports it. The metric
 - A run gets no other secret and, where the runner allows it, network access only to the forge,
   the model API and the package registries the fast check needs. In lineworker's process that is
   not enforced (the residual risk of [Repair without a model](#repair-without-a-model)); in a
-  Kubernetes Job the commands' stage holds no credential and the network is limited by the
-  deployment's NetworkPolicy ([An isolated runner](#an-isolated-runner-kubernetes-job), not
+  Kubernetes Job the commands' stage holds no credential, and the network is only as limited
+  as the deployment's NetworkPolicy makes it ([An isolated runner](#an-isolated-runner-kubernetes-job), not
   runnable yet).
 
 ## Model access
