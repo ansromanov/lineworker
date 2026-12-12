@@ -212,6 +212,9 @@ fn the_model_runs_of_the_day_are_capped_over_the_repository() {
 struct NoCredential;
 
 impl crate::model_run::ModelRunner for NoCredential {
+    fn scan(&self, _dir: &std::path::Path) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn ready(&self) -> Result<(), String> {
         Err("cannot read the model credential /run/missing".into())
     }

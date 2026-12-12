@@ -385,7 +385,7 @@ fn attempt(
         }
     };
     a.report = Some(report.clone());
-    if let Some(o) = judge(&m.model, &report, now) {
+    if let Some(o) = judge_scanned(runner.scan(&dir), &m.model, &report, now) {
         a.outcome = o;
         return a;
     }
@@ -511,6 +511,29 @@ pub(crate) fn commit_message(task: &Task, model: &str, files: &[String]) -> Stri
             branch = task.branch,
             checks = checks(task).replace('`', ""),
         ),
+    }
+}
+
+/// [`judge`] after searching the working copy for the model's credential (`scan`, see
+/// [`crate::model_run::ModelRunner::scan`]): a file that holds it ends the attempt as unresolved
+/// whatever the model answered, a search that fails ends it as failed. Shared with the model
+/// stage of a Job.
+pub(crate) fn judge_scanned(
+    scan: Result<Option<String>, String>,
+    model: &str,
+    report: &ModelReport,
+    now: Time,
+) -> Option<ModelOutcome> {
+    match scan {
+        Ok(None) => judge(model, report, now),
+        Ok(Some(file)) => Some(ModelOutcome::Unresolved {
+            // Said without the words a comment drops as a possible secret.
+            why: format!("the model wrote what it signs in with into the working copy ({file})"),
+        }),
+        Err(e) => Some(failed(
+            "model",
+            format!("the working copy cannot be searched for what the model signs in with: {e}"),
+        )),
     }
 }
 

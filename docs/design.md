@@ -452,7 +452,11 @@ spent"). A usage limit holds every model run (below).
    with `LINEWORKER: RESOLVED` or `LINEWORKER: UNRESOLVED <reason>`.
 4. Read its final JSON (`src/model_usage.rs`): an error, a usage limit, another model than the
    configured one, or no `RESOLVED` line: nothing more runs. `UNRESOLVED`: nothing is pushed and
-   the head goes to a person.
+   the head goes to a person. Before any of that, every file of the working copy (tracked or not,
+   allowed by the path policy or not, `.git` included; only git's object store is skipped) is
+   searched for the model's credential, as it is, trimmed and in base64 (the Job's search,
+   `src/secret_scan.rs`): a hit ends the attempt as `unresolved` with the file's path, a search
+   that fails ends it as failed, and nothing more runs.
 5. Run `fast_check` with the cleaned environment of the repository's commands (no forge token,
    no model credential), then the checks of the repair without a model: the seal's state, only
    the paths that differ, untracked ones included; every one must be allowed by

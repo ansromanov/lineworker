@@ -589,6 +589,9 @@ impl crate::workspace::Workspaces for NoWorkspaces {
 struct NoModel;
 
 impl crate::model_run::ModelRunner for NoModel {
+    fn scan(&self, _dir: &std::path::Path) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn ready(&self) -> Result<(), String> {
         panic!("a repair with an isolating runner read the model credential in-process");
     }

@@ -514,6 +514,9 @@ struct Resolver {
 }
 
 impl crate::model_run::ModelRunner for Resolver {
+    fn scan(&self, _dir: &std::path::Path) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn run(
         &self,
         run: &crate::model_run::ModelRun<'_>,
@@ -649,6 +652,9 @@ struct Sneaky;
 
 #[cfg(unix)]
 impl crate::model_run::ModelRunner for Sneaky {
+    fn scan(&self, _dir: &std::path::Path) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn run(
         &self,
         run: &crate::model_run::ModelRun<'_>,
@@ -693,6 +699,9 @@ fn local_git_pushes_nothing_when_the_change_adds_a_symlink() {
 struct Fixer;
 
 impl crate::model_run::ModelRunner for Fixer {
+    fn scan(&self, _dir: &std::path::Path) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn run(
         &self,
         run: &crate::model_run::ModelRun<'_>,

@@ -184,3 +184,30 @@ fn local_claude_is_not_ready_without_a_readable_credential() {
     let e = runner.ready().unwrap_err();
     assert!(e.contains("/nonexistent/lineworker-test-key"), "{e}");
 }
+
+#[test]
+fn local_claude_finds_its_credential_in_the_working_copy_and_names_only_the_file() {
+    let root = std::env::temp_dir().join(format!("lineworker-test-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let work = root.join("work");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    let key = root.join("key");
+    std::fs::write(&key, "placeholder-credential\n").unwrap();
+    let runner = |file: &Path| LocalClaude {
+        section: ModelSection {
+            api_key_file: Some(file.to_string_lossy().into_owned()),
+            ..ModelSection::default()
+        },
+        program: "claude".into(),
+    };
+    let runner_ok = runner(&key);
+    std::fs::write(work.join("src/lib.rs"), "fn main() {}\n").unwrap();
+    assert_eq!(runner_ok.scan(&work), Ok(None));
+    // An untracked file on an allowed path, with the credential inside text.
+    std::fs::write(work.join("src/notes.txt"), "key: placeholder-credential\n").unwrap();
+    assert_eq!(runner_ok.scan(&work), Ok(Some("src/notes.txt".into())));
+    // Fails closed: a credential that cannot be read is an error, not "nothing found".
+    let missing = runner(&root.join("absent"));
+    assert!(missing.scan(&work).unwrap_err().contains("absent"));
+    let _ = std::fs::remove_dir_all(&root);
+}
