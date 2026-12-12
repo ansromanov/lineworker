@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.13.0 (2026-12-12)
+
+### Bug fixes
+- **chappe:** Hand-offs use chappe's handed-over reason (#162)
+- **chappe:** Keep one named steward identity on the bus (#164)
+
+### Documentation
+- Note the double notice when an offer's record cannot be written (#166)
+
+### Features
+- **act:** Offer a stuck pull request to developers before handing it over (#165)
+
 ## v0.12.0 (2026-12-12)
 
 ### Bug fixes
