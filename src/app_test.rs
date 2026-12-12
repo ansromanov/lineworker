@@ -176,6 +176,15 @@ impl AppApi for &FakeApi {
         ids.dedup();
         Ok(ids)
     }
+    fn read_token(&self, _jwt: &str, installation: u64, name: &str) -> Result<Value, String> {
+        self.token_calls.borrow_mut().push(installation);
+        let n = self.token_calls.borrow().len();
+        Ok(json!({
+            "token": format!("ghs_read_{name}_{n}"),
+            "permissions": {"contents": "read", "metadata": "read"},
+            "repositories": [{"name": name, "full_name": format!("Acme/{name}")}],
+        }))
+    }
     fn access_token(&self, _jwt: &str, installation: u64) -> Result<Issued, String> {
         if self.fail_token {
             return Err("HTTP 500".into());
@@ -259,4 +268,69 @@ fn a_failing_token_fails_the_listing() {
     let mut api = FakeApi::new(&[("acme/a", 11)]);
     api.fail_token = true;
     assert!(tokens(&api).installed(0).is_err());
+}
+
+#[test]
+fn a_read_token_asks_for_one_repository_and_contents_read_only() {
+    assert_eq!(
+        read_token_request("shop"),
+        json!({"repositories": ["shop"], "permissions": {"contents": "read"}})
+    );
+}
+
+#[test]
+fn a_read_token_is_refused_unless_github_scoped_it_as_asked() {
+    let ok = json!({
+        "token": "ghs_scoped",
+        "permissions": {"contents": "read", "metadata": "read"},
+        "repositories": [{"name": "shop", "full_name": "acme/shop"}],
+    });
+    // The owner is compared without case, as GitHub compares it.
+    assert_eq!(read_token_of(&ok, "Acme/Shop").unwrap(), "ghs_scoped");
+    let mut cases = vec![];
+    for (key, value) in [
+        ("permissions", json!({"contents": "write"})),
+        ("permissions", json!({"contents": "read", "issues": "read"})),
+        ("permissions", json!({})),
+        (
+            "repositories",
+            json!([{"name": "other", "full_name": "acme/other"}]),
+        ),
+        // The same name under another owner.
+        (
+            "repositories",
+            json!([{"name": "shop", "full_name": "evil/shop"}]),
+        ),
+        ("repositories", json!([{"name": "shop"}])),
+        (
+            "repositories",
+            json!([{"name": "shop", "full_name": "acme/shop"}, {"name": "o", "full_name": "acme/o"}]),
+        ),
+        ("repositories", Value::Null),
+        ("token", Value::Null),
+    ] {
+        let mut bad = ok.clone();
+        bad[key] = value;
+        cases.push(bad);
+    }
+    for bad in cases {
+        let e = read_token_of(&bad, "acme/shop").unwrap_err();
+        assert!(!e.contains("ghs_scoped"), "{e}");
+    }
+}
+
+#[test]
+fn every_read_token_is_new_and_for_the_repository_s_installation() {
+    let api = FakeApi::new(&[("acme/shop", 11)]);
+    let t = tokens(&api);
+    let first = ReadTokens::read_token(&t, "acme/shop", 0).unwrap();
+    let second = ReadTokens::read_token(&t, "acme/shop", 1).unwrap();
+    assert_eq!(first, "ghs_read_shop_1");
+    assert_ne!(first, second, "never cached: one token per attempt");
+    assert_eq!(api.token_calls.borrow().as_slice(), [11, 11]);
+    assert!(
+        ReadTokens::read_token(&t, "nobody/x", 0)
+            .unwrap_err()
+            .contains("not installed")
+    );
 }

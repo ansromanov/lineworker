@@ -131,7 +131,7 @@ pub(crate) fn ran_ok(ran: &Ran) -> Result<(), String> {
 
 /// Whether a line of output may hold a secret: a token's prefix, an authorization header, a
 /// key, or a long run of characters a token is made of.
-fn sensitive(line: &str) -> bool {
+pub(crate) fn sensitive(line: &str) -> bool {
     const MARKS: &[&str] = &[
         "ghp_",
         "gho_",
@@ -297,11 +297,22 @@ pub fn run(
         now,
         &mut unreleased,
     );
+    record(writer, task, &attempt, unreleased)
+}
+
+/// Writes the result comment of `attempt` and makes its report line; `unreleased` is a claim
+/// whose release failed. Shared with a repair in a Job ([`crate::repair_job_run`]).
+pub(crate) fn record(
+    writer: &dyn Writer,
+    task: &Task,
+    attempt: &Attempt,
+    unreleased: Option<String>,
+) -> Result<Report, String> {
     let pushed = match &attempt.outcome {
         Outcome::Pushed { commit } => Some(commit.clone()),
         _ => None,
     };
-    let body = comment(task, &attempt);
+    let body = comment(task, attempt);
     writer.write(
         &task.repo,
         &Write::Comment {

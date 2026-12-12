@@ -7,6 +7,9 @@ use serde_json::Value;
 use crate::app::{AppApi, Issued};
 use crate::time::parse_rfc3339;
 
+/// The most an answer of the app flow may be.
+const MAX_ANSWER: u64 = 1024 * 1024;
+
 /// The app flow against `api` (normally `https://api.github.com`).
 pub struct UreqApp {
     api: String,
@@ -28,6 +31,17 @@ impl UreqApp {
 
     /// `(status, JSON)` of `method path`, authenticated with the app's JWT.
     fn call(&self, method: &str, path: &str, jwt: &str) -> Result<(u16, Value), String> {
+        self.call_with(method, path, jwt, String::new())
+    }
+
+    /// [`UreqApp::call`] with a JSON `body`.
+    fn call_with(
+        &self,
+        method: &str,
+        path: &str,
+        jwt: &str,
+        body: String,
+    ) -> Result<(u16, Value), String> {
         let req = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.api))
@@ -35,7 +49,8 @@ impl UreqApp {
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "lineworker")
             .header("Authorization", format!("Bearer {jwt}"))
-            .body(String::new())
+            .header("Content-Type", "application/json")
+            .body(body)
             .map_err(|e| format!("{method} {path}: {e}"))?;
         let mut res = self.agent.run(req).map_err(|e| {
             crate::metrics::failed_request("github");
@@ -44,7 +59,13 @@ impl UreqApp {
         let status = res.status().as_u16();
         crate::metrics::request("github", status, crate::metrics::Conditional::None);
         crate::metrics::refused("github", method, path, status);
-        let text = res.body_mut().read_to_string().unwrap_or_default();
+        // No answer of the app flow is near this; a larger one is refused, not read.
+        let text = res
+            .body_mut()
+            .with_config()
+            .limit(MAX_ANSWER)
+            .read_to_string()
+            .map_err(|e| format!("{method} {path}: the answer cannot be read: {e}"))?;
         Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }
 
@@ -92,6 +113,21 @@ impl AppApi for UreqApp {
         Ok(ids)
     }
 
+    fn read_token(&self, jwt: &str, installation: u64, name: &str) -> Result<Value, String> {
+        let path = format!("/app/installations/{installation}/access_tokens");
+        let body = crate::app::read_token_request(name).to_string();
+        let (status, answer) = self.call_with("POST", &path, jwt, body)?;
+        if status == 201 {
+            Ok(answer)
+        } else {
+            // GitHub's message, never the answer: it may hold a token.
+            let message = answer["message"].as_str().unwrap_or_default();
+            Err(format!("POST {path}: HTTP {status} {message}")
+                .trim()
+                .to_string())
+        }
+    }
+
     fn access_token(&self, jwt: &str, installation: u64) -> Result<Issued, String> {
         let path = format!("/app/installations/{installation}/access_tokens");
         let (status, answer) = self.call("POST", &path, jwt)?;
@@ -106,3 +142,7 @@ impl AppApi for UreqApp {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "app_http_test.rs"]
+mod tests;

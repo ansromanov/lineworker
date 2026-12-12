@@ -54,6 +54,9 @@ pub struct InProcess<'a> {
     pub workspaces: Option<&'a dyn Workspaces>,
     /// What runs a model; `None`: no repair with a model runs.
     pub runner: Option<&'a dyn crate::model_run::ModelRunner>,
+    /// What runs a repair's Kubernetes Job; `None` where lineworker cannot reach the
+    /// Kubernetes API (outside a cluster), and a repository that names a Job fails closed.
+    pub jobs: Option<&'a crate::repair_job_run::Jobs<'a>>,
 }
 
 impl Executor for InProcess<'_> {
@@ -72,14 +75,27 @@ impl Executor for InProcess<'_> {
     }
 
     fn repair(&self, repo: &str, task: &Task, now: Time) -> Result<Report, String> {
-        if let Some(e) = not_here(task) {
-            return self.once(repo, e);
-        }
+        let jobs = match self.jobs_for(task) {
+            Ok(jobs) => jobs,
+            Err(e) => return self.once(repo, e),
+        };
         let workspaces = self.workspaces.ok_or("no repair runner is configured")?;
         let remote = self
             .writer
             .git_remote(repo)
             .ok_or("this forge gives no git remote to push to")?;
+        if let Some(jobs) = jobs {
+            return crate::repair_job_run::repair(
+                jobs,
+                workspaces,
+                self.writer,
+                self.notifier,
+                &remote,
+                task,
+                &crate::repair::agent(),
+                now,
+            );
+        }
         crate::repair::run(
             workspaces,
             self.writer,
@@ -92,10 +108,33 @@ impl Executor for InProcess<'_> {
     }
 
     fn model_repair(&self, repo: &str, task: &Task, now: Time) -> Result<Report, String> {
-        if let Some(e) = not_here(task) {
-            return self.once(repo, e);
-        }
+        let jobs = match self.jobs_for(task) {
+            Ok(jobs) => jobs,
+            Err(e) => return self.once(repo, e),
+        };
         let workspaces = self.workspaces.ok_or("no repair runner is configured")?;
+        if let Some(jobs) = jobs {
+            // The model runs in the Job with the credential of its Secret: lineworker's own
+            // model credential is not read.
+            let remote = self
+                .writer
+                .git_remote(repo)
+                .ok_or("this forge gives no git remote to push to")?;
+            return match crate::repair_job_run::model_repair(
+                jobs,
+                workspaces,
+                self.writer,
+                self.notifier,
+                &remote,
+                task,
+                &crate::repair::agent(),
+                now,
+                crate::model_repair_decide::gate(),
+            ) {
+                Err(e) if e.starts_with(crate::act::CONFIG) => self.once(repo, e),
+                other => other,
+            };
+        }
         let runner = self.runner.ok_or("no model runner is configured")?;
         // A credential that cannot be read or is refused is the configuration's problem: said
         // once per repository and process, then quietly; no attempt is recorded, so nothing is
@@ -125,7 +164,23 @@ impl Executor for InProcess<'_> {
     }
 }
 
-impl InProcess<'_> {
+impl<'a> InProcess<'a> {
+    /// Where the repair of `task` runs: `None` in this process, the Job runner for a repository
+    /// that names a Kubernetes Job, or the configuration problem of one that cannot start here.
+    fn jobs_for(&self, task: &Task) -> Result<Option<&'a crate::repair_job_run::Jobs<'a>>, String> {
+        match (&task.config.runner, self.jobs) {
+            (crate::repair_job::RepairRunner::Local, _) => Ok(None),
+            (crate::repair_job::RepairRunner::KubernetesJob(_), Some(jobs)) => Ok(Some(jobs)),
+            (crate::repair_job::RepairRunner::KubernetesJob(_), None) => {
+                Err(crate::act::config_problem(
+                    "the repair names the runner kind \"kubernetes-job\", and lineworker cannot \
+                     reach the Kubernetes API here (it runs outside a cluster or without its \
+                     service account); nothing of the repair runs in lineworker's process",
+                ))
+            }
+        }
+    }
+
     /// A configuration problem `e`: the error the first time for `repo`, a quiet line after.
     fn once(&self, repo: &str, e: String) -> Result<Report, String> {
         if self.reported.first(&format!("{repo}: {e}")) {
@@ -135,18 +190,5 @@ impl InProcess<'_> {
             pushed: None,
             line: "left out the repair (a configuration problem reported before)".into(),
         })
-    }
-}
-
-/// The configuration problem of a repair that must not run in this process: its repository
-/// names an isolating runner, which this version cannot start yet (#154). It fails closed:
-/// nothing of the repair runs here, and no attempt is recorded.
-fn not_here(task: &Task) -> Option<String> {
-    match &task.config.runner {
-        crate::repair_job::RepairRunner::Local => None,
-        crate::repair_job::RepairRunner::KubernetesJob(_) => Some(crate::act::config_problem(
-            "the repair names the runner kind \"kubernetes-job\", which this version of \
-             lineworker cannot start yet; nothing of it runs in lineworker's process",
-        )),
     }
 }

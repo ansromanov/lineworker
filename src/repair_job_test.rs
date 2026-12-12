@@ -627,10 +627,11 @@ fn with_an_isolating_runner_no_command_and_no_model_runs_in_process() {
         reported: &reported,
         workspaces: Some(&NoWorkspaces),
         runner: Some(&NoModel),
+        jobs: None,
     };
     let t = task(Case::Conflict);
-    // Until this version can start a Job, the repair fails closed: a configuration problem,
-    // said once per repository, never a fallback to this process.
+    // Where lineworker cannot start a Job (outside a cluster), the repair fails closed: a
+    // configuration problem, said once per repository, never a fallback to this process.
     let e = executor.repair("acme/shop", &t, 1_800_000_000).unwrap_err();
     assert!(
         e.starts_with(crate::act::CONFIG) && e.contains("kubernetes-job"),
@@ -647,6 +648,70 @@ fn with_an_isolating_runner_no_command_and_no_model_runs_in_process() {
     assert!(writer.0.borrow().is_empty(), "{:?}", writer.0.borrow());
 }
 
+/// A Kubernetes API that refuses every Job.
+struct Refuses(std::cell::RefCell<Vec<String>>);
+
+impl crate::kube::JobApi for Refuses {
+    fn create_job(&self, manifest: &Value) -> Result<String, String> {
+        self.0.borrow_mut().push(manifest["kind"].to_string());
+        Err("exceeded quota".into())
+    }
+    fn create_secret(&self, _: &Value) -> Result<(), String> {
+        panic!("no Secret without a Job")
+    }
+    fn job(&self, _: &str, _: &str) -> Result<Value, String> {
+        panic!("no Job")
+    }
+    fn pods(&self, _: &str, _: &str) -> Result<Vec<Value>, String> {
+        Ok(vec![])
+    }
+    fn log(&self, _: &str, _: &str, _: &str, _: usize) -> Result<String, String> {
+        panic!("no Job")
+    }
+    fn delete_job(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete_secret(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn with_a_kubernetes_api_the_repair_runs_in_a_job_and_nothing_in_process() {
+    use crate::executor::Executor;
+    let writer = Writes::default();
+    let reported = crate::store::Reported::new();
+    let api = Refuses(std::cell::RefCell::default());
+    let jobs = crate::repair_job_run::Jobs {
+        api: &api,
+        tokens: None,
+        sleep: &|_| panic!("no wait"),
+        clock: &|| 1_800_000_000,
+    };
+    let executor = crate::executor::InProcess {
+        writer: &writer,
+        notifier: None,
+        reported: &reported,
+        workspaces: Some(&NoWorkspaces),
+        runner: Some(&NoModel),
+        jobs: Some(&jobs),
+    };
+    let t = task(Case::Conflict);
+    for e in [
+        executor.repair("acme/shop", &t, 1_800_000_000).unwrap_err(),
+        executor
+            .model_repair("acme/shop", &t, 1_800_000_000)
+            .unwrap_err(),
+    ] {
+        assert!(
+            e.contains("quota") && !e.starts_with(crate::act::CONFIG),
+            "{e}"
+        );
+    }
+    assert_eq!(*api.0.borrow(), ["\"Job\"", "\"Job\""]);
+    assert!(writer.0.borrow().is_empty(), "{:?}", writer.0.borrow());
+}
+
 #[test]
 fn a_dry_run_says_where_the_repair_would_run() {
     let t = task(Case::Conflict);
@@ -655,7 +720,9 @@ fn a_dry_run_says_where_the_repair_would_run() {
         crate::model_repair::describe(&t),
     ] {
         assert!(
-            line.contains("Kubernetes Job") && line.contains("cannot start"),
+            line.contains("Kubernetes Job")
+                && line.contains("lineworker-repair")
+                && line.contains("checks the result again and pushes it itself"),
             "{line}"
         );
     }

@@ -754,3 +754,53 @@ fn local_git_pushes_a_red_checks_fix_as_one_ordinary_commit_on_the_head() {
             .contains("model-repair case=red from=")
     );
 }
+
+#[test]
+fn a_bundle_from_a_job_is_adopted_only_on_the_same_parents_and_runs_nothing() {
+    let root = scratch("adopt");
+    let head = remote_with_conflict(&root, false);
+    let bare = root.join("remote.git");
+    let remote = Remote::new(bare.to_str().unwrap(), None);
+    // The Job's side: the merge, the base's side, a regenerated file, committed and bundled.
+    let job_dir = root.join("job");
+    let mut job = LocalGit::at(&job_dir, &root.join("job-home")).unwrap();
+    job.checkout(&remote, "feat", &head, "main").unwrap();
+    let conflicts = job.merge("main").unwrap();
+    job.take_theirs(&conflicts).unwrap();
+    write(&job_dir, "Cargo.lock", "regenerated\n");
+    job.stage(&["Cargo.lock".into()]).unwrap();
+    job.commit("job").unwrap();
+    let bundle = job
+        .bundle(&[head.clone(), "refs/remotes/origin/main".into()])
+        .unwrap();
+    // lineworker's side: the same merge, sealed, then the bundle's tree.
+    let open = || {
+        let mut ws = LocalGit::new().unwrap();
+        ws.checkout(&remote, "feat", &head, "main").unwrap();
+        let conflicts = ws.merge("main").unwrap();
+        ws.take_theirs(&conflicts).unwrap();
+        let seal = ws.seal().unwrap();
+        (ws, seal)
+    };
+    let (mut ws, seal) = open();
+    ws.adopt(&bundle).unwrap();
+    assert_eq!(ws.changes(&seal).unwrap(), ["Cargo.lock"]);
+    assert_eq!(
+        std::fs::read_to_string(ws.dir().join("Cargo.lock")).unwrap(),
+        "regenerated\n"
+    );
+    // A commit on the head alone (not the merge lineworker made) is refused.
+    let red_dir = root.join("red");
+    let mut red = LocalGit::at(&red_dir, &root.join("red-home")).unwrap();
+    red.checkout(&remote, "feat", &head, "main").unwrap();
+    write(&red_dir, "feature.txt", "changed\n");
+    red.stage(&["feature.txt".into()]).unwrap();
+    red.commit("not a merge").unwrap();
+    let wrong = red.bundle(std::slice::from_ref(&head)).unwrap();
+    let (mut ws, _) = open();
+    let e = ws.adopt(&wrong).unwrap_err();
+    assert!(e.contains("parents"), "{e}");
+    // Not a bundle at all.
+    let (mut ws, _) = open();
+    assert!(ws.adopt(b"not a bundle").is_err());
+}

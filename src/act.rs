@@ -646,6 +646,7 @@ pub fn run(
         reported: crate::store::reported(),
         workspaces: None,
         runner: None,
+        jobs: None,
     };
     crate::pass::run(
         forge,

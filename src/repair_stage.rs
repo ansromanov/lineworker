@@ -324,7 +324,8 @@ pub fn model(
     state.outcome = match scan(&dir) {
         Ok(None) => judge(&m.model, &report, now).map(JobOutcome::from),
         Ok(Some(file)) => Some(JobOutcome::Unresolved {
-            why: format!("the model left its credential in the working copy ({file})"),
+            // Said without the words a comment drops as a possible secret.
+            why: format!("the model wrote what it signs in with into the working copy ({file})"),
         }),
         Err(e) => Some(failed(
             "model",

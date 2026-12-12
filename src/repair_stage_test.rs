@@ -354,7 +354,9 @@ fn a_model_that_left_its_credential_in_the_working_copy_returns_nothing() {
     match &state.outcome {
         Some(JobOutcome::Unresolved { why }) => {
             assert!(
-                why.contains("credential") && why.contains("docs/notes.txt"),
+                why.contains("signs in with") && why.contains("docs/notes.txt")
+                    // A comment shows it: no word that drops it as a possible secret.
+                    && crate::repair::scrub(why) == *why,
                 "{why}"
             );
         }

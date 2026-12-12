@@ -84,6 +84,11 @@ impl Remote {
         ]
     }
 
+    /// The token, for searching a change for it; never to be printed.
+    pub(crate) fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
     /// `text` with the token (and its header form) blanked out.
     pub fn redact(&self, text: &str) -> String {
         match (&self.token, self.basic()) {
@@ -176,6 +181,14 @@ pub trait Workspace {
     /// commit to another process that has those.
     fn bundle(&mut self, _exclude: &[String]) -> Result<Vec<u8>, String> {
         Err("this workspace cannot make a bundle".into())
+    }
+    /// Takes the tree of the commit in `bundle` (made by a repair Job from the same merge) into
+    /// the index and the working copy, leaving HEAD and the merge as they are, so that
+    /// [`Workspace::changes`] then returns what the Job changed. `Err` unless the commit's
+    /// parents are HEAD and, in a merge, MERGE_HEAD: the Job's commit must be made on the very
+    /// state lineworker prepared. Nothing of the bundle runs: git only reads its objects.
+    fn adopt(&mut self, _bundle: &[u8]) -> Result<(), String> {
+        Err("this workspace cannot take a bundle".into())
     }
 }
 
@@ -576,6 +589,56 @@ impl Workspace for LocalGit {
         let bytes = std::fs::read(&file).map_err(|e| format!("cannot read the bundle: {e}"));
         let _ = std::fs::remove_file(&file);
         bytes
+    }
+
+    fn adopt(&mut self, bundle: &[u8]) -> Result<(), String> {
+        let file = self.home.join("job.bundle");
+        std::fs::write(&file, bundle).map_err(|e| format!("cannot write the bundle: {e}"))?;
+        let path = file.to_string_lossy().into_owned();
+        let fetched = self
+            .git_ok(&["bundle", "verify", "--quiet", &path], false)
+            .and_then(|_| {
+                self.git_ok(
+                    &[
+                        "-c",
+                        "fetch.fsckObjects=true",
+                        "fetch",
+                        "--quiet",
+                        "--no-tags",
+                        &path,
+                        "+HEAD:refs/lineworker/job",
+                    ],
+                    false,
+                )
+            });
+        let _ = std::fs::remove_file(&file);
+        fetched?;
+        let parents = self.git_ok(
+            &["rev-list", "--parents", "-n", "1", "refs/lineworker/job"],
+            false,
+        )?;
+        let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+        let mut expected = vec![
+            self.git_ok(&["rev-parse", "HEAD"], false)?
+                .trim()
+                .to_string(),
+        ];
+        let merge = self.git(&["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], false)?;
+        if merge.ok {
+            expected.push(merge.output.trim().to_string());
+        }
+        if parents != expected {
+            return Err(format!(
+                "the Job's commit has the parents {} instead of {}",
+                parents.join(" "),
+                expected.join(" ")
+            ));
+        }
+        self.git_ok(
+            &["read-tree", "-u", "--reset", "refs/lineworker/job"],
+            false,
+        )
+        .map(drop)
     }
 
     fn special_paths(&mut self, paths: &[String]) -> Result<Vec<String>, String> {

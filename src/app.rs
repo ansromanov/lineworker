@@ -132,6 +132,70 @@ pub trait AppApi {
     fn installations(&self, jwt: &str) -> Result<Vec<u64>, String>;
     /// Exchanges an installation for a token (`POST /app/installations/{id}/access_tokens`).
     fn access_token(&self, jwt: &str, installation: u64) -> Result<Issued, String>;
+    /// Exchanges an installation for a token of the repository `name` alone with `contents:
+    /// read` ([`read_token_request`]); GitHub's answer, read by [`read_token_of`].
+    fn read_token(&self, _jwt: &str, _installation: u64, _name: &str) -> Result<Value, String> {
+        Err("this GitHub App client cannot mint a read token".into())
+    }
+}
+
+/// What a read token is asked for: the one repository `name`, `contents: read` and nothing else.
+pub fn read_token_request(name: &str) -> Value {
+    json!({"repositories": [name], "permissions": {"contents": "read"}})
+}
+
+/// The token of GitHub's answer to [`read_token_request`], refused unless GitHub scoped it as
+/// asked: only `contents` (and the `metadata` every token has), read only, for `repo`
+/// (`owner/name`, compared without case as GitHub compares it) alone. The error never quotes
+/// the token.
+pub fn read_token_of(answer: &Value, repo: &str) -> Result<String, String> {
+    let permissions = answer["permissions"]
+        .as_object()
+        .ok_or("the read token's answer names no permissions")?;
+    let only_read = permissions
+        .iter()
+        .all(|(k, v)| (k == "contents" || k == "metadata") && v == "read");
+    if !only_read || permissions.get("contents").is_none() {
+        let names: Vec<String> = permissions
+            .iter()
+            .map(|(k, v)| format!("{k}: {}", v.as_str().unwrap_or("?")))
+            .collect();
+        return Err(format!(
+            "the read token has other permissions than contents: read ({})",
+            names.join(", ")
+        ));
+    }
+    let repos = answer["repositories"]
+        .as_array()
+        .ok_or("the read token's answer names no repositories")?;
+    let full_name = repos.first().and_then(|r| r["full_name"].as_str());
+    if repos.len() != 1 || !full_name.is_some_and(|f| f.eq_ignore_ascii_case(repo)) {
+        return Err(format!(
+            "the read token is not for the repository {repo:?} alone"
+        ));
+    }
+    answer["token"]
+        .as_str()
+        .filter(|t| !t.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "the read token's answer holds no token".to_string())
+}
+
+/// Mints a read token for one repository, new for each attempt (see [`read_token_request`]).
+pub trait ReadTokens {
+    fn read_token(&self, repo: &str, now: i64) -> Result<String, String>;
+}
+
+impl<A: AppApi, S: Signer> ReadTokens for AppTokens<A, S> {
+    fn read_token(&self, repo: &str, now: i64) -> Result<String, String> {
+        let jwt = jwt(self.app_id, now, &self.signer)?;
+        let installation = self
+            .api
+            .installation(&jwt, repo)?
+            .ok_or_else(|| format!("the GitHub App is not installed in {repo}"))?;
+        let name = repo.rsplit('/').next().unwrap_or(repo);
+        read_token_of(&self.api.read_token(&jwt, installation, name)?, repo)
+    }
 }
 
 /// What a repository is read and written with.

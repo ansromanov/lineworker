@@ -17,9 +17,10 @@
 //!    the result again in its own process and pushes it, as it does today.
 //!
 //! This module is pure: the configuration, the task a Job is given ([`JobTask`]) and the Job's
-//! manifest ([`manifest`]). Starting a Job, the `repair-job` stages and reading the result are
-//! not built yet (#154): a repository that names a Job fails closed, as a configuration
-//! problem, and nothing of its repair runs in lineworker's process.
+//! manifest ([`manifest`]). The stages are [`crate::repair_stage`]; starting the Job, reading its
+//! result and pushing it are [`crate::repair_job_run`]. Where lineworker cannot reach the
+//! Kubernetes API, a repository that names a Job fails closed, as a configuration problem, and
+//! nothing of its repair runs in lineworker's process.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -756,8 +757,9 @@ pub fn describe(runner: &RepairRunner) -> String {
     match runner {
         RepairRunner::Local => String::new(),
         RepairRunner::KubernetesJob(c) => format!(
-            " (in a Kubernetes Job of image {} in namespace {}, which this version cannot start \
-             yet: the repair fails as a configuration problem)",
+            " (in a Kubernetes Job of image {} in namespace {}; lineworker checks the result \
+             again and pushes it itself; outside a cluster the repair fails as a configuration \
+             problem)",
             c.image, c.namespace
         ),
     }
