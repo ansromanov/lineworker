@@ -41,6 +41,7 @@ pub mod model_run;
 pub mod model_usage;
 pub mod notify;
 pub mod pass;
+pub mod process;
 pub mod repair;
 pub mod repair_decide;
 pub mod repair_job;

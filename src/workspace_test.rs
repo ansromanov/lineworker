@@ -3,6 +3,8 @@ use std::path::Path;
 use std::process::Command;
 
 use super::*;
+use crate::process::{TAIL, Tail};
+use std::time::Instant;
 use crate::act::{Write, Writer};
 use crate::repair::{Task, run};
 use crate::repair_decide::RepairSection;

@@ -203,7 +203,7 @@ impl ModelRunner for LocalClaude {
         cmd.args(claude_args(run)).env_clear();
         let rustup = std::env::var_os("RUSTUP_HOME").map(PathBuf::from);
         cmd.envs(child_env(&home.0, rustup, &cred));
-        let raw = crate::workspace::spawn_raw(
+        let raw = crate::process::spawn_raw(
             cmd,
             run.dir,
             run.timeout,
