@@ -8,7 +8,7 @@
 use crate::classify::{Class, Rules, SkipReason, State, classify};
 use crate::infra::InfraRules;
 use crate::mainline::{DirectPushRules, MainState};
-use crate::model::{CheckState, PullRequest, Queue, RemovalReason, Time};
+use crate::model::{CheckState, OfferWent, PullRequest, Queue, RemovalReason, Time};
 
 const DAY: Time = 24 * 3600;
 
@@ -39,6 +39,9 @@ pub struct Config {
     /// The label that puts a pull request into a label queue (`merge_queue = "label"`); `None`
     /// for every other queue.
     pub queue_label: Option<String>,
+    /// How long a pull request nobody works on is offered to the project's developers before
+    /// it is handed to a person; `None` hands it over at once (no notifier that offers).
+    pub offer_secs: Option<Time>,
 }
 
 impl Default for Config {
@@ -55,6 +58,7 @@ impl Default for Config {
             merge_method: "squash".into(),
             queue_enabled: true,
             queue_label: None,
+            offer_secs: None,
         }
     }
 }
@@ -272,6 +276,56 @@ fn repair_failure(pr: &PullRequest, class: Class, now: Time, config: &Config) ->
     }
 }
 
+/// What comes before a hand-over to a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeforeHandover {
+    /// Nobody works on the branch and this head was not offered in this class: send the
+    /// reason notice to the branch (chappe offers it to the project's developers) and record it.
+    Offer,
+    /// Offered; the developers have until then (a push before it starts over).
+    Wait { until: Time },
+    /// Hand it over now: somebody works on the branch (told as before), the grace is over, or
+    /// there is no offer (no notifier that offers, a fork's branch).
+    HandOver,
+    /// chappe gave the offer to the owner (no developer could take it): hand it over now, with
+    /// the comment and the label but no second notice to the owner.
+    HandOverQuietly,
+}
+
+/// Whether a pull request in `class` that lineworker would hand to a person is first offered to
+/// the project's developers. The grace counts from the offer's record of this head and class,
+/// so a new head (a developer who took the offer pushed) or another class starts over.
+pub fn before_handover(
+    pr: &PullRequest,
+    class: Class,
+    now: Time,
+    config: &Config,
+) -> BeforeHandover {
+    let (Some(grace), Some(to)) = (config.offer_secs, &config.notify) else {
+        return BeforeHandover::HandOver;
+    };
+    if pr.author_session.is_some() || pr.from_fork(&to.repo) {
+        return BeforeHandover::HandOver;
+    }
+    let offers = || {
+        pr.history
+            .offered
+            .iter()
+            .filter(|o| o.head == pr.head && o.class == class.slug())
+    };
+    if offers().any(|o| o.went == OfferWent::Owner) {
+        return BeforeHandover::HandOverQuietly;
+    }
+    if offers().any(|o| o.went == OfferWent::Nobody) {
+        return BeforeHandover::HandOver;
+    }
+    match offers().map(|o| o.at).min() {
+        None => BeforeHandover::Offer,
+        Some(at) if now - at < grace => BeforeHandover::Wait { until: at + grace },
+        Some(_) => BeforeHandover::HandOver,
+    }
+}
+
 /// Why no repair may start, if it may not.
 fn budget(pr: &PullRequest, now: Time, config: &Config) -> Option<HandReason> {
     let repairs = &pr.history.repairs;
@@ -287,7 +341,7 @@ mod tests {
     use super::*;
     use crate::mainline::{RedMain, RedReason};
     use crate::model::tests::{check, failure, pull};
-    use crate::model::{Mergeable, Repair};
+    use crate::model::{Mergeable, Offered, Repair};
 
     const T: Time = 1_800_000_000;
     const LATER: Time = T + 3600;
@@ -587,6 +641,129 @@ mod tests {
                 class: Class::UnresolvedThreads,
                 why: HandReason::NoAutomaticFix
             }
+        );
+    }
+
+    fn offering() -> Config {
+        Config {
+            notify: Some(NotifyTo {
+                project: "shop".into(),
+                repo: "acme/shop".into(),
+            }),
+            offer_secs: Some(3600),
+            ..Config::default()
+        }
+    }
+
+    fn offered(pr: &mut PullRequest, head: &str, class: Class, at: Time) {
+        pr.history.offered.push(Offered {
+            head: head.into(),
+            class: class.slug().into(),
+            at,
+            went: crate::model::OfferWent::Developers,
+        });
+    }
+
+    #[test]
+    fn nobody_on_the_branch_gets_the_offer_first_and_the_hand_over_only_after_the_grace() {
+        let config = offering();
+        let mut pr = conflicting();
+        let step = |pr: &PullRequest, now| before_handover(pr, Class::Conflict, now, &config);
+        assert_eq!(step(&pr, LATER), BeforeHandover::Offer);
+        // Offered once: the clock starts at the offer's record, and nothing is sent again.
+        offered(&mut pr, "h1", Class::Conflict, LATER);
+        assert_eq!(
+            step(&pr, LATER + 60),
+            BeforeHandover::Wait {
+                until: LATER + 3600
+            }
+        );
+        assert_eq!(
+            step(&pr, LATER + 3599),
+            BeforeHandover::Wait {
+                until: LATER + 3600
+            }
+        );
+        // The grace is over with the same head still stuck: hand it over.
+        assert_eq!(step(&pr, LATER + 3600), BeforeHandover::HandOver);
+    }
+
+    #[test]
+    fn a_new_head_or_another_class_starts_the_offer_over() {
+        let config = offering();
+        let mut pr = conflicting();
+        // A taken offer pushes a commit: the old head's offer does not count.
+        offered(&mut pr, "h0", Class::Conflict, T);
+        assert_eq!(
+            before_handover(&pr, Class::Conflict, LATER, &config),
+            BeforeHandover::Offer
+        );
+        offered(&mut pr, "h1", Class::Conflict, LATER);
+        assert_eq!(
+            before_handover(&pr, Class::UnresolvedThreads, LATER + 60, &config),
+            BeforeHandover::Offer
+        );
+    }
+
+    #[test]
+    fn a_session_on_the_branch_a_fork_or_no_offer_hands_over_as_before() {
+        let config = offering();
+        let mut working = conflicting();
+        working.author_session = Some("dev-2".into());
+        assert_eq!(
+            before_handover(&working, Class::Conflict, LATER, &config),
+            BeforeHandover::HandOver
+        );
+        let mut fork = conflicting();
+        fork.head_repo = Some("someone/shop".into());
+        assert_eq!(
+            before_handover(&fork, Class::Conflict, LATER, &config),
+            BeforeHandover::HandOver
+        );
+        // Without a notifier that offers (none, a webhook) or with the offer turned off.
+        let off = Config {
+            offer_secs: None,
+            ..offering()
+        };
+        assert_eq!(
+            before_handover(&conflicting(), Class::Conflict, LATER, &off),
+            BeforeHandover::HandOver
+        );
+        assert_eq!(
+            before_handover(&conflicting(), Class::Conflict, LATER, &Config::default()),
+            BeforeHandover::HandOver
+        );
+    }
+
+    #[test]
+    fn an_offer_chappe_gave_to_the_owner_is_handed_over_at_once_without_a_second_notice() {
+        let config = offering();
+        let mut pr = conflicting();
+        offered(&mut pr, "h1", Class::Conflict, LATER);
+        pr.history.offered[0].went = crate::model::OfferWent::Owner;
+        // No developer could take it: the owner has it already, so no grace and no notice.
+        assert_eq!(
+            before_handover(&pr, Class::Conflict, LATER + 1, &config),
+            BeforeHandover::HandOverQuietly
+        );
+        // Only for that head and class.
+        assert_eq!(
+            before_handover(&pr, Class::UnresolvedThreads, LATER + 1, &config),
+            BeforeHandover::Offer
+        );
+    }
+
+    #[test]
+    fn an_offer_that_reached_nobody_is_handed_over_at_once_with_its_notice() {
+        // chappe had told this head and reason before (to the author's session: the same key),
+        // or refused it: no developer got an offer, so there is nothing to wait for.
+        let config = offering();
+        let mut pr = conflicting();
+        offered(&mut pr, "h1", Class::Conflict, LATER);
+        pr.history.offered[0].went = crate::model::OfferWent::Nobody;
+        assert_eq!(
+            before_handover(&pr, Class::Conflict, LATER + 1, &config),
+            BeforeHandover::HandOver
         );
     }
 }

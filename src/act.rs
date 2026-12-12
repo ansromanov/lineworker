@@ -15,7 +15,9 @@
 //! force-pushes; no [`Write`] can express any of that.
 
 use crate::classify::{Class, State, classify};
-use crate::decide::{Action, Config, Decision, HandReason, NotifyTo};
+use crate::decide::{
+    Action, BeforeHandover, Config, Decision, HandReason, NotifyTo, before_handover,
+};
 use crate::executor::{Done, Refused};
 use crate::forge::Forge;
 use crate::markers::marker;
@@ -345,13 +347,20 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
         ),
         Handoff::WriteFailed(error) => format!("{stuck}, and the forge refused: {error}"),
     };
+    let quiet = match before_handover(pr, class, now, config) {
+        BeforeHandover::HandOver => false,
+        BeforeHandover::HandOverQuietly => true,
+        BeforeHandover::Wait { .. } => return vec![],
+        BeforeHandover::Offer => return offer(pr, class, &why, config, now),
+    };
     let short = &pr.head[..pr.head.len().min(7)];
     // One message: to whoever works on the branch now, or the owner when nobody does. A fork's
-    // branch is nobody's here, so the forge comment alone tells about it.
+    // branch is nobody's here, so the forge comment alone tells about it; an owner who got the
+    // offer is not told again.
     let message = config
         .notify
         .as_ref()
-        .filter(|to| !pr.from_fork(&to.repo))
+        .filter(|to| !quiet && !pr.from_fork(&to.repo))
         .map(|to| Write::Notice {
             number: pr.number,
             notice: Notice {
@@ -396,6 +405,45 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
         writes.insert(1, m);
     }
     writes
+}
+
+/// Nobody works on the branch: the reason notice to the branch, which chappe offers to the
+/// project's developers, then the record that starts the grace before the hand-over. The
+/// notice is not required: one chappe refuses must not keep the hand-over back for ever.
+fn offer(pr: &PullRequest, class: Class, why: &str, config: &Config, now: Time) -> Vec<Write> {
+    let Some((to, grace)) = config.notify.as_ref().zip(config.offer_secs) else {
+        return vec![];
+    };
+    let until = clock(now + grace);
+    vec![
+        Write::Notice {
+            number: pr.number,
+            notice: Notice {
+                project: to.project.clone(),
+                to: To::Branch(pr.head_branch.clone()),
+                pull: format!("{}#{}", to.repo, pr.number),
+                head: pr.head.clone(),
+                reason: Reason::of(class),
+                what: format!("pull request #{} {:?}: {why}", pr.number, title_of(pr)),
+                why: format!(
+                    "nobody works on its branch `{}`; lineworker hands it to a person at {until} \
+                     unless a new push comes first",
+                    pr.head_branch
+                ),
+                link: (!pr.url.is_empty()).then(|| pr.url.clone()),
+            },
+            required: false,
+        },
+        Write::Comment {
+            number: pr.number,
+            body: format!(
+                "{}\n**lineworker** offered this pull request to the project's developers, since \
+                 nobody works on its branch ({why}). It hands it to a person at {until} unless a \
+                 new push comes first.",
+                marker("offered", &[("head", &pr.head), ("class", class.slug())]),
+            ),
+        },
+    ]
 }
 
 /// The hand-off after the forge refused a queue or a rerun, so that a refusal is said once
@@ -454,7 +502,9 @@ pub fn config_problem(what: &str) -> String {
 /// that keeps lineworker from repeating itself), a queue or a rerun that fails stops the writes
 /// after it: the lines so far, the write and the error. A notice that did not reach the session
 /// it was for stops the writes after it too (its record must not start a wait for nobody),
-/// without failing.
+/// without failing. An offer that did not reach the developers is recorded as such in the
+/// `offered` record after it (`to=owner`: chappe gave it to the owner; `to=none`: refused or told
+/// before), so that the hand-over does not wait for nobody, nor tell the owner twice.
 pub fn execute<'a>(
     writer: &dyn Writer,
     notifier: Option<&dyn Notifier>,
@@ -464,12 +514,25 @@ pub fn execute<'a>(
 ) -> Result<Done, Refused<'a>> {
     let mut done = Vec::new();
     let mut failed = 0;
+    // Where the last offer to a branch went, when not to the developers.
+    let mut went: Option<&str> = None;
     for w in writes {
         let Write::Notice {
             notice, required, ..
         } = w
         else {
-            match (w, writer.write(repo, w)) {
+            let marked = match (w, went) {
+                (Write::Comment { number, body }, Some(to))
+                    if crate::markers::kind_of(body).as_deref() == Some("offered") =>
+                {
+                    Some(Write::Comment {
+                        number: *number,
+                        body: crate::markers::with_field(body, "to", to),
+                    })
+                }
+                _ => None,
+            };
+            match (w, writer.write(repo, marked.as_ref().unwrap_or(w))) {
                 (_, Ok(())) => done.push(format!("did {}", describe(w))),
                 // Said the first time this process sees it for the repository, then quietly.
                 (Write::Label { label, .. }, Err(e))
@@ -499,6 +562,7 @@ pub fn execute<'a>(
         {
             Ok(sent) => sent,
             Err(e) if !required => {
+                went = matches!(notice.to, To::Branch(_)).then_some("none");
                 failed += 1;
                 done.push(format!("failed to {}: {e}", describe(w)));
                 continue;
@@ -512,6 +576,11 @@ pub fn execute<'a>(
             }
         };
         done.push(format!("did {} ({})", describe(w), sent.describe()));
+        went = match (&notice.to, sent) {
+            (To::Branch(_), Sent::Owner) => Some("owner"),
+            (To::Branch(_), Sent::AlreadyTold | Sent::Nobody) => Some("none"),
+            _ => None,
+        };
         // A session that did not get a required notice must not be waited for; a message that
         // nobody took keeps nothing else back.
         let missed = *required

@@ -510,3 +510,72 @@ fn a_red_check_the_model_cannot_take_is_handed_over_with_the_reason() {
         "{body}"
     );
 }
+
+/// Nobody works on any branch; the notices sent.
+#[derive(Default)]
+struct NobodyThere(RefCell<Vec<crate::notify::Notice>>);
+
+impl crate::notify::Notifier for NobodyThere {
+    fn working_session(&self, _project: &str, _branch: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn notice(&self, notice: &crate::notify::Notice) -> Result<Sent, String> {
+        self.0.borrow_mut().push(notice.clone());
+        Ok(Sent::Developers)
+    }
+}
+
+fn offering_pass(pulls: Vec<PullRequest>, repair: &RepairConfig) -> (Recording, Outcome) {
+    let exec = Recording::default();
+    let snapshot = Snapshot {
+        repo: "acme/shop".into(),
+        default_branch: "main".into(),
+        pulls,
+        main: MainInput::default(),
+        can_queue: true,
+        warnings: vec![],
+    };
+    let config = Config {
+        notify: Some(crate::decide::NotifyTo {
+            project: "shop".into(),
+            repo: "acme/shop".into(),
+        }),
+        offer_secs: Some(3600),
+        ..Config::default()
+    };
+    let out = run_with(
+        &Repo(snapshot),
+        &exec,
+        Some(&NobodyThere::default()),
+        &MemoryStore::default(),
+        true,
+        "acme/shop",
+        LATER,
+        &config,
+        Some(repair),
+    )
+    .unwrap();
+    (exec, out)
+}
+
+#[test]
+fn the_model_repair_runs_before_the_offer_and_the_offer_before_the_hand_over() {
+    let c = config(false);
+    let (exec, out) = offering_pass(vec![conflict(5)], &c);
+    assert_eq!(exec.model_repairs.borrow().len(), 1, "{}", out.report);
+    assert!(exec.writes.borrow().is_empty(), "{}", out.report);
+    // The model could not: the reason notice goes to the branch first, no label yet.
+    let mut pr = conflict(5);
+    model_run(&mut pr, Some("unresolved"), None);
+    let (exec, out) = offering_pass(vec![pr], &c);
+    assert!(exec.model_repairs.borrow().is_empty());
+    let writes = exec.writes.borrow();
+    assert_eq!(writes.len(), 1, "{}", out.report);
+    assert!(
+        matches!(&writes[0][0], Write::Notice { notice, .. }
+            if notice.reason == crate::notify::Reason::NotMerging),
+        "{:?}",
+        writes[0]
+    );
+    assert!(!writes[0].iter().any(|w| matches!(w, Write::Label { .. })));
+}

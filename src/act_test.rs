@@ -1027,3 +1027,6 @@ fn a_red_check_the_model_could_not_take_says_why_in_the_comment_and_the_notice()
         assert!(notice.what.contains(says), "{}", notice.what);
     }
 }
+
+#[path = "act_offer_test.rs"]
+mod offer;

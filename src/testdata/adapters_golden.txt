@@ -50,10 +50,6 @@ acme/shop · default branch main: green
 ]
 -- #3
 [
-    Comment {
-        number: 3,
-        body: "<!-- lineworker: handed head=head3000000 class=threads -->\n**lineworker** needs a person here: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet.\n\nIt will not write again about head `head300`; a new push starts over.",
-    },
     Notice {
         number: 3,
         notice: Notice {
@@ -63,26 +59,22 @@ acme/shop · default branch main: green
             ),
             pull: "acme/shop#3",
             head: "head3000000",
-            reason: HandedOver,
-            what: "pull request #3 \"feat: change 3\" needs a person: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet",
-            why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head300",
+            reason: ReviewThreads,
+            what: "pull request #3 \"feat: change 3\": green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet",
+            why: "nobody works on its branch `feat/three`; lineworker hands it to a person at 11:00 UTC unless a new push comes first",
             link: Some(
                 "https://forge.example.com/acme/shop/pulls/3",
             ),
         },
         required: false,
     },
-    Label {
+    Comment {
         number: 3,
-        label: "lineworker: needs a person",
+        body: "<!-- lineworker: offered head=head3000000 class=threads -->\n**lineworker** offered this pull request to the project's developers, since nobody works on its branch (green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet). It hands it to a person at 11:00 UTC unless a new push comes first.",
     },
 ]
 -- #4
 [
-    Comment {
-        number: 4,
-        body: "<!-- lineworker: handed head=head4000000 class=red -->\n**lineworker** needs a person here: red for 1 h; repairing it needs a model, which this version of lineworker does not run.\n\nIt will not write again about head `head400`; a new push starts over.",
-    },
     Notice {
         number: 4,
         notice: Notice {
@@ -92,18 +84,18 @@ acme/shop · default branch main: green
             ),
             pull: "acme/shop#4",
             head: "head4000000",
-            reason: HandedOver,
-            what: "pull request #4 \"feat: change 4\" needs a person: red for 1 h; repairing it needs a model, which this version of lineworker does not run",
-            why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head400",
+            reason: ChecksRed,
+            what: "pull request #4 \"feat: change 4\": red for 1 h; repairing it needs a model, which this version of lineworker does not run",
+            why: "nobody works on its branch `feat/four`; lineworker hands it to a person at 11:00 UTC unless a new push comes first",
             link: Some(
                 "https://forge.example.com/acme/shop/pulls/4",
             ),
         },
         required: false,
     },
-    Label {
+    Comment {
         number: 4,
-        label: "lineworker: needs a person",
+        body: "<!-- lineworker: offered head=head4000000 class=red -->\n**lineworker** offered this pull request to the project's developers, since nobody works on its branch (red for 1 h; repairing it needs a model, which this version of lineworker does not run). It hands it to a person at 11:00 UTC unless a new push comes first.",
     },
 ]
 -- #5
@@ -194,10 +186,6 @@ acme/infra · default branch main: green
 ]
 -- #3
 [
-    Comment {
-        number: 3,
-        body: "<!-- lineworker: handed head=head3000000 class=threads -->\n**lineworker** needs a person here: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet.\n\nIt will not write again about head `head300`; a new push starts over.",
-    },
     Notice {
         number: 3,
         notice: Notice {
@@ -207,26 +195,22 @@ acme/infra · default branch main: green
             ),
             pull: "acme/infra#3",
             head: "head3000000",
-            reason: HandedOver,
-            what: "pull request #3 \"feat: change 3\" needs a person: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet",
-            why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head300",
+            reason: ReviewThreads,
+            what: "pull request #3 \"feat: change 3\": green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet",
+            why: "nobody works on its branch `feat/three`; lineworker hands it to a person at 11:00 UTC unless a new push comes first",
             link: Some(
                 "https://forge.example.com/acme/infra/pulls/3",
             ),
         },
         required: false,
     },
-    Label {
+    Comment {
         number: 3,
-        label: "lineworker: needs a person",
+        body: "<!-- lineworker: offered head=head3000000 class=threads -->\n**lineworker** offered this pull request to the project's developers, since nobody works on its branch (green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet). It hands it to a person at 11:00 UTC unless a new push comes first.",
     },
 ]
 -- #4
 [
-    Comment {
-        number: 4,
-        body: "<!-- lineworker: handed head=head4000000 class=red -->\n**lineworker** needs a person here: red for 1 h; repairing it needs a model, which this version of lineworker does not run.\n\nIt will not write again about head `head400`; a new push starts over.",
-    },
     Notice {
         number: 4,
         notice: Notice {
@@ -236,18 +220,18 @@ acme/infra · default branch main: green
             ),
             pull: "acme/infra#4",
             head: "head4000000",
-            reason: HandedOver,
-            what: "pull request #4 \"feat: change 4\" needs a person: red for 1 h; repairing it needs a model, which this version of lineworker does not run",
-            why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head400",
+            reason: ChecksRed,
+            what: "pull request #4 \"feat: change 4\": red for 1 h; repairing it needs a model, which this version of lineworker does not run",
+            why: "nobody works on its branch `feat/four`; lineworker hands it to a person at 11:00 UTC unless a new push comes first",
             link: Some(
                 "https://forge.example.com/acme/infra/pulls/4",
             ),
         },
         required: false,
     },
-    Label {
+    Comment {
         number: 4,
-        label: "lineworker: needs a person",
+        body: "<!-- lineworker: offered head=head4000000 class=red -->\n**lineworker** offered this pull request to the project's developers, since nobody works on its branch (red for 1 h; repairing it needs a model, which this version of lineworker does not run). It hands it to a person at 11:00 UTC unless a new push comes first.",
     },
 ]
 -- #5

@@ -1,0 +1,253 @@
+//! Tests of the offer before a hand-over: when nobody works on the branch, the reason notice
+//! goes to the branch first (chappe offers it to the project's developers), and the hand-over
+//! follows only after the grace with the same head still stuck.
+
+use super::*;
+use crate::model::Offered;
+
+fn offering() -> Config {
+    Config {
+        offer_secs: Some(3600),
+        ..notifying()
+    }
+}
+
+fn plan_offering(pr: &PullRequest, now: Time) -> Vec<Write> {
+    let config = offering();
+    let decision = decide(pr, &Default::default(), now, &config);
+    plan(pr, &decision, ALL, &config, now)
+}
+
+fn offered_at(pr: &mut PullRequest, at: Time) {
+    pr.history.offered.push(Offered {
+        head: pr.head.clone(),
+        class: "conflict".into(),
+        at,
+        went: crate::model::OfferWent::Developers,
+    });
+}
+
+#[test]
+fn nobody_on_the_branch_gets_the_reason_notice_first_and_no_label() {
+    let mut pr = conflict();
+    pr.url = "https://github.com/acme/shop/pull/7".into();
+    let writes = plan_offering(&pr, LATER);
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    let Write::Notice {
+        notice, required, ..
+    } = &writes[0]
+    else {
+        panic!("{writes:?}")
+    };
+    // The ordinary reason, to the branch: chappe offers it to the project's developers.
+    assert_eq!(notice.to, To::Branch("fix/something".into()));
+    assert_eq!(notice.reason, Reason::NotMerging);
+    assert_eq!(notice.head, "h1");
+    assert_eq!(notice.pull, "acme/shop#7");
+    assert!(notice.what.contains("conflict for 2 h"), "{}", notice.what);
+    assert!(
+        notice.why.contains("nobody works on its branch"),
+        "{}",
+        notice.why
+    );
+    // A refused offer must not keep the hand-over back for ever.
+    assert!(!required);
+    // Then the record that starts the clock.
+    let body = comment_of(&writes);
+    assert!(
+        body.starts_with("<!-- lineworker: offered head=h1 class=conflict -->"),
+        "{body}"
+    );
+    assert!(!writes.iter().any(|w| matches!(w, Write::Label { .. })));
+}
+
+#[test]
+fn the_offer_says_the_reason_of_its_class() {
+    let mut red = pull(T);
+    red.checks = vec![check("test", CheckState::Failure, Some(T + 100))];
+    red.queue = Queue::NotQueued;
+    let writes = plan_offering(&red, LATER);
+    let Some(Write::Notice { notice, .. }) = writes.first() else {
+        panic!("{writes:?}")
+    };
+    assert_eq!(notice.reason, Reason::ChecksRed);
+}
+
+#[test]
+fn the_offer_is_sent_once_per_head_and_the_hand_over_follows_after_the_grace() {
+    let mut pr = conflict();
+    offered_at(&mut pr, LATER);
+    // Not on every pass.
+    assert_eq!(plan_offering(&pr, LATER + 600), vec![]);
+    // The grace is over with the same head: the hand-over of before.
+    let writes = plan_offering(&pr, LATER + 3600);
+    assert_eq!(writes.len(), 3, "{writes:?}");
+    assert!(comment_of(&writes).contains("needs a person"));
+    assert!(matches!(
+        &writes[1],
+        Write::Notice { notice, .. } if notice.reason == Reason::HandedOver
+    ));
+    assert!(matches!(writes[2], Write::Label { .. }));
+}
+
+#[test]
+fn a_new_head_starts_the_offer_over() {
+    let mut pr = conflict();
+    offered_at(&mut pr, T);
+    pr.head = "h2".into();
+    let writes = plan_offering(&pr, LATER);
+    assert!(
+        comment_of(&writes).contains("offered head=h2"),
+        "{writes:?}"
+    );
+}
+
+#[test]
+fn a_session_on_the_branch_is_told_and_handed_over_as_before() {
+    let config = offering();
+    let pr = conflict_of_a_working_author();
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    let writes = plan(&pr, &decision, ALL, &config, LATER);
+    let Write::Notice { notice, .. } = &writes[0] else {
+        panic!("{writes:?}")
+    };
+    assert_eq!(notice.to, To::Session("dev-2".into()));
+    assert!(notice.why.contains("hand it to a person"), "{}", notice.why);
+    // Its wait over: handed over at once, no offer.
+    let mut told = pr.clone();
+    told.history.notified_author_at = Some(LATER);
+    let now = LATER + 601;
+    let decision = decide(&told, &Default::default(), now, &config);
+    let writes = plan(&told, &decision, ALL, &config, now);
+    assert!(comment_of(&writes).contains("needs a person"), "{writes:?}");
+}
+
+fn run_offering(bus: &Bus, pulls: Vec<PullRequest>, now: Time) -> (Fake, Outcome) {
+    let writer = Fake::default();
+    let out = run(
+        &repo(pulls),
+        &writer,
+        Some(bus),
+        true,
+        "acme/shop",
+        now,
+        &offering(),
+    )
+    .unwrap();
+    (writer, out)
+}
+
+#[test]
+fn a_pass_offers_once_then_waits_then_hands_over() {
+    let bus = Bus::with(Ok(None), Sent::Developers);
+    let (writer, out) = run_offering(&bus, vec![conflict()], LATER);
+    assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
+    assert_eq!(bus.sent.borrow()[0].reason, Reason::NotMerging);
+    assert!(
+        out.report.contains("offered to the project's developers"),
+        "{}",
+        out.report
+    );
+    assert_eq!(writer.done.borrow().len(), 1, "{}", out.report);
+    assert_eq!(out.failures, 0);
+    // The next pass reads the record back: nothing is sent or written.
+    let mut pr = conflict();
+    offered_at(&mut pr, LATER);
+    let (writer, out) = run_offering(&bus, vec![pr.clone()], LATER + 300);
+    assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
+    assert!(writer.done.borrow().is_empty());
+    // After the grace: the hand-over.
+    let (writer, out) = run_offering(&bus, vec![pr], LATER + 3600);
+    assert_eq!(
+        bus.sent.borrow()[1].reason,
+        Reason::HandedOver,
+        "{}",
+        out.report
+    );
+    assert!(matches!(writer.done.borrow()[1], Write::Label { .. }));
+}
+
+#[test]
+fn an_offer_chappe_refused_or_had_told_before_is_handed_over_without_a_wait() {
+    // chappe keys a steward's notice by pull request, head and reason, the same key as the
+    // notice to the author's session: told before, no developer got the offer. Refused: neither.
+    for refuse in [false, true] {
+        let mut bus = Bus::with(Ok(None), Sent::AlreadyTold);
+        if refuse {
+            bus.refuse = Some("chappe: HTTP 400".into());
+        }
+        let (writer, out) = run_offering(&bus, vec![conflict()], LATER);
+        assert_eq!(out.failures, usize::from(refuse), "{}", out.report);
+        let history = read_back(&writer, LATER);
+        assert_eq!(history.offered[0].went, crate::model::OfferWent::Nobody);
+        // The next pass: the hand-over of before, with its own notice (another reason).
+        let mut pr = conflict();
+        pr.history = history;
+        let (writer, out) = run_offering(&bus, vec![pr], LATER + 300);
+        assert_eq!(bus.sent.borrow().len(), 2, "{}", out.report);
+        assert_eq!(bus.sent.borrow()[1].reason, Reason::HandedOver);
+        assert!(matches!(writer.done.borrow()[1], Write::Label { .. }));
+    }
+}
+
+#[test]
+fn an_offer_the_owner_already_got_is_handed_over_at_once_without_a_notice() {
+    let mut pr = conflict();
+    offered_at(&mut pr, LATER);
+    pr.history.offered[0].went = crate::model::OfferWent::Owner;
+    let writes = plan_offering(&pr, LATER + 60);
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(comment_of(&writes).contains("needs a person"));
+    assert!(matches!(writes[1], Write::Label { .. }));
+}
+
+/// The history the forge would read back from what `writer` wrote.
+fn read_back(writer: &Fake, at: Time) -> crate::model::History {
+    let bodies: Vec<String> = writer
+        .done
+        .borrow()
+        .iter()
+        .filter_map(|w| match w {
+            Write::Comment { body, .. } => Some(body.clone()),
+            _ => None,
+        })
+        .collect();
+    crate::markers::history(bodies.iter().map(|b| (b.as_str(), at)))
+}
+
+#[test]
+fn an_offer_chappe_gives_to_the_owner_is_recorded_and_then_handed_over_quietly() {
+    // No developer to offer it to: chappe routes the notice to the owner.
+    let bus = Bus::with(Ok(None), Sent::Owner);
+    let (writer, out) = run_offering(&bus, vec![conflict()], LATER);
+    assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
+    let history = read_back(&writer, LATER);
+    assert_eq!(
+        history.offered[0].went,
+        crate::model::OfferWent::Owner,
+        "{:?}",
+        writer.done.borrow()
+    );
+    // The next pass hands it over at once: the comment and the label, no second notice.
+    let mut pr = conflict();
+    pr.history = history;
+    let (writer, out) = run_offering(&bus, vec![pr], LATER + 300);
+    assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
+    let done = writer.done.borrow();
+    assert_eq!(done.len(), 2, "{}", out.report);
+    assert!(comment_of(&done).contains("needs a person"));
+    assert!(matches!(done[1], Write::Label { .. }));
+}
+
+#[test]
+fn an_offer_to_the_developers_is_recorded_as_such_and_waits() {
+    let bus = Bus::with(Ok(None), Sent::Developers);
+    let (writer, _) = run_offering(&bus, vec![conflict()], LATER);
+    let history = read_back(&writer, LATER);
+    assert_eq!(history.offered[0].went, crate::model::OfferWent::Developers);
+    let mut pr = conflict();
+    pr.history = history;
+    let (writer, _) = run_offering(&bus, vec![pr], LATER + 300);
+    assert!(writer.done.borrow().is_empty());
+    assert_eq!(bus.sent.borrow().len(), 1);
+}

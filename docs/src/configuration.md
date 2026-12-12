@@ -12,7 +12,7 @@ are in the [design](design.md#configuration).
 | `label` | `lineworker: needs a person` | The label of a hand-over. |
 | `merge_method` | `squash` | How a queued pull request is merged. |
 | `fail_on_repository_error` | `true` | `false`: a repository that cannot be read is reported with a summary line and the run still succeeds. |
-| `state` | `"comments"` | `"checks"` keeps rerun/notified/queued records in a check run named `lineworker` instead of comments (GitHub App with Checks: write; refused without an app; Gitea ignores it). See [State in a check run](design.md#state-in-a-check-run-github). |
+| `state` | `"comments"` | `"checks"` keeps rerun/notified/queued/offered records in a check run named `lineworker` instead of comments (GitHub App with Checks: write; refused without an app; Gitea ignores it). See [State in a check run](design.md#state-in-a-check-run-github). |
 | `cache_file` | off | A file that remembers `ETag`s between runs, so unchanged reads cost 304s; it must survive runs ([Conditional requests](design.md#conditional-requests)). |
 | `review_bots` | none | Logins of review bots whose unresolved threads block a pull request, for every repository that does not name its own. |
 | `release_titles` | `chore(release)`, `chore: release`, `chore(main): release`, `chore(master): release` | Title prefixes (compared without case) of release pull requests, which lineworker never touches. A list replaces the default; `[]` means none. Used by every repository that does not name its own. |
@@ -104,7 +104,9 @@ Describes a server a repository can name with `forge = "<name>"`. Without any, `
 Without either section the notifier is `none`: lineworker writes only to the forge, and a claim
 comment uses its own marker (`<!-- lineworker: claimed -->`).
 
-`[chappe]`: `url`, `token_file`, optional `wait_secs` (how long a told session gets, default 600). A claim on a repository chappe knows uses chappe's lock form,
+`[chappe]`: `url`, `token_file`, optional `wait_secs` (how long a told session gets, default 600)
+and `offer_secs` (how long a pull request nobody works on is offered to the project's developers
+before the hand-over, default 3600, at most a day; 0 hands it over at once, as before). A claim on a repository chappe knows uses chappe's lock form,
 `<!-- agent-lock: claimed -->`.
 
 `[webhook]`: `url_file` (the URL, read from a file), optional `wait_secs`. Hand-overs only; see

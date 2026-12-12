@@ -255,6 +255,12 @@ fn the_addressee_is_the_session_or_the_owner_when_nobody_works_on_the_branch() {
             Some("owner: nobody on the branch"),
         ),
         (
+            vec![branch()],
+            None,
+            Some(Sent::Developers),
+            Some("developers: offered, nobody on the branch"),
+        ),
+        (
             vec![session()],
             None,
             Some(Sent::Owner),
@@ -291,7 +297,13 @@ fn what_the_notifier_said_is_read_from_the_line_of_the_notice() {
     let n = notice(To::Branch("fix/x".into()));
     let line = |sent: Sent| format!("did {} ({})", describe(&n), sent.describe());
     let writes = vec![label.clone(), n.clone()];
-    for sent in [Sent::Session, Sent::Owner, Sent::Nobody, Sent::AlreadyTold] {
+    for sent in [
+        Sent::Session,
+        Sent::Owner,
+        Sent::Developers,
+        Sent::Nobody,
+        Sent::AlreadyTold,
+    ] {
         let result: Result<Done, Refused<'_>> =
             Ok((vec!["did add the label \"x\"".into(), line(sent)], 0));
         assert_eq!(sent_of(&writes, &result), Some(sent));
