@@ -446,9 +446,18 @@ the log names, and one commit is pushed under the same rules. Review threads and
 stay out. Paths a repository marks as sensitive get a diagnosis only (planned).
 
 **Not verified against a real model.** Every test uses a fake runner (and one a stand-in
-`claude` script); the flags were checked against the help of Claude Code 2.1.322 (`--max-turns`
-is not listed there and is assumed to be accepted), and the JSON fields against its documented
-output.
+`claude` script). One real `claude -p` run (Claude Code 2.1.322) with every flag above and the
+prompt on standard input was accepted by the command line (an unknown option is refused before
+anything runs, so all of these, `--max-turns` included, are known) but did not reach a model:
+its login had expired. Its result is the fixture `src/testdata/claude_result_auth_error.json`
+(an error with `subtype` "success", no `modelUsage`). The fields of a successful run
+(`modelUsage`, the model's name, `total_cost_usd`) and the text of a usage limit are still the
+documented ones, not captured.
+
+**A credential that cannot be read** (a missing or empty file, an unset variable) is a problem
+of the configuration: the run is not started and nothing is recorded or handed over; the first
+pass of a process reports `config: the model cannot run: …` and fails, later passes say "a
+configuration problem reported before" quietly.
 
 ### Review (optional)
 

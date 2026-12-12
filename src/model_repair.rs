@@ -311,10 +311,14 @@ fn attempt(
         return a;
     }
     if report.is_error {
-        let why = if report.subtype.is_empty() {
-            "the run ended in an error".to_string()
-        } else {
-            format!("the run ended with {}", report.subtype)
+        // Claude Code marks some failures (a failed login) with the subtype "success": the
+        // answer is what says what went wrong.
+        let answer = last_lines(report.result.trim(), 1);
+        let why = match (report.subtype.as_str(), answer.is_empty()) {
+            ("" | "success", true) => "the run ended in an error".to_string(),
+            ("" | "success", false) => format!("the run ended in an error: {answer}"),
+            (sub, true) => format!("the run ended with {sub}"),
+            (sub, false) => format!("the run ended with {sub}: {answer}"),
         };
         a.outcome = failed("model", why);
         return a;

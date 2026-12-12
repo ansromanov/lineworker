@@ -311,6 +311,18 @@ fn another_model_a_failed_run_or_silence_is_a_failed_attempt() {
 }
 
 #[test]
+fn a_failed_run_says_what_the_model_answered() {
+    // As Claude Code reports a failed login: an error whose subtype is "success".
+    let mut failed = report("Failed to authenticate: the session expired");
+    failed.is_error = true;
+    failed.subtype = "success".into();
+    let (_, _, comments) = attempt(|_| {}, Ok(failed));
+    let body = comments.last().unwrap();
+    assert!(body.contains("Failed to authenticate"), "{body}");
+    assert!(!body.contains("ended with success"), "{body}");
+}
+
+#[test]
 fn a_usage_limit_is_recorded_with_its_reset_and_pushes_nothing() {
     let mut limited = report("Claude AI usage limit reached|1800007200");
     limited.is_error = true;

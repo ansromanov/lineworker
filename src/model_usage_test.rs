@@ -171,3 +171,21 @@ fn the_estimate_is_a_range_for_known_families_and_none_for_others() {
     assert!(estimate("haiku", 40).unwrap().1 > high);
     assert_eq!(estimate("some-other-model", 20), None);
 }
+
+/// A real result of `claude -p --output-format json` (Claude Code 2.1.322) whose login had
+/// expired, with its ids replaced: an error with `subtype` "success", one turn, no
+/// `modelUsage`, nothing spent.
+#[test]
+fn a_real_failed_result_is_read_as_an_error_with_no_model_and_no_cost() {
+    let r = parse_report(include_str!("testdata/claude_result_auth_error.json")).unwrap();
+    assert!(r.is_error);
+    assert_eq!(r.subtype, "success");
+    assert_eq!((r.model.as_str(), r.turns, r.cost_usd), ("", 1, 0.0));
+    assert_eq!(r.usage.total(), 0);
+    assert!(
+        r.result.starts_with("Failed to authenticate"),
+        "{}",
+        r.result
+    );
+    assert_eq!(limit_of(&r), None);
+}
