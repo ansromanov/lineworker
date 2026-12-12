@@ -49,6 +49,14 @@
 //! # name in lowercase).
 //! chappe_project = "deploy"
 //!
+//! # Optional: repair a conflict that is only in files the repository regenerates, without a
+//! # model (off without this section). Commands are argv, never a shell.
+//! [repository.repair]
+//! regenerable = ["Cargo.lock"]                 # whole paths; `*` is any text
+//! regenerate = ["cargo", "generate-lockfile"]
+//! fast_check = ["cargo", "check", "--locked"]  # a repair is pushed only when it passes
+//! # attempts_per_head = 2, per_pull_per_day = 3, per_day = 10, timeout_secs = 600
+//!
 //! # Optional: tell the author's working session through chappe first and wait `wait_secs`
 //! # (default 600, at most a day) before acting. The token is read from `token_file`; without this section
 //! # the notifier is `none`.
@@ -285,6 +293,8 @@ pub struct Repository {
     pub review_marker: Option<String>,
     /// The chappe project of the repository; default its name in lowercase.
     pub chappe_project: Option<String>,
+    /// Repairing a conflict in regenerable files without a model; off without it.
+    pub repair: Option<crate::repair_decide::RepairSection>,
 }
 
 /// Whether chappe would take `name` as a project: lowercase letters, digits and `-`, at most
@@ -458,6 +468,9 @@ impl File {
                     r.name
                 ));
             }
+            if let Some(repair) = &r.repair {
+                repair.config(&r.name)?;
+            }
             let label_queue = r.merge_queue == Some(MergeQueue::Label);
             match r.queue_label.as_deref().map(str::trim) {
                 Some("") => {
@@ -611,6 +624,25 @@ impl File {
                         && crate::mainline::glob(&r.name.trim().to_lowercase(), &repo)
                 })
             })
+    }
+
+    /// The repair without a model of `repo` served on the forge named `forge`, when its entry
+    /// has a `[repository.repair]`.
+    pub fn repair_for_on(
+        &self,
+        repo: &str,
+        forge: &str,
+    ) -> Option<crate::repair_decide::RepairConfig> {
+        let r = self.repository(repo)?;
+        let mut config = r.repair.as_ref()?.config(&r.name).ok()?;
+        config.on_gitea = self.resolve(forge).map(|(k, _)| k) == Some(ForgeKind::Gitea);
+        Some(config)
+    }
+
+    /// [`File::repair_for_on`] on the forge the repository's entry names.
+    pub fn repair_for(&self, repo: &str) -> Option<crate::repair_decide::RepairConfig> {
+        let forge = self.repository(repo)?.forge.clone();
+        self.repair_for_on(repo, &forge)
     }
 
     /// The configuration of one repository: the defaults with what the file says about it.

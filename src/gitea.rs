@@ -28,8 +28,8 @@ use crate::time::parse_rfc3339;
 const PAGE: usize = 50;
 
 pub struct Gitea {
-    api: String,
-    token: Option<String>,
+    pub(crate) api: String,
+    pub(crate) token: Option<String>,
     /// The account named in the configuration, for a token that cannot read `/user`.
     account: Option<String>,
     /// The repository is configured with `merge_queue = "gitea-mq"`: only then are its statuses
@@ -501,6 +501,7 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
         changes_requested: changes_requested(d.reviews),
         head: pr["head"]["sha"].as_str().unwrap_or_default().to_string(),
         head_branch: pr["head"]["ref"].as_str().unwrap_or_default().to_string(),
+        base_branch: pr["base"]["ref"].as_str().unwrap_or_default().to_string(),
         head_repo: pr["head"]["repo"]["full_name"].as_str().map(str::to_string),
         head_pushed_at: commit_time(d.head_commit),
         base_moved_at: d.base_moved_at,

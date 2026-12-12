@@ -80,6 +80,16 @@ pub trait Writer {
     fn write(&self, repo: &str, write: &Write) -> Result<(), String>;
     /// Whether [`Write::Rerun`] is supported.
     fn can_rerun(&self) -> bool;
+    /// The git remote of `repo` with the token that writes to it, for a repair's push; `None`
+    /// where the writer cannot push.
+    fn git_remote(&self, _repo: &str) -> Option<crate::workspace::Remote> {
+        None
+    }
+    /// The repository's default branch, read now, right before a repair's push; `None` where
+    /// the writer cannot read it, and then a repair pushes nothing.
+    fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
+        None
+    }
 }
 
 /// Why lineworker gives a pull request to a person.
@@ -559,6 +569,7 @@ pub fn run(
         writer,
         notifier,
         reported: crate::store::reported(),
+        workspaces: None,
     };
     crate::pass::run(
         forge,

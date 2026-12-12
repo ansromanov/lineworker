@@ -548,6 +548,40 @@ fn a_repository_release_list_beats_the_top_level_and_keeps_extra_prefixes() {
 }
 
 #[test]
+fn repair_is_off_by_default_and_on_per_repository_with_argv_commands() {
+    let toml = r#"
+        [[repository]]
+        name = "acme/shop"
+        [repository.repair]
+        regenerable = ["Cargo.lock"]
+        regenerate = ["cargo", "generate-lockfile"]
+        fast_check = ["cargo", "check", "--locked"]
+        attempts_per_head = 3
+
+        [[repository]]
+        name = "acme/web"
+        "#;
+    let file = File::parse(toml).unwrap();
+    let repair = file.repair_for("ACME/shop").unwrap();
+    assert_eq!(repair.regenerate, ["cargo", "generate-lockfile"]);
+    assert_eq!((repair.attempts_per_head, repair.per_day), (3, 10));
+    assert_eq!(file.repair_for("acme/web"), None);
+    assert_eq!(file.repair_for("acme/other"), None);
+    // A string is not argv, and a section without its fast check is refused.
+    assert!(
+        File::parse(&toml.replace(
+            r#"["cargo", "generate-lockfile"]"#,
+            r#""cargo generate-lockfile""#
+        ))
+        .is_err()
+    );
+    let e = File::parse(&toml.replace(r#"fast_check = ["cargo", "check", "--locked"]"#, ""))
+        .unwrap_err();
+    assert!(e.contains("fast_check"), "{e}");
+    assert!(File::parse(&toml.replace("attempts_per_head", "attempts")).is_err());
+}
+
+#[test]
 fn a_label_queue_names_its_label_and_fits_every_forge() {
     let file = File::parse(
         r#"
@@ -594,4 +628,37 @@ fn a_queue_label_cannot_be_the_label_of_a_hand_off() {
     assert!(File::parse(default).unwrap_err().contains("queue_label"));
     let own = "label = \"help\"\n[[repository]]\nname = \"a/b\"\nmerge_queue = \"label\"\nqueue_label = \"help\"\n";
     assert!(File::parse(own).unwrap_err().contains("queue_label"));
+}
+
+#[test]
+fn repair_knows_a_gitea_forge_and_its_explicit_allowance() {
+    let toml = r#"
+        [[forge]]
+        name = "home"
+        kind = "gitea"
+        url = "https://git.example.com"
+
+        [[repository]]
+        name = "team/service"
+        forge = "home"
+        [repository.repair]
+        regenerable = ["Cargo.lock"]
+        regenerate = ["cargo", "generate-lockfile"]
+        fast_check = ["cargo", "check"]
+        "#;
+    let file = File::parse(toml).unwrap();
+    let r = file.repair_for_on("team/service", "home").unwrap();
+    assert!(r.on_gitea && !r.allow_gitea);
+    let file =
+        File::parse(&toml.replace("fast_check", "allow_gitea = true\n        fast_check")).unwrap();
+    assert!(
+        file.repair_for_on("team/service", "home")
+            .unwrap()
+            .allow_gitea
+    );
+    assert!(
+        !file
+            .repair_for_on("acme/shop", "github")
+            .is_some_and(|r| r.on_gitea)
+    );
 }

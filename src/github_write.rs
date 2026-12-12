@@ -146,11 +146,52 @@ impl Writer for GitHub {
     fn can_rerun(&self) -> bool {
         true
     }
+
+    fn default_branch(&self, repo: &str) -> Option<Result<String, String>> {
+        Some(self.get(&format!("/repos/{repo}")).and_then(|info| {
+            info["default_branch"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "the repository has no default branch".to_string())
+        }))
+    }
+
+    fn git_remote(&self, repo: &str) -> Option<crate::workspace::Remote> {
+        Some(crate::workspace::Remote::new(
+            format!("{}/{repo}.git", web_of(&self.api)),
+            self.token.clone(),
+        ))
+    }
+}
+
+/// The web address of GitHub (where git is served) from its API address:
+/// `https://api.github.com` is `https://github.com`, GitHub Enterprise's `https://host/api/v3`
+/// is `https://host`.
+pub fn web_of(api: &str) -> String {
+    let api = api.trim_end_matches('/');
+    if let Some(host) = api.strip_prefix("https://api.") {
+        return format!("https://{host}");
+    }
+    api.strip_suffix("/api/v3").unwrap_or(api).to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_is_served_from_the_web_address_with_the_writer_s_token() {
+        assert_eq!(web_of("https://api.github.com"), "https://github.com");
+        assert_eq!(
+            web_of("https://ghe.example.com/api/v3/"),
+            "https://ghe.example.com"
+        );
+        let gh = GitHub::new(None, Some("not-a-secret".into()));
+        let remote = gh.git_remote("acme/shop").unwrap();
+        assert_eq!(remote.url, "https://github.com/acme/shop.git");
+        assert!(!format!("{remote:?}").contains("not-a-secret"));
+        assert!(!remote.auth_env().is_empty());
+    }
 
     #[test]
     fn writes_become_the_requests_of_the_rest_api() {
