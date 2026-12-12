@@ -652,9 +652,10 @@ Comments alone cannot be locked or counted atomically.
 **Adapters are choices in configuration, not plugins.** The core asks small interfaces, but a new
 merge queue, notifier or review bot needs code in this repository: the notifiers are chappe and
 the webhook, and the claim's lock form belongs to the notifier (only chappe's is `agent-lock`).
+The Gitea reader recognises `gitea-mq` statuses and removal comments only for a repository
+configured with `merge_queue = "gitea-mq"`; elsewhere they are ordinary checks and comments.
 Left of [#79](https://github.com/ansromanov/lineworker/issues/79): a generic merge queue that
-reacts to a label, and the Gitea reader recognising `gitea-mq` statuses only where it is the
-configured queue.
+reacts to a label.
 
 **The webhook does not carry a red default branch.** lineworker has no state that survives runs,
 so it cannot send that notice once per red period; only chappe, which answers "told before", does.
