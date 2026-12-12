@@ -342,7 +342,10 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     let chappe = match &file.chappe {
         None => None,
         Some(c) => match read_token(&c.token_file) {
-            Ok(token) => Some(Chappe::new(Ureq::new(&c.url, token))),
+            Ok(token) => Some(Chappe::with_slot(
+                Ureq::new(&c.url, token),
+                lineworker::chappe::process_slot(),
+            )),
             Err(e) => {
                 eprintln!("lineworker: chappe: {e}");
                 return Err(());

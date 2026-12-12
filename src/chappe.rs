@@ -2,8 +2,10 @@
 //! `docs/agent-api.md`).
 //!
 //! - `GET /v1/sessions?project=&branch=`: who works on a pull request's head branch;
-//! - `POST /v1/sessions` with the role `steward`: lineworker's own session, registered once per
-//!   project on the first notice (a new registration of the same bot ends the old one);
+//! - `POST /v1/sessions` with the role `steward` and the name `lineworker`: lineworker's own
+//!   session, registered once per project on the first notice and kept across passes while the
+//!   process lives; registered again, under the same name, only when chappe answers a notice
+//!   with `404` or `410` (a new registration of the same bot ends the old one);
 //! - `POST /v1/messages` with `kind: notice`, `pull`, `head` and `reason`: one notice, which
 //!   chappe accepts once per pull request, head commit and reason (`429` for a repeat).
 //!
@@ -14,8 +16,8 @@
 //! The token comes from a file ([`read_token`]), never from an argument, and is never printed.
 //! HTTP stays behind [`Http`], so the tests run against a fake chappe.
 
-use std::cell::RefCell;
 use std::fmt;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -117,9 +119,33 @@ struct Session {
 
 /// lineworker's own steward session.
 #[derive(Clone, Debug)]
-struct Steward {
+pub struct Steward {
     project: String,
     handle: String,
+}
+
+/// The name the steward session carries on the bus, so that every notice shows one identity.
+pub const STEWARD_NAME: &str = "lineworker";
+
+/// Where the steward session is kept; clones share it. Each pass builds a new [`Chappe`], so
+/// the handle outlives it only in a slot passed on ([`process_slot`]).
+#[derive(Clone, Debug, Default)]
+pub struct StewardSlot(Arc<Mutex<Option<Steward>>>);
+
+impl StewardSlot {
+    fn get(&self) -> Option<Steward> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, steward: Option<Steward>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = steward;
+    }
+}
+
+/// The slot of this process: the passes of `serve` share one steward session.
+pub fn process_slot() -> StewardSlot {
+    static SLOT: OnceLock<StewardSlot> = OnceLock::new();
+    SLOT.get_or_init(StewardSlot::default).clone()
 }
 
 /// Chappe refuses a notice longer than this many characters, the address (`to`) included.
@@ -233,15 +259,17 @@ fn shaped(n: &Notice, to: &str) -> (String, String, String, Option<String>) {
 /// The chappe notifier.
 pub struct Chappe<H> {
     http: H,
-    steward: RefCell<Option<Steward>>,
+    steward: StewardSlot,
 }
 
 impl<H: Http> Chappe<H> {
     pub fn new(http: H) -> Chappe<H> {
-        Chappe {
-            http,
-            steward: RefCell::new(None),
-        }
+        Chappe::with_slot(http, StewardSlot::default())
+    }
+
+    /// A client that keeps its steward session in `steward`, which later passes share.
+    pub fn with_slot(http: H, steward: StewardSlot) -> Chappe<H> {
+        Chappe { http, steward }
     }
 
     /// Sends a request; the status and the JSON of the answer (`null` when it is not JSON).
@@ -252,12 +280,18 @@ impl<H: Http> Chappe<H> {
 
     /// The handle of lineworker's steward session in `project`, registering it if needed.
     fn steward(&self, project: &str) -> Result<String, String> {
-        if let Some(s) = self.steward.borrow().as_ref()
+        if let Some(s) = self.steward.get()
             && s.project == project
         {
             return Ok(s.handle.clone());
         }
-        self.register(project, json!({"roles": ["steward"], "project": project}))
+        self.register(
+            project,
+            json!({
+                "roles": ["steward"], "project": project,
+                "name": STEWARD_NAME, "name_by_hand": true
+            }),
+        )
     }
 
     /// Registers a steward session (which ends lineworker's earlier one) and keeps its handle.
@@ -271,10 +305,10 @@ impl<H: Http> Chappe<H> {
             .filter(|h| !h.is_empty())
             .ok_or("POST /v1/sessions: the answer has no handle")?
             .to_string();
-        *self.steward.borrow_mut() = Some(Steward {
+        self.steward.set(Some(Steward {
             project: project.to_string(),
             handle: handle.clone(),
-        });
+        }));
         Ok(handle)
     }
 }
@@ -300,14 +334,13 @@ impl<H: Http> Notifier for Chappe<H> {
     }
 
     fn notice(&self, notice: &Notice) -> Result<Sent, String> {
-        let handle = self.steward(&notice.project)?;
         let to = match &notice.to {
             To::Session(handle) => handle.clone(),
             To::Branch(branch) => format!("branch:{}/{branch}", notice.project),
         };
         let (to, what, why, link) = shaped(notice, &to);
         let mut body = json!({
-            "handle": handle,
+            "handle": "",
             "kind": "notice",
             "to": to,
             "what": what,
@@ -319,7 +352,15 @@ impl<H: Http> Notifier for Chappe<H> {
         if let Some(link) = &link {
             body["link"] = json!(link);
         }
-        let (status, answer) = self.call("POST", "/v1/messages", Some(&body))?;
+        body["handle"] = json!(self.steward(&notice.project)?);
+        let (mut status, mut answer) = self.call("POST", "/v1/messages", Some(&body))?;
+        // The steward session is gone (`410` ended, `404` unknown): chappe dropped it, so
+        // register again under the same name and send once more.
+        if matches!(status, 404 | 410) {
+            self.steward.set(None);
+            body["handle"] = json!(self.steward(&notice.project)?);
+            (status, answer) = self.call("POST", "/v1/messages", Some(&body))?;
+        }
         match status {
             201 if answer["route"] == "owner" => Ok(Sent::Owner),
             201 => Ok(Sent::Session),
@@ -354,11 +395,8 @@ impl<H: Http> Notifier for Chappe<H> {
         let path = format!("/v1/sessions/{}", encode(handle));
         // Forgotten whatever chappe answers, so that later notices come from a plain steward
         // session and not from one that holds a branch.
-        {
-            let mut steward = self.steward.borrow_mut();
-            if steward.as_ref().is_some_and(|s| s.handle == handle) {
-                *steward = None;
-            }
+        if self.steward.get().is_some_and(|s| s.handle == handle) {
+            self.steward.set(None);
         }
         let (status, answer) = self.call("DELETE", &path, None)?;
         if !(200..300).contains(&status) {

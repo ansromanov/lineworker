@@ -185,7 +185,11 @@ branch lives in the repository, and only when it would write something itself, i
 
 - **a working session** (active, not a bot): lineworker registers its steward session (only
   with `--apply`, and again whenever the next repository belongs to another chappe project,
-  since a new registration of the same bot ends its earlier session), sends that session one notice (`POST /v1/messages`,
+  since a new registration of the same bot ends its earlier session). The session is named
+  `lineworker`, so the bus shows one identity, and its handle is kept across passes while the
+  process lives (`serve`); it is registered again, with the same name, only when chappe answers
+  a notice with `404` or `410` (the session was dropped) or after the process restarts (`run`
+  starts a new process each time), sends that session one notice (`POST /v1/messages`,
   `kind: notice`, with the pull request, its full head commit and a reason: `checks-red`,
   `review-threads` or `not-merging`) saying what is wrong, what lineworker will do itself and
   when, and then writes the marked comment `notified head=SHA`. From that comment it leaves the
