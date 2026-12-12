@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.12.0 (2026-12-12)
+
+### Bug fixes
+- **repair:** Match the real claude -p result (#156)
+
+### Features
+- **repair:** Repair a conflict in code with Claude Code headless (#155)
+- **repair:** Repair red checks with a model (#157)
+
 ## v0.11.0 (2026-12-12)
 
 ### Bug fixes
