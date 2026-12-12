@@ -63,7 +63,7 @@ acme/shop · default branch main: green
             ),
             pull: "acme/shop#3",
             head: "head3000000",
-            reason: NotMerging,
+            reason: HandedOver,
             what: "pull request #3 \"feat: change 3\" needs a person: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet",
             why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head300",
             link: Some(
@@ -92,7 +92,7 @@ acme/shop · default branch main: green
             ),
             pull: "acme/shop#4",
             head: "head4000000",
-            reason: NotMerging,
+            reason: HandedOver,
             what: "pull request #4 \"feat: change 4\" needs a person: red for 1 h; repairing it needs a model, which this version of lineworker does not run",
             why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head400",
             link: Some(
@@ -207,7 +207,7 @@ acme/infra · default branch main: green
             ),
             pull: "acme/infra#3",
             head: "head3000000",
-            reason: NotMerging,
+            reason: HandedOver,
             what: "pull request #3 \"feat: change 3\" needs a person: green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet",
             why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head300",
             link: Some(
@@ -236,7 +236,7 @@ acme/infra · default branch main: green
             ),
             pull: "acme/infra#4",
             head: "head4000000",
-            reason: NotMerging,
+            reason: HandedOver,
             what: "pull request #4 \"feat: change 4\" needs a person: red for 1 h; repairing it needs a model, which this version of lineworker does not run",
             why: "lineworker gives up on it: it commented and is adding the label \"lineworker: needs a person\", and will not write again about head head400",
             link: Some(

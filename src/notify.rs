@@ -20,9 +20,11 @@ pub enum Reason {
     MainRed,
     /// Review threads are unresolved.
     ReviewThreads,
-    /// Not merging for another reason (a conflict, not queued, not reviewed, or lineworker
-    /// gives up on it).
+    /// Not merging for another reason (a conflict, not queued, not reviewed).
     NotMerging,
+    /// lineworker gives up on the pull request and hands it to a person (chappe 0.10.0 or
+    /// later; the notice goes to the owner, meant for the branch).
+    HandedOver,
 }
 
 impl Reason {
@@ -32,6 +34,7 @@ impl Reason {
             Reason::MainRed => "main-red",
             Reason::ReviewThreads => "review-threads",
             Reason::NotMerging => "not-merging",
+            Reason::HandedOver => "handed-over",
         }
     }
 

@@ -357,12 +357,17 @@ fn a_hold_or_a_leave_chappe_refuses_is_an_error() {
 /// Link: {link}                      (only when there is a link)
 /// Meant for: {to}, where nobody works now   (only when `to` is `branch:...`)
 /// ```
+///
+/// A hand-over (`handed-over`) is labelled "the steward gives up on the pull request", and its
+/// note for a branch is `Meant for: {to}; a steward's hand-over goes to the owner` (chappe's
+/// `handover` module); sent to `owner` it has no note.
 fn counted(body: &Value) -> usize {
     let text = |k: &str| body[k].as_str().unwrap_or("").to_string();
     let label = match text("reason").as_str() {
         "checks-red" => "a check is red",
         "main-red" => "the default branch went red after the merge",
         "review-threads" => "review threads are unresolved",
+        "handed-over" => "the steward gives up on the pull request",
         _ => "green but not merging",
     };
     let head: String = text("head").chars().take(12).collect();
@@ -376,10 +381,12 @@ fn counted(body: &Value) -> usize {
         composed.push_str(&format!("\nLink: {link}"));
     }
     if text("to").starts_with("branch:") {
-        composed.push_str(&format!(
-            "\nMeant for: {}, where nobody works now",
-            text("to")
-        ));
+        let note = if text("reason") == "handed-over" {
+            "; a steward's hand-over goes to the owner"
+        } else {
+            ", where nobody works now"
+        };
+        composed.push_str(&format!("\nMeant for: {}{note}", text("to")));
     }
     composed.chars().count()
 }
@@ -472,6 +479,46 @@ fn a_branch_too_long_for_any_text_sends_the_notice_to_the_owner_and_names_it() {
     assert!(body.get("link").is_none() || body["link"].is_string());
     assert!(counted(&body) <= NOTICE_LIMIT, "{}", counted(&body));
     assert!(body["what"].as_str().unwrap().starts_with("for branch bbb"));
+}
+
+/// A hand-over to a branch, with room used up to the last character.
+fn handed_over(why: String) -> Notice {
+    Notice {
+        reason: Reason::HandedOver,
+        why,
+        ..notice(To::Branch("fix/x".into()))
+    }
+}
+
+#[test]
+fn a_hand_over_is_sent_with_chappes_handed_over_reason() {
+    let body = posted(&handed_over("lineworker gives up on it".into()));
+    assert_eq!(body["reason"], json!("handed-over"));
+    assert_eq!(body["to"], json!("branch:shop/fix/x"));
+}
+
+#[test]
+fn a_hand_over_to_a_branch_is_fitted_to_exactly_the_text_chappe_composes() {
+    let mut exact = handed_over(String::new());
+    let fixed = counted(&posted(&exact));
+    exact.why = "w".repeat(NOTICE_LIMIT - fixed);
+    let body = posted(&exact);
+    assert_eq!(counted(&body), NOTICE_LIMIT);
+    assert_eq!(body["why"].as_str().unwrap(), exact.why);
+    exact.why.push('w');
+    let body = posted(&exact);
+    assert_eq!(counted(&body), NOTICE_LIMIT);
+    assert!(body["why"].as_str().unwrap().ends_with('…'));
+}
+
+#[test]
+fn a_hand_over_for_a_branch_too_long_for_any_text_goes_to_the_owner_within_the_limit() {
+    let mut absurd = handed_over("lineworker gives up on it".into());
+    absurd.to = To::Branch("b".repeat(700));
+    let body = posted(&absurd);
+    assert_eq!(body["to"], json!("owner"));
+    assert_eq!(body["reason"], json!("handed-over"));
+    assert!(counted(&body) <= NOTICE_LIMIT, "{}", counted(&body));
 }
 
 /// The notices the planner writes for a pull request in a conflict: `title`, `branch`, `head`
