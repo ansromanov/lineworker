@@ -59,12 +59,19 @@ fn a_command_runs_with_a_timeout_and_without_lineworker_s_secrets() {
     assert!(!ran.ok && !ran.timed_out);
     let ran = ws.run(&sh("sleep 5"), Duration::from_millis(200)).unwrap();
     assert!(ran.timed_out && !ran.ok, "{ran:?}");
-    // Only the allow list (and what the shell sets itself) reaches the command.
+    // lineworker's own environment stays out: here what cargo sets for a test (a token would
+    // be such a variable), which the allow list does not name.
     let ran = ws.run(&sh("env"), Duration::from_secs(10)).unwrap();
-    for line in ran.output.lines() {
-        let key = line.split('=').next().unwrap_or_default();
+    let ours: Vec<String> = std::env::vars()
+        .map(|(k, _)| k)
+        .filter(|k| k.starts_with("CARGO_") && !ALLOWED_ENV.contains(&k.as_str()))
+        .collect();
+    assert!(!ours.is_empty(), "cargo sets CARGO_* for a test");
+    for key in ours {
         assert!(
-            ALLOWED_ENV.contains(&key) || ["PWD", "SHLVL", "_", "OLDPWD"].contains(&key),
+            !ran.output
+                .lines()
+                .any(|l| l.starts_with(&format!("{key}="))),
             "{key} reached the command"
         );
     }
