@@ -72,7 +72,7 @@ check runs the pull request's code, and the model reads it.
 | Key | Default | Meaning |
 |---|---|---|
 | `model` | `haiku` | The model; a run whose result reports another model is a failure. |
-| `cases` | `["conflict"]` | What the model repairs: `"conflict"`, `"red"` (failed required checks: the end of their logs goes into the prompt as data, one ordinary commit is pushed on the head), or both. An empty list is refused; remove the section to turn the model off. |
+| `cases` | `["conflict"]` | What the model repairs: `"conflict"`, `"red"` (failed required checks: the end of their logs goes into the prompt as data, one ordinary commit is pushed on the head), or both. With `"red"`, a red pull request whose log cannot be read, or with more than three failed checks, is handed over with that reason. An empty list is refused; remove the section to turn the model off. |
 | `max_turns` | `20` | Turns of one run. |
 | `timeout_secs` | `900` | The time one run may take. |
 | `max_diff_bytes` | `60000` | The most of the conflict diff, or of the failed checks' logs (shared among them, each keeping its end), the prompt holds (at most 65536); a longer one is cut with a marker. |

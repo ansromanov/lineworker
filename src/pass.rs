@@ -227,15 +227,23 @@ pub fn plan_with(
             let live = pr.author_session.as_deref();
             match model_repair_decision(pr, mc, Case::RedChecks, live, now, &facts) {
                 // The logs are read only for a head the model may repair; without them it
-                // goes to a person, as without the opt-in.
+                // goes to a person, told why.
                 ModelDecision::Repair => {
-                    if let Ok(logs) = failed_logs(pr, |c| forge.check_log(&snapshot.repo, c)) {
-                        model_runs += 1;
-                        items.push(Item::ModelRepair {
-                            pr: Box::new(pr.clone()),
-                            task: task_of(&snapshot, pr, config, rc, Case::RedChecks, logs),
-                        });
-                        continue;
+                    match failed_logs(pr, |c| forge.check_log(&snapshot.repo, c)) {
+                        Ok(logs) => {
+                            model_runs += 1;
+                            items.push(Item::ModelRepair {
+                                pr: Box::new(pr.clone()),
+                                task: task_of(&snapshot, pr, config, rc, Case::RedChecks, logs),
+                            });
+                            continue;
+                        }
+                        Err(problem) => {
+                            decision = Decision::HandToOwner {
+                                class: Class::Red,
+                                why: problem.hand_reason(),
+                            };
+                        }
                     }
                 }
                 ModelDecision::Skip(ModelSkip::AlreadyPushed | ModelSkip::UsageLimit(_)) => {

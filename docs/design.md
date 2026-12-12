@@ -467,7 +467,10 @@ branch or the base, or a head handed to a person in this class.
 read through the forge's reader (`Forge::check_log`: GitHub Actions' job log, its last 64 KiB).
 When a log cannot be read (a status of another system with no job log, an answer the forge
 refuses, an empty log) or more than three required checks failed, no model runs: the pull
-request goes to a person as without the opt-in (`model_repair_decide::failed_logs`). In the
+request goes to a person, and the hand-off says why ("lineworker could not read the failed
+check's log", or "too many failed checks to repair automatically"; `failed_logs` returns a
+`LogProblem`, mapped to the hand-off's reason). Without the red case the hand-off keeps its old
+text (a repair "needs a model, which this version of lineworker does not run"). In the
 prompt the logs are data, between the same `BEGIN DATA` and `END DATA` lines, with the names
 of the failed checks; together they keep at most `max_diff_bytes`, shared among the checks,
 and each keeps its end (where a log says what failed) after a `[truncated: N earlier bytes]`

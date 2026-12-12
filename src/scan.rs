@@ -225,6 +225,8 @@ pub fn describe(decision: &Decision, since: Option<Time>, now: Time) -> String {
                 HandReason::RepairFailed => "a repair from this head did not fix it",
                 HandReason::BudgetSpent => "the repairs of the day are spent",
                 HandReason::NoAutomaticFix => "lineworker cannot fix this itself yet",
+                HandReason::LogUnreadable => "lineworker could not read the failed check's log",
+                HandReason::TooManyFailures => "too many failed checks to repair automatically",
             }
         ),
     }

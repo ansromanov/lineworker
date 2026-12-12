@@ -975,3 +975,41 @@ fn a_working_author_hears_that_lineworker_will_label_it_for_the_queue() {
         notice.why
     );
 }
+
+/// A red pull request, handed over for `why` with a notifier configured.
+fn red_handed(why: HandReason) -> Vec<Write> {
+    let mut pr = not_queued();
+    pr.checks = vec![check("test", CheckState::Failure, Some(T + 100))];
+    let decision = Decision::HandToOwner {
+        class: Class::Red,
+        why,
+    };
+    plan(&pr, &decision, ALL, &notifying(), LATER)
+}
+
+#[test]
+fn a_red_check_the_model_could_not_take_says_why_in_the_comment_and_the_notice() {
+    for (why, says) in [
+        (
+            HandReason::LogUnreadable,
+            "lineworker could not read the failed check's log",
+        ),
+        (
+            HandReason::TooManyFailures,
+            "too many failed checks to repair automatically",
+        ),
+    ] {
+        let writes = red_handed(why);
+        let body = comment_of(&writes);
+        assert!(body.contains(says), "{body}");
+        assert!(!body.contains("needs a model"), "{body}");
+        let notice = writes
+            .iter()
+            .find_map(|w| match w {
+                Write::Notice { notice, .. } => Some(notice),
+                _ => None,
+            })
+            .expect("a notice");
+        assert!(notice.what.contains(says), "{}", notice.what);
+    }
+}

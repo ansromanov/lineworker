@@ -458,3 +458,55 @@ fn a_red_head_is_not_repaired_twice_and_the_day_is_shared_with_conflicts() {
         out.report
     );
 }
+
+/// The hand-off comment of #5.
+fn handoff_body(exec: &Recording) -> String {
+    exec.writes
+        .borrow()
+        .iter()
+        .flatten()
+        .find_map(|w| match w {
+            Write::Comment { number: 5, body } if body.contains("lineworker: handed") => {
+                Some(body.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_red_check_the_model_cannot_take_is_handed_over_with_the_reason() {
+    // No red case: the hand-off says what it always said.
+    let (exec, _) = red_pass(vec![red(5)], true, &red_config(false), Some(LOG));
+    let body = handoff_body(&exec);
+    assert!(body.contains("needs a model"), "{body}");
+    // A model for red checks, and no log to give it.
+    let (exec, _) = red_pass(vec![red(5)], true, &red_config(true), None);
+    let body = handoff_body(&exec);
+    assert!(
+        body.contains("lineworker could not read the failed check's log"),
+        "{body}"
+    );
+    assert!(!body.contains("needs a model"), "{body}");
+    let mut unlinked = red(5);
+    unlinked.checks[0].log_ref = None;
+    let (exec, _) = red_pass(vec![unlinked], true, &red_config(true), Some(LOG));
+    let body = handoff_body(&exec);
+    assert!(
+        body.contains("could not read the failed check's log"),
+        "{body}"
+    );
+    // More failed checks than one prompt holds.
+    let mut many = red(5);
+    for n in 0..crate::model_repair_decide::MAX_FAILED_CHECKS {
+        let mut c = many.checks[0].clone();
+        c.name = format!("job{n}");
+        many.checks.push(c);
+    }
+    let (exec, _) = red_pass(vec![many], true, &red_config(true), Some(LOG));
+    let body = handoff_body(&exec);
+    assert!(
+        body.contains("too many failed checks to repair automatically"),
+        "{body}"
+    );
+}

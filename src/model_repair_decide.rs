@@ -48,6 +48,25 @@ impl Case {
 /// The most failed required checks whose logs one prompt holds.
 pub const MAX_FAILED_CHECKS: usize = 3;
 
+/// Why the logs of a head's failed checks cannot go to a model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogProblem {
+    /// A log is missing, empty, or the check keeps none the forge can read.
+    Unreadable,
+    /// More than [`MAX_FAILED_CHECKS`] required checks failed.
+    TooMany,
+}
+
+impl LogProblem {
+    /// The reason the pull request is handed to a person.
+    pub fn hand_reason(self) -> crate::decide::HandReason {
+        match self {
+            LogProblem::Unreadable => crate::decide::HandReason::LogUnreadable,
+            LogProblem::TooMany => crate::decide::HandReason::TooManyFailures,
+        }
+    }
+}
+
 /// The end of the log of one failed required check, as the forge gave it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailedLog {
@@ -354,35 +373,31 @@ fn change_failure(pr: &PullRequest) -> bool {
 }
 
 /// The end of the log of every failed required check of `pr`, read with `read` (the forge's
-/// reader). `Err` when one cannot be attributed to a job the forge can read (no log
-/// reference: a status of another system), the forge gives none or an empty one, or more than
-/// [`MAX_FAILED_CHECKS`] failed: then no model runs.
+/// reader). [`LogProblem::Unreadable`] when one cannot be attributed to a job the forge can read
+/// (no log reference: a status of another system) or the forge gives none or an empty one (and,
+/// defensively, when none failed); [`LogProblem::TooMany`] when more than [`MAX_FAILED_CHECKS`]
+/// failed. Then no model runs.
 pub fn failed_logs(
     pr: &PullRequest,
     mut read: impl FnMut(&crate::model::Check) -> Option<String>,
-) -> Result<Vec<FailedLog>, String> {
+) -> Result<Vec<FailedLog>, LogProblem> {
     let failed: Vec<_> = failed_required(pr).collect();
     if failed.is_empty() {
-        return Err("no required check failed".into());
+        return Err(LogProblem::Unreadable);
     }
     if failed.len() > MAX_FAILED_CHECKS {
-        return Err(format!(
-            "{} failed checks, more than the {MAX_FAILED_CHECKS} one prompt holds",
-            failed.len()
-        ));
+        return Err(LogProblem::TooMany);
     }
     failed
         .into_iter()
         .map(|c| {
-            if c.log_ref.is_none() {
-                return Err(format!("the forge keeps no log of the check {:?}", c.name));
-            }
+            c.log_ref.as_ref().ok_or(LogProblem::Unreadable)?;
             match read(c) {
                 Some(log) if !log.trim().is_empty() => Ok(FailedLog {
                     check: c.name.clone(),
                     log,
                 }),
-                _ => Err(format!("the log of the check {:?} cannot be read", c.name)),
+                _ => Err(LogProblem::Unreadable),
             }
         })
         .collect()

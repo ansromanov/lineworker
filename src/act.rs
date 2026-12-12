@@ -319,6 +319,12 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
         Handoff::Decided(HandReason::BudgetSpent) => {
             format!("{stuck}, and the repairs of the day are spent")
         }
+        Handoff::Decided(HandReason::LogUnreadable) => {
+            format!("{stuck}; lineworker could not read the failed check's log")
+        }
+        Handoff::Decided(HandReason::TooManyFailures) => {
+            format!("{stuck}; too many failed checks to repair automatically")
+        }
         Handoff::Decided(HandReason::NoAutomaticFix) => {
             format!("{stuck}; lineworker cannot fix this itself yet")
         }

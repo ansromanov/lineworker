@@ -523,13 +523,13 @@ fn the_logs_of_the_failed_checks_are_read_or_nothing_runs() {
         }]
     );
     // Unavailable: the forge gives nothing, or only blanks.
-    assert!(read(&red(), None).unwrap_err().contains("test"));
-    assert!(read(&red(), Some(" \n")).is_err());
+    assert_eq!(read(&red(), None), Err(LogProblem::Unreadable));
+    assert_eq!(read(&red(), Some(" \n")), Err(LogProblem::Unreadable));
     // Not attributable: a failed check with no log the forge can read (a status of another
     // system).
     let mut external = red();
     external.checks[0].log_ref = None;
-    assert!(read(&external, Some("x")).is_err());
+    assert_eq!(read(&external, Some("x")), Err(LogProblem::Unreadable));
     // Too many failed checks to fit one prompt.
     let mut many = red();
     for n in 0..MAX_FAILED_CHECKS {
@@ -537,11 +537,7 @@ fn the_logs_of_the_failed_checks_are_read_or_nothing_runs() {
         c.name = format!("job{n}");
         many.checks.push(c);
     }
-    assert!(
-        read(&many, Some("x"))
-            .unwrap_err()
-            .contains("failed checks")
-    );
+    assert_eq!(read(&many, Some("x")), Err(LogProblem::TooMany));
     // Checks that passed or are not required are not read.
     let mut mixed = red();
     let mut other = mixed.checks[0].clone();
@@ -550,4 +546,15 @@ fn the_logs_of_the_failed_checks_are_read_or_nothing_runs() {
     other.log_ref = None;
     mixed.checks.push(other);
     assert_eq!(read(&mixed, Some("boom")).unwrap().len(), 1);
+}
+
+#[test]
+fn a_log_problem_names_its_own_reason_for_the_hand_off() {
+    use crate::decide::HandReason;
+    for (problem, want) in [
+        (LogProblem::Unreadable, HandReason::LogUnreadable),
+        (LogProblem::TooMany, HandReason::TooManyFailures),
+    ] {
+        assert_eq!(problem.hand_reason(), want, "{problem:?}");
+    }
 }

@@ -35,7 +35,7 @@ one into a class, without a model:
 
 | Class | What it means | What lineworker does |
 |---|---|---|
-| Red | a required check failed | reruns an infrastructure failure once (GitHub Actions; Gitea has no API for it); with `[repository.repair.model]` and `cases = ["conflict", "red"]`, gives the end of the failed checks' logs to Claude Code headless (`claude -p`) as data and pushes one commit on the head only if the fast check passes; otherwise hands it over |
+| Red | a required check failed | reruns an infrastructure failure once (GitHub Actions; Gitea has no API for it); with `[repository.repair.model]` and `cases = ["conflict", "red"]`, gives the end of the failed checks' logs to Claude Code headless (`claude -p`) as data and pushes one commit on the head only if the fast check passes; otherwise hands it over (saying when the log could not be read or too many checks failed) |
 | Removed from the queue | the merge queue dropped the current head | does not put it back until something changed |
 | Conflict | the branch cannot merge | with `[repository.repair]`, when every conflict is in a file the repository regenerates (a lock file, a generated index): merges the base, regenerates, runs the fast check and pushes one merge commit; with `[repository.repair.model]`, other conflicts go to Claude Code headless (`claude -p`), and one merge commit is pushed only if the fast check passes; otherwise hands it over |
 | Not queued | green, but nobody queued it | queues it (GitHub auto-merge; on any forge, a queue that reacts to a label with `merge_queue = "label"`; other queues, such as `gitea-mq`, as optional adapters) |
