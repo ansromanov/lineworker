@@ -121,7 +121,7 @@ fn rendered(repo: &str, config: &Config, notifier: Option<&dyn Notifier>) -> Str
         warnings: vec![],
     });
     let planned = plan(&forge, notifier, repo, LATER, config, true).unwrap();
-    let mut out = format!("== {repo}\n{config:#?}\n{}\n", planned.report);
+    let mut out = format!("== {repo}\n{}\n", planned.report);
     for item in &planned.items {
         match item {
             Item::Pull { pr, writes } => {
@@ -138,6 +138,28 @@ fn a_production_like_configuration_keeps_its_decisions_and_plans() {
     let file = File::parse(PRODUCTION).unwrap();
     let github = file.for_repository_on("acme/shop", "github");
     let gitea = file.for_repository("acme/infra");
+    // The adapter settings the plans below depend on.
+    for config in [&github, &gitea] {
+        assert!(config.queue_enabled);
+        assert_eq!(config.queue_label, None);
+        assert_eq!(config.rules.review_bots, ["review-bot"]);
+        assert_eq!(config.label, "lineworker: needs a person");
+        assert_eq!(config.merge_method, "squash");
+        assert_eq!(config.author_wait_secs, 600);
+    }
+    assert_eq!(
+        github.notify.as_ref().map(|n| n.project.as_str()),
+        Some("shop")
+    );
+    assert_eq!(
+        gitea.notify.as_ref().map(|n| n.project.as_str()),
+        Some("infra")
+    );
+    assert_eq!(github.rules.review_marker, None);
+    assert_eq!(
+        gitea.rules.review_marker.as_deref(),
+        Some("<!-- code-review: done -->")
+    );
     let actual = format!(
         "{}{}",
         rendered("acme/shop", &github, Some(&Sessions)),

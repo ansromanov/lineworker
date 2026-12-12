@@ -12,7 +12,7 @@ use crate::model::{CheckState, PullRequest, Queue, RemovalReason, Time};
 
 const DAY: Time = 24 * 3600;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub rules: Rules,
     /// Direct pushes to the default branch that are not bypass merges.
@@ -39,28 +39,6 @@ pub struct Config {
     /// The label that puts a pull request into a label queue (`merge_queue = "label"`); `None`
     /// for every other queue.
     pub queue_label: Option<String>,
-}
-
-// By hand so that `queue_label` shows only when set: the printed form of a configuration
-// without a label queue stays what it was.
-impl std::fmt::Debug for Config {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut s = f.debug_struct("Config");
-        s.field("rules", &self.rules)
-            .field("direct_pushes", &self.direct_pushes)
-            .field("infrastructure", &self.infrastructure)
-            .field("act_after_secs", &self.act_after_secs)
-            .field("author_wait_secs", &self.author_wait_secs)
-            .field("notify", &self.notify)
-            .field("max_repairs_per_day", &self.max_repairs_per_day)
-            .field("label", &self.label)
-            .field("merge_method", &self.merge_method)
-            .field("queue_enabled", &self.queue_enabled);
-        if let Some(label) = &self.queue_label {
-            s.field("queue_label", label);
-        }
-        s.finish()
-    }
 }
 
 impl Default for Config {

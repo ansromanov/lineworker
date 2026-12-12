@@ -1,51 +1,4 @@
 == acme/shop
-Config {
-    rules: Rules {
-        not_ready_prefixes: [
-            "wip:",
-            "draft:",
-            "chore(release)",
-            "chore: release",
-            "chore(main): release",
-            "chore(master): release",
-        ],
-        skip_labels: [
-            "lineworker: off",
-            "lineworker: owner",
-            "autorelease: pending",
-        ],
-        review_bots: [
-            "review-bot",
-        ],
-        review_marker: None,
-    },
-    direct_pushes: DirectPushRules {
-        authors: [],
-        subjects: [],
-    },
-    infrastructure: InfraRules {
-        fast_failure_secs: 2,
-        jobs: [],
-        log_patterns: [
-            "remote not found",
-            "the runner has received a shutdown signal",
-            "lost communication with the server",
-            "toomanyrequests",
-        ],
-    },
-    act_after_secs: 600,
-    author_wait_secs: 600,
-    notify: Some(
-        NotifyTo {
-            project: "shop",
-            repo: "acme/shop",
-        },
-    ),
-    max_repairs_per_day: 3,
-    label: "lineworker: needs a person",
-    merge_method: "squash",
-    queue_enabled: true,
-}
 acme/shop · default branch main: green
 #1 feat: change 1
   → would put it into the merge queue
@@ -190,55 +143,6 @@ acme/shop · default branch main: green
     },
 ]
 == acme/infra
-Config {
-    rules: Rules {
-        not_ready_prefixes: [
-            "wip:",
-            "draft:",
-            "chore(release)",
-            "chore: release",
-            "chore(main): release",
-            "chore(master): release",
-        ],
-        skip_labels: [
-            "lineworker: off",
-            "lineworker: owner",
-            "autorelease: pending",
-        ],
-        review_bots: [
-            "review-bot",
-        ],
-        review_marker: Some(
-            "<!-- code-review: done -->",
-        ),
-    },
-    direct_pushes: DirectPushRules {
-        authors: [],
-        subjects: [],
-    },
-    infrastructure: InfraRules {
-        fast_failure_secs: 2,
-        jobs: [],
-        log_patterns: [
-            "remote not found",
-            "the runner has received a shutdown signal",
-            "lost communication with the server",
-            "toomanyrequests",
-        ],
-    },
-    act_after_secs: 600,
-    author_wait_secs: 600,
-    notify: Some(
-        NotifyTo {
-            project: "infra",
-            repo: "acme/infra",
-        },
-    ),
-    max_repairs_per_day: 3,
-    label: "lineworker: needs a person",
-    merge_method: "squash",
-    queue_enabled: true,
-}
 acme/infra · default branch main: green
 #1 feat: change 1
   → would put it into the merge queue
