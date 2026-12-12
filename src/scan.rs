@@ -430,7 +430,7 @@ mod tests {
             head: "h1".into(),
             class: "threads".into(),
             at: T + 1200,
-            to_owner: false,
+            went: crate::model::OfferWent::Developers,
         });
         let mut config = Config {
             notify: Some(crate::decide::NotifyTo {
@@ -461,6 +461,28 @@ mod tests {
         // Once the grace is over it says the hand-over again.
         let out = report(&snapshot, T + 1200 + 3600, &config);
         assert!(out.contains("would hand it to a person"), "{out}");
+        // An action lineworker cannot take here (a conflict without a model) is handed over
+        // too, so it is offered first and says so as well.
+        let mut conflict = pull(T);
+        conflict.mergeable = crate::model::Mergeable::Conflict;
+        conflict.history.offered.push(crate::model::Offered {
+            head: "h1".into(),
+            class: "conflict".into(),
+            at: T + 1200,
+            went: crate::model::OfferWent::Developers,
+        });
+        let snapshot = crate::forge::Snapshot {
+            pulls: vec![conflict],
+            ..snapshot
+        };
+        let out = report(&snapshot, T + 1800, &config);
+        assert!(
+            out.contains(&format!(
+                "conflict for 30 min → offered to developers until {}",
+                clock(T + 4800)
+            )),
+            "{out}"
+        );
     }
 
     #[test]

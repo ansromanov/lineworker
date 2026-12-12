@@ -8,7 +8,7 @@
 use crate::classify::{Class, Rules, SkipReason, State, classify};
 use crate::infra::InfraRules;
 use crate::mainline::{DirectPushRules, MainState};
-use crate::model::{CheckState, PullRequest, Queue, RemovalReason, Time};
+use crate::model::{CheckState, OfferWent, PullRequest, Queue, RemovalReason, Time};
 
 const DAY: Time = 24 * 3600;
 
@@ -313,8 +313,11 @@ pub fn before_handover(
             .iter()
             .filter(|o| o.head == pr.head && o.class == class.slug())
     };
-    if offers().any(|o| o.to_owner) {
+    if offers().any(|o| o.went == OfferWent::Owner) {
         return BeforeHandover::HandOverQuietly;
+    }
+    if offers().any(|o| o.went == OfferWent::Nobody) {
+        return BeforeHandover::HandOver;
     }
     match offers().map(|o| o.at).min() {
         None => BeforeHandover::Offer,
@@ -657,7 +660,7 @@ mod tests {
             head: head.into(),
             class: class.slug().into(),
             at,
-            to_owner: false,
+            went: crate::model::OfferWent::Developers,
         });
     }
 
@@ -737,7 +740,7 @@ mod tests {
         let config = offering();
         let mut pr = conflicting();
         offered(&mut pr, "h1", Class::Conflict, LATER);
-        pr.history.offered[0].to_owner = true;
+        pr.history.offered[0].went = crate::model::OfferWent::Owner;
         // No developer could take it: the owner has it already, so no grace and no notice.
         assert_eq!(
             before_handover(&pr, Class::Conflict, LATER + 1, &config),
@@ -747,6 +750,20 @@ mod tests {
         assert_eq!(
             before_handover(&pr, Class::UnresolvedThreads, LATER + 1, &config),
             BeforeHandover::Offer
+        );
+    }
+
+    #[test]
+    fn an_offer_that_reached_nobody_is_handed_over_at_once_with_its_notice() {
+        // chappe had told this head and reason before (to the author's session: the same key),
+        // or refused it: no developer got an offer, so there is nothing to wait for.
+        let config = offering();
+        let mut pr = conflicting();
+        offered(&mut pr, "h1", Class::Conflict, LATER);
+        pr.history.offered[0].went = crate::model::OfferWent::Nobody;
+        assert_eq!(
+            before_handover(&pr, Class::Conflict, LATER + 1, &config),
+            BeforeHandover::HandOver
         );
     }
 }

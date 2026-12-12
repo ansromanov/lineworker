@@ -502,8 +502,9 @@ pub fn config_problem(what: &str) -> String {
 /// that keeps lineworker from repeating itself), a queue or a rerun that fails stops the writes
 /// after it: the lines so far, the write and the error. A notice that did not reach the session
 /// it was for stops the writes after it too (its record must not start a wait for nobody),
-/// without failing. An offer chappe gave to the owner is recorded as such (`to=owner` in the
-/// `offered` record after it), so that the hand-over does not wait for it or tell the owner again.
+/// without failing. An offer that did not reach the developers is recorded as such in the
+/// `offered` record after it (`to=owner`: chappe gave it to the owner; `to=none`: refused or told
+/// before), so that the hand-over does not wait for nobody, nor tell the owner twice.
 pub fn execute<'a>(
     writer: &dyn Writer,
     notifier: Option<&dyn Notifier>,
@@ -513,25 +514,25 @@ pub fn execute<'a>(
 ) -> Result<Done, Refused<'a>> {
     let mut done = Vec::new();
     let mut failed = 0;
-    let mut owner_got_it = false;
+    // Where the last offer to a branch went, when not to the developers.
+    let mut went: Option<&str> = None;
     for w in writes {
         let Write::Notice {
             notice, required, ..
         } = w
         else {
-            let to_owner = match w {
-                Write::Comment { number, body }
-                    if owner_got_it
-                        && crate::markers::kind_of(body).as_deref() == Some("offered") =>
+            let marked = match (w, went) {
+                (Write::Comment { number, body }, Some(to))
+                    if crate::markers::kind_of(body).as_deref() == Some("offered") =>
                 {
                     Some(Write::Comment {
                         number: *number,
-                        body: crate::markers::with_field(body, "to", "owner"),
+                        body: crate::markers::with_field(body, "to", to),
                     })
                 }
                 _ => None,
             };
-            match (w, writer.write(repo, to_owner.as_ref().unwrap_or(w))) {
+            match (w, writer.write(repo, marked.as_ref().unwrap_or(w))) {
                 (_, Ok(())) => done.push(format!("did {}", describe(w))),
                 // Said the first time this process sees it for the repository, then quietly.
                 (Write::Label { label, .. }, Err(e))
@@ -561,6 +562,7 @@ pub fn execute<'a>(
         {
             Ok(sent) => sent,
             Err(e) if !required => {
+                went = matches!(notice.to, To::Branch(_)).then_some("none");
                 failed += 1;
                 done.push(format!("failed to {}: {e}", describe(w)));
                 continue;
@@ -574,7 +576,11 @@ pub fn execute<'a>(
             }
         };
         done.push(format!("did {} ({})", describe(w), sent.describe()));
-        owner_got_it = sent == Sent::Owner && matches!(notice.to, To::Branch(_));
+        went = match (&notice.to, sent) {
+            (To::Branch(_), Sent::Owner) => Some("owner"),
+            (To::Branch(_), Sent::AlreadyTold | Sent::Nobody) => Some("none"),
+            _ => None,
+        };
         // A session that did not get a required notice must not be waited for; a message that
         // nobody took keeps nothing else back.
         let missed = *required

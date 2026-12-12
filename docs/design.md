@@ -221,7 +221,11 @@ to run `chappe take` owns it, and when nobody takes it within 15 minutes chappe 
 owner itself. With no developer to offer it to, chappe gives it to the owner at once (its answer
 says `route: owner`): lineworker then writes the record as `offered head=SHA class=CLASS
 to=owner` and hands the pull request over on the next pass without waiting, with the comment
-and the label but no second message to the owner. A record without `to` is an offer to the
+and the label but no second message to the owner. chappe keeps one notice per pull request,
+head and reason, whoever it went to, so an offer for a head whose author's session was told the
+same reason before is answered "told before" and reaches no developer; such an offer, and one
+chappe refuses, is recorded as `to=none` and handed over (with its `handed-over` message, a
+different reason) on the next pass without waiting. A record without `to` is an offer to the
 developers.
 
 lineworker then leaves the pull request alone for `offer_secs` (an hour by default, at most a
@@ -236,8 +240,8 @@ HH:MM UTC` for the pull request. The decision is one pure function
 - With a working session on the branch nothing changes: it is told, given `wait_secs`, and the
   pull request is handed over after that without an offer.
 - A fork's branch, the webhook and `offer_secs = 0` hand over at once, as before.
-- The offer is sent once per head and class. A notice chappe refuses is reported, but the record
-  is still written, so a refusal delays the hand-over by the grace instead of blocking it.
+- The offer is sent once per head and class. A notice chappe refuses is reported and recorded as
+  `to=none`, so a refusal neither blocks the hand-over nor delays it.
 
 ### Handing over and a red default branch (chappe)
 

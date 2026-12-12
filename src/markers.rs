@@ -11,11 +11,14 @@
 //! - `<!-- lineworker: handed head=SHA class=CLASS -->`: the pull request was handed to a person
 //!   at SHA while it was in CLASS;
 //! - `<!-- lineworker: queued head=SHA -->`: SHA was put into a label queue;
-//! - `<!-- lineworker: offered head=SHA class=CLASS [to=owner] -->`: nobody worked on the
+//! - `<!-- lineworker: offered head=SHA class=CLASS [to=owner|none] -->`: nobody worked on the
 //!   branch, so SHA in CLASS was offered to the project's developers before a hand-over
-//!   (`to=owner`: chappe gave it to the owner, as no developer could take it).
+//!   (`to=owner`: chappe gave it to the owner, as no developer could take it; `to=none`: nobody
+//!   got it, refused or told before).
 
-use crate::model::{Handed, History, ModelRepairRecord, Offered, QueueRecord, Repair, Time};
+use crate::model::{
+    Handed, History, ModelRepairRecord, OfferWent, Offered, QueueRecord, Repair, Time,
+};
 
 /// The marker line of a comment, for lineworker to write.
 pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
@@ -71,12 +74,16 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
             }
             "offered" => {
                 if let (Some(head), Some(class)) = (field("head"), field("class")) {
-                    let to_owner = field("to").as_deref() == Some("owner");
+                    let went = match field("to").as_deref() {
+                        Some("owner") => OfferWent::Owner,
+                        Some("none") => OfferWent::Nobody,
+                        _ => OfferWent::Developers,
+                    };
                     h.offered.push(Offered {
                         head,
                         class,
                         at,
-                        to_owner,
+                        went,
                     });
                 }
             }
@@ -234,7 +241,7 @@ mod tests {
                 head: "abc".into(),
                 class: "conflict".into(),
                 at: 30,
-                to_owner: false,
+                went: crate::model::OfferWent::Developers,
             }]
         );
         // chappe gave the offer to the owner (no developer to offer it to).
@@ -243,7 +250,15 @@ mod tests {
             owner,
             "<!-- lineworker: offered head=abc class=conflict to=owner -->"
         );
-        assert!(history([(owner.as_str(), 50)]).offered[0].to_owner);
+        assert_eq!(
+            history([(owner.as_str(), 50)]).offered[0].went,
+            crate::model::OfferWent::Owner
+        );
+        let none = with_field(&offer, "to", "none");
+        assert_eq!(
+            history([(none.as_str(), 50)]).offered[0].went,
+            crate::model::OfferWent::Nobody
+        );
         // A marker of anybody else is not trusted, so nobody can skip the grace by posting one.
         let spoof = [("someone", owner.as_str(), 50)];
         assert!(

@@ -140,9 +140,21 @@ pub struct Offered {
     pub class: String,
     /// When the offer's record was written: the grace before the hand-over counts from here.
     pub at: Time,
-    /// chappe gave the offer to the owner (no developer to offer it to; `to=owner`): the
-    /// hand-over follows at once and sends no second notice. `false` for a record without it.
-    pub to_owner: bool,
+    /// Where the offer went, as chappe answered it.
+    pub went: OfferWent,
+}
+
+/// Where an offer went: the `to` field of its record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfferWent {
+    /// To the project's developers (no `to`; also a record written before the field existed).
+    Developers,
+    /// chappe gave it to the owner, having no developer to offer it to (`to=owner`): the
+    /// hand-over follows at once and sends no second notice.
+    Owner,
+    /// Nobody got it (`to=none`): chappe refused it or had told this head and reason before
+    /// (the author's session has the same key). The hand-over follows at once, with its notice.
+    Nobody,
 }
 
 /// A head lineworker put into a label queue (`merge_queue = "label"`), read back from its
