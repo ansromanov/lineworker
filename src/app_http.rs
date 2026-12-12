@@ -28,6 +28,17 @@ impl UreqApp {
 
     /// `(status, JSON)` of `method path`, authenticated with the app's JWT.
     fn call(&self, method: &str, path: &str, jwt: &str) -> Result<(u16, Value), String> {
+        self.call_with(method, path, jwt, String::new())
+    }
+
+    /// [`UreqApp::call`] with a JSON `body`.
+    fn call_with(
+        &self,
+        method: &str,
+        path: &str,
+        jwt: &str,
+        body: String,
+    ) -> Result<(u16, Value), String> {
         let req = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.api))
@@ -35,7 +46,8 @@ impl UreqApp {
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "lineworker")
             .header("Authorization", format!("Bearer {jwt}"))
-            .body(String::new())
+            .header("Content-Type", "application/json")
+            .body(body)
             .map_err(|e| format!("{method} {path}: {e}"))?;
         let mut res = self.agent.run(req).map_err(|e| {
             crate::metrics::failed_request("github");
@@ -90,6 +102,21 @@ impl AppApi for UreqApp {
             }
         }
         Ok(ids)
+    }
+
+    fn read_token(&self, jwt: &str, installation: u64, name: &str) -> Result<Value, String> {
+        let path = format!("/app/installations/{installation}/access_tokens");
+        let body = crate::app::read_token_request(name).to_string();
+        let (status, answer) = self.call_with("POST", &path, jwt, body)?;
+        if status == 201 {
+            Ok(answer)
+        } else {
+            // GitHub's message, never the answer: it may hold a token.
+            let message = answer["message"].as_str().unwrap_or_default();
+            Err(format!("POST {path}: HTTP {status} {message}")
+                .trim()
+                .to_string())
+        }
     }
 
     fn access_token(&self, jwt: &str, installation: u64) -> Result<Issued, String> {
