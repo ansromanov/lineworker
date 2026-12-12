@@ -5,8 +5,9 @@
 //! - `<!-- lineworker: rerun head=SHA -->`: an infrastructure failure of SHA was rerun;
 //! - `<!-- lineworker: repair from=SHA pushed=SHA -->` (`pushed=none` when nothing was
 //!   pushed, then `why=unfit` when no retry on that head can help): a repair ran;
-//! - `<!-- lineworker: model-repair from=SHA pushed=SHA|none [why=unresolved|usage-limit]
-//!   [until=UNIX] -->`: a repair with a model ran;
+//! - `<!-- lineworker: model-repair [case=red] from=SHA pushed=SHA|none
+//!   [why=unresolved|usage-limit] [until=UNIX] -->`: a repair with a model ran (of a conflict,
+//!   or with `case=red` of failed checks; both count against the same limits);
 //! - `<!-- lineworker: handed head=SHA class=CLASS -->`: the pull request was handed to a person
 //!   at SHA while it was in CLASS;
 //! - `<!-- lineworker: queued head=SHA -->`: SHA was put into a label queue.
@@ -211,6 +212,14 @@ mod tests {
         assert_eq!(h.model_repairs[1].pushed_head.as_deref(), Some("fed"));
         // Not counted as a repair without a model.
         assert!(h.repairs.is_empty());
+        // Red checks count as a model repair of their head, like a conflict.
+        let red = marker(
+            "model-repair",
+            &[("case", "red"), ("from", "abc"), ("pushed", "none")],
+        );
+        let h = history([(red.as_str(), 30)]);
+        assert_eq!(h.model_repairs.len(), 1);
+        assert_eq!(h.model_repairs[0].from_head, "abc");
     }
 
     #[test]

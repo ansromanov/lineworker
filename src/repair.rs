@@ -39,6 +39,10 @@ pub struct Task {
     /// The notifier's project, for the claim; `None` without one.
     pub project: Option<String>,
     pub config: RepairConfig,
+    /// What a model repairs; a repair without a model is always of a conflict.
+    pub case: crate::model_repair_decide::Case,
+    /// With [`crate::model_repair_decide::Case::RedChecks`]: the failed checks' logs.
+    pub logs: Vec<crate::model_repair_decide::FailedLog>,
 }
 
 /// How an attempt ended.

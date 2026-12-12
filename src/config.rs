@@ -59,6 +59,7 @@
 //! # Optional, beside a top-level [model]: other conflicts go to Claude Code headless.
 //! [repository.repair.model]
 //! model = "haiku"   # max_turns = 20, timeout_secs = 900, per_day = 5, deny_paths = [...]
+//! # cases = ["conflict", "red"]   # also red checks; the default is ["conflict"]
 //!
 //! # Optional: tell the author's working session through chappe first and wait `wait_secs`
 //! # (default 600, at most a day) before acting. The token is read from `token_file`; without this section

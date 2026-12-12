@@ -298,3 +298,215 @@ fn an_unreadable_credential_is_a_configuration_problem_said_once_and_no_attempt(
     // No record of an attempt and no hand-off: nothing was written at all.
     assert!(writer.0.borrow().is_empty(), "{:?}", writer.0.borrow());
 }
+
+/// A forge whose job `41` has `log`.
+struct RedRepo(Snapshot, Option<&'static str>);
+
+impl Forge for RedRepo {
+    fn snapshot(&self, _repo: &str) -> Result<Snapshot, String> {
+        Ok(self.0.clone())
+    }
+    fn check_log(&self, _repo: &str, check: &crate::model::Check) -> Option<String> {
+        (check.log_ref.as_deref() == Some("41"))
+            .then(|| self.1.map(str::to_string))
+            .flatten()
+    }
+}
+
+/// A pull request whose required check `test` failed on its head.
+fn red(number: u64) -> PullRequest {
+    let mut pr = pull(T);
+    pr.number = number;
+    pr.head = format!("h{number}");
+    pr.head_branch = format!("fix/{number}");
+    pr.queue = crate::model::Queue::NotQueued;
+    let mut failed =
+        crate::model::tests::check("test", crate::model::CheckState::Failure, Some(T + 60));
+    failed.log_ref = Some("41".into());
+    failed.duration = Some(300);
+    pr.checks = vec![failed];
+    pr
+}
+
+fn red_config(red: bool) -> RepairConfig {
+    let mut c = config(false);
+    if red {
+        c.model.as_mut().unwrap().cases = vec![
+            crate::model_repair_decide::Case::Conflict,
+            crate::model_repair_decide::Case::RedChecks,
+        ];
+    }
+    c
+}
+
+fn red_pass(
+    pulls: Vec<PullRequest>,
+    apply: bool,
+    repair: &RepairConfig,
+    log: Option<&'static str>,
+) -> (Recording, Outcome) {
+    let exec = Recording::default();
+    let snapshot = Snapshot {
+        repo: "acme/shop".into(),
+        default_branch: "main".into(),
+        pulls,
+        main: MainInput::default(),
+        can_queue: true,
+        warnings: vec![],
+    };
+    let out = run_with(
+        &RedRepo(snapshot, log),
+        &exec,
+        None,
+        &MemoryStore::default(),
+        apply,
+        "acme/shop",
+        LATER,
+        &Config::default(),
+        Some(repair),
+    )
+    .unwrap();
+    (exec, out)
+}
+
+const LOG: &str = "running 12 tests\nerror[E0599]: no method named `run`\n";
+
+#[test]
+fn a_real_red_check_goes_to_the_model_with_its_log_where_opted_in() {
+    let (exec, out) = red_pass(vec![red(5)], true, &red_config(true), Some(LOG));
+    let tasks = exec.model_repairs.borrow();
+    assert_eq!(tasks.len(), 1, "{}", out.report);
+    assert_eq!(tasks[0].case, crate::model_repair_decide::Case::RedChecks);
+    assert_eq!(
+        tasks[0].logs,
+        vec![crate::model_repair_decide::FailedLog {
+            check: "test".into(),
+            log: LOG.into(),
+        }]
+    );
+    assert!(exec.writes.borrow().is_empty(), "{}", out.report);
+    let (exec, out) = red_pass(vec![red(5)], false, &red_config(true), Some(LOG));
+    assert!(exec.model_repairs.borrow().is_empty());
+    assert!(
+        out.report
+            .contains("#5: would repair the failed checks with a model"),
+        "{}",
+        out.report
+    );
+}
+
+/// Whether a hand-off was written for #5.
+fn handed(exec: &Recording) -> bool {
+    exec.writes.borrow().iter().flatten().any(
+        |w| matches!(w, Write::Comment { number: 5, body } if body.contains("lineworker: handed")),
+    )
+}
+
+#[test]
+fn without_the_opt_in_or_without_a_log_a_red_check_goes_to_a_person_as_before() {
+    let (exec, out) = red_pass(vec![red(5)], true, &red_config(false), Some(LOG));
+    assert!(exec.model_repairs.borrow().is_empty(), "{}", out.report);
+    assert!(handed(&exec), "{}", out.report);
+    let (exec, out) = red_pass(vec![red(5)], true, &red_config(true), None);
+    assert!(exec.model_repairs.borrow().is_empty(), "{}", out.report);
+    assert!(handed(&exec), "{}", out.report);
+}
+
+#[test]
+fn an_infrastructure_failure_is_rerun_before_any_model_runs() {
+    let lost = "the runner has received a shutdown signal";
+    let (exec, out) = red_pass(vec![red(5)], true, &red_config(true), Some(lost));
+    assert!(exec.model_repairs.borrow().is_empty(), "{}", out.report);
+    assert!(
+        exec.writes
+            .borrow()
+            .iter()
+            .flatten()
+            .any(|w| matches!(w, Write::Rerun { .. })),
+        "{}",
+        out.report
+    );
+}
+
+#[test]
+fn a_red_head_is_not_repaired_twice_and_the_day_is_shared_with_conflicts() {
+    let mut pushed = red(5);
+    pushed.history.model_repairs.push(ModelRepairRecord {
+        at: T + 2,
+        from_head: "h5".into(),
+        pushed_head: Some("beef".into()),
+        why: None,
+        until: None,
+    });
+    let (exec, out) = red_pass(vec![pushed], true, &red_config(true), Some(LOG));
+    assert!(exec.model_repairs.borrow().is_empty(), "{}", out.report);
+    assert!(exec.writes.borrow().is_empty(), "{}", out.report);
+    let mut failed = red(5);
+    model_run(&mut failed, None, None);
+    let (exec, out) = red_pass(vec![failed], true, &red_config(true), Some(LOG));
+    assert!(exec.model_repairs.borrow().is_empty(), "{}", out.report);
+    assert!(handed(&exec), "{}", out.report);
+    let mut c = red_config(true);
+    c.model.as_mut().unwrap().per_day = 1;
+    let (exec, out) = red_pass(vec![conflict(4), red(5)], true, &c, Some(LOG));
+    assert_eq!(exec.model_repairs.borrow().len(), 1, "{}", out.report);
+    assert!(
+        exec.writes.borrow().iter().flatten().any(
+            |w| matches!(w, Write::Comment { number: 5, body } if body.contains("repairs of the day are spent"))
+        ),
+        "{}",
+        out.report
+    );
+}
+
+/// The hand-off comment of #5.
+fn handoff_body(exec: &Recording) -> String {
+    exec.writes
+        .borrow()
+        .iter()
+        .flatten()
+        .find_map(|w| match w {
+            Write::Comment { number: 5, body } if body.contains("lineworker: handed") => {
+                Some(body.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_red_check_the_model_cannot_take_is_handed_over_with_the_reason() {
+    // No red case: the hand-off says what it always said.
+    let (exec, _) = red_pass(vec![red(5)], true, &red_config(false), Some(LOG));
+    let body = handoff_body(&exec);
+    assert!(body.contains("needs a model"), "{body}");
+    // A model for red checks, and no log to give it.
+    let (exec, _) = red_pass(vec![red(5)], true, &red_config(true), None);
+    let body = handoff_body(&exec);
+    assert!(
+        body.contains("lineworker could not read the failed check's log"),
+        "{body}"
+    );
+    assert!(!body.contains("needs a model"), "{body}");
+    let mut unlinked = red(5);
+    unlinked.checks[0].log_ref = None;
+    let (exec, _) = red_pass(vec![unlinked], true, &red_config(true), Some(LOG));
+    let body = handoff_body(&exec);
+    assert!(
+        body.contains("could not read the failed check's log"),
+        "{body}"
+    );
+    // More failed checks than one prompt holds.
+    let mut many = red(5);
+    for n in 0..crate::model_repair_decide::MAX_FAILED_CHECKS {
+        let mut c = many.checks[0].clone();
+        c.name = format!("job{n}");
+        many.checks.push(c);
+    }
+    let (exec, _) = red_pass(vec![many], true, &red_config(true), Some(LOG));
+    let body = handoff_body(&exec);
+    assert!(
+        body.contains("too many failed checks to repair automatically"),
+        "{body}"
+    );
+}

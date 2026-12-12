@@ -1,10 +1,17 @@
-//! Repairing a conflict with a model: merge the base into the pull request's branch in a clean
-//! [`Workspace`], let the model resolve the conflicting files ([`ModelRunner`]), run the
-//! repository's fast check, and push one merge commit only if it passes and the change keeps to
-//! the allowed paths. The decision to try is
-//! [`crate::model_repair_decide::model_repair_decision`]; this module does the attempt and
-//! writes its one result comment, marked `model-repair from=HEAD pushed=SHA|none` so that later
-//! runs count it, with the usage line of the run.
+//! Repairing with a model, in a clean [`Workspace`], one of two cases
+//! ([`crate::model_repair_decide::Case`]):
+//!
+//! - a conflict: merge the base into the pull request's branch, let the model resolve the
+//!   conflicting files ([`ModelRunner`]), run the repository's fast check, and push one merge
+//!   commit;
+//! - red checks: check out the head (nothing is merged), give the model the end of the failed
+//!   required checks' logs as data, run the fast check, and push one ordinary commit on top of
+//!   the head.
+//!
+//! Either is pushed only if the fast check passes and the change keeps to the allowed paths.
+//! The decision to try is [`crate::model_repair_decide::model_repair_decision`]; this module
+//! does the attempt and writes its one result comment, marked `model-repair [case=red]
+//! from=HEAD pushed=SHA|none` so that later runs count it, with the usage line of the run.
 //!
 //! The model never runs the fast check itself: a shell would run the pull request's code with
 //! the model's credential in its environment. lineworker runs it afterwards, with the cleaned
@@ -15,8 +22,8 @@ use std::time::Duration;
 use crate::act::{Write, Writer};
 use crate::markers::marker;
 use crate::model::Time;
-use crate::model_prompt::{PromptInput, TOOLS, Verdict, conflict_prompt, verdict};
-use crate::model_repair_decide::{Gate, ModelRepairConfig};
+use crate::model_prompt::{PromptInput, TOOLS, Verdict, prompt, verdict};
+use crate::model_repair_decide::{Case, Gate, ModelRepairConfig};
 use crate::model_run::{ModelRun, ModelRunner};
 use crate::model_usage::{
     LIMIT_BACKOFF, Limit, ModelReport, PRICES_UPDATED, estimate, limit_of, model_matches,
@@ -79,13 +86,16 @@ fn model_of(task: &Task) -> Result<&ModelRepairConfig, String> {
 /// What a dry run says it would do: the model, its tools and limits, the size of the prompt
 /// (never its text) and an estimate of the cost.
 pub fn describe(task: &Task) -> String {
+    let what = what(task);
     let Ok(m) = model_of(task) else {
-        return "repair the conflict with a model (not configured)".into();
+        return format!("{what} (not configured)");
     };
-    let template = conflict_prompt(&PromptInput {
+    let template = prompt(&PromptInput {
         base: &task.base,
         branch: &task.branch,
+        case: task.case,
         conflicts: &[],
+        logs: &task.logs,
         diff: "",
         max_diff_bytes: m.max_diff_bytes,
         fast_check: &task.config.fast_check,
@@ -102,12 +112,18 @@ pub fn describe(task: &Task) -> String {
             m.model, m.max_turns
         ),
     };
+    let (data, commit) = match task.case {
+        Case::Conflict => ("the conflict diff".to_string(), "one merge commit"),
+        Case::RedChecks => (
+            format!("the end of the logs of {}", checks(task)),
+            "one commit on the head",
+        ),
+    };
     format!(
-        "repair the conflict with a model: claude -p with {model}, tools {tools}, at most \
-         {turns} turns and {secs} s, a prompt of about {template} bytes plus at most \
-         {diff} bytes of the conflict diff; then the fast check `{check}`, and only if it \
-         passes and every changed path is allowed: claim the branch, push one merge commit and \
-         comment ({cost})",
+        "{what}: claude -p with {model}, tools {tools}, at most {turns} turns and {secs} s, a \
+         prompt of about {template} bytes plus at most {diff} bytes of {data}; then the fast \
+         check `{check}`, and only if it passes and every changed path is allowed: claim the \
+         branch, push {commit} and comment ({cost})",
         model = m.model,
         tools = TOOLS.join(", "),
         turns = m.max_turns,
@@ -117,6 +133,29 @@ pub fn describe(task: &Task) -> String {
     )
 }
 
+/// What the repair of `task` is, for people.
+fn what(task: &Task) -> &'static str {
+    match task.case {
+        Case::Conflict => "repair the conflict with a model",
+        Case::RedChecks => "repair the failed checks with a model",
+    }
+}
+
+/// The failed checks of `task`, quoted.
+fn checks(task: &Task) -> String {
+    // A check's name comes from the pull request's workflow: it cannot break out of its quote.
+    let names: Vec<String> = task
+        .logs
+        .iter()
+        .map(|l| format!("`{}`", l.check.replace('`', "'")))
+        .collect();
+    if names.is_empty() {
+        "the failed checks".into()
+    } else {
+        names.join(", ")
+    }
+}
+
 fn failed(stage: &'static str, why: impl Into<String>) -> ModelOutcome {
     ModelOutcome::Failed {
         stage,
@@ -124,8 +163,9 @@ fn failed(stage: &'static str, why: impl Into<String>) -> ModelOutcome {
     }
 }
 
-/// Up to the model run: checkout, merge, the diff, the conflicting files staged as they are
-/// and sealed. The conflicting files, the diff and the seal.
+/// Up to the model run, in the clean workspace. A conflict: checkout, merge, the diff, the
+/// conflicting files staged as they are and sealed. Red checks: the head checked out and
+/// sealed, nothing merged. The conflicting files (none for red checks), the diff and the seal.
 fn prepare(
     ws: &mut dyn Workspace,
     remote: &Remote,
@@ -133,6 +173,10 @@ fn prepare(
 ) -> Result<(Vec<String>, String, crate::workspace::Seal), ModelOutcome> {
     ws.checkout(remote, &task.branch, &task.head, &task.base)
         .map_err(|e| failed("checkout", e))?;
+    if task.case == Case::RedChecks {
+        let seal = ws.seal().map_err(|e| failed("checkout", e))?;
+        return Ok((vec![], String::new(), seal));
+    }
     let conflicts = ws.merge(&task.base).map_err(|e| failed("merge", e))?;
     if conflicts.is_empty() {
         return Err(failed(
@@ -208,7 +252,7 @@ pub fn run(
         ModelOutcome::Pushed { commit } => Some(commit.clone()),
         _ => None,
     };
-    let what = "repair the conflict with a model";
+    let what = what(task);
     let line = match &a.outcome {
         ModelOutcome::Pushed { commit } => format!(
             "did {what}: pushed {} ({})",
@@ -216,7 +260,7 @@ pub fn run(
             a.files.join(", ")
         ),
         ModelOutcome::Unresolved { .. } => {
-            format!("tried to {what}: the model could not resolve it; nothing was pushed")
+            format!("tried to {what}: the model could not do it; nothing was pushed")
         }
         ModelOutcome::UsageLimit { until, .. } => format!(
             "tried to {what}: the model's usage limit holds model runs until {}; nothing was \
@@ -299,10 +343,12 @@ fn attempt(
         a.outcome = failed("model", "the workspace has no directory to run a model in");
         return a;
     };
-    let prompt = conflict_prompt(&PromptInput {
+    let prompt = prompt(&PromptInput {
         base: &task.base,
         branch: &task.branch,
+        case: task.case,
         conflicts: &conflicts,
+        logs: &task.logs,
         diff: &diff,
         max_diff_bytes: m.max_diff_bytes,
         fast_check: &task.config.fast_check,
@@ -373,7 +419,7 @@ fn attempt(
             return a;
         }
         Verdict::Silent => {
-            a.outcome = failed("model", "the model did not say it resolved the conflict");
+            a.outcome = failed("model", "the model did not say it was done");
             return a;
         }
     }
@@ -432,7 +478,17 @@ fn attempt(
             return a;
         }
     }
-    match ws.conflict_markers(&conflicts) {
+    if task.case == Case::RedChecks && changed.is_empty() {
+        a.outcome = failed("paths", "the model changed nothing");
+        return a;
+    }
+    // Only a conflict leaves markers to check.
+    let left = if conflicts.is_empty() {
+        Ok(vec![])
+    } else {
+        ws.conflict_markers(&conflicts)
+    };
+    match left {
         Ok(left) if left.is_empty() => {}
         Ok(left) => {
             a.outcome = failed(
@@ -455,15 +511,23 @@ fn attempt(
     files.sort();
     files.dedup();
     a.files = files;
-    let message = format!(
-        "Merge branch '{base}' into {branch}\n\nlineworker resolved the conflicts with a model \
-         ({model}); `{check}` passed.\n\nFiles: {files}",
-        base = task.base,
-        branch = task.branch,
-        model = report.model,
-        check = shown(&task.config.fast_check),
-        files = a.files.join(", "),
-    );
+    let (check, files) = (shown(&task.config.fast_check), a.files.join(", "));
+    let message = match task.case {
+        Case::Conflict => format!(
+            "Merge branch '{base}' into {branch}\n\nlineworker resolved the conflicts with a \
+             model ({model}); `{check}` passed.\n\nFiles: {files}",
+            base = task.base,
+            branch = task.branch,
+            model = report.model,
+        ),
+        Case::RedChecks => format!(
+            "Fix the failed checks of {branch}\n\nlineworker fixed what {checks} reported \
+             with a model ({model}); `{check}` passed.\n\nFiles: {files}",
+            branch = task.branch,
+            checks = checks(task).replace('`', ""),
+            model = report.model,
+        ),
+    };
     a.outcome = match push_with_claim(
         ws.as_mut(),
         writer,
@@ -483,7 +547,12 @@ fn attempt(
 /// The one result comment of an attempt.
 pub fn comment(task: &Task, a: &ModelAttempt) -> String {
     let until;
-    let mut fields = vec![("from", task.head.as_str())];
+    // A conflict's marker has no case, as before red checks were built.
+    let mut fields = match task.case {
+        Case::Conflict => vec![],
+        Case::RedChecks => vec![("case", "red")],
+    };
+    fields.push(("from", task.head.as_str()));
     match &a.outcome {
         ModelOutcome::Pushed { commit } => fields.push(("pushed", commit.as_str())),
         ModelOutcome::Unresolved { .. } => {
@@ -511,7 +580,17 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
             .join(", ")
     };
     let check = shown(&task.config.fast_check);
+    let subject = match task.case {
+        Case::Conflict => "the conflict".to_string(),
+        Case::RedChecks => format!("the failed checks {}", checks(task)),
+    };
     let mut what = match &a.outcome {
+        ModelOutcome::Pushed { commit } if task.case == Case::RedChecks => format!(
+            "**lineworker** repaired {subject} with a model: the model changed {files}, and one \
+             commit ({}) was pushed on top of this branch's head after the fast check `{check}` \
+             passed.",
+            short(commit)
+        ),
         ModelOutcome::Pushed { commit } => format!(
             "**lineworker** repaired the conflict with a model: it merged `{}` into this branch, \
              the model resolved {files}, and one merge commit ({}) was pushed after the fast \
@@ -519,13 +598,18 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
             task.base,
             short(commit)
         ),
+        ModelOutcome::Unresolved { why } if task.case == Case::RedChecks => format!(
+            "**lineworker** asked a model to fix {subject}, and it could not: {}. Nothing was \
+             pushed; this needs a person.",
+            scrub(&last_lines(why, 1))
+        ),
         ModelOutcome::Unresolved { why } => format!(
             "**lineworker** asked a model to resolve the conflict in {files}, and it could not: \
              {}. Nothing was pushed; this needs a person.",
             scrub(&last_lines(why, 1))
         ),
         ModelOutcome::UsageLimit { until, read } => format!(
-            "**lineworker** did not repair the conflict: the model's usage limit was reached. No \
+            "**lineworker** did not repair {subject}: the model's usage limit was reached. No \
              model run starts before {}{}. Nothing was pushed.",
             crate::time::utc(*until),
             if *read {
@@ -535,8 +619,8 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
             }
         ),
         ModelOutcome::Failed { stage, why } => format!(
-            "**lineworker** tried to repair the conflict with a model (files: {files}; fast \
-             check `{check}`), and the {stage} failed: {}. Nothing was pushed.",
+            "**lineworker** tried to repair {subject} with a model (files: {files}; fast check \
+             `{check}`), and the {stage} failed: {}. Nothing was pushed.",
             scrub(&last_lines(why, 1))
         ),
         ModelOutcome::Unauthenticated { why } => format!(

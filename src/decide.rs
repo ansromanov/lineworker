@@ -103,6 +103,11 @@ pub enum HandReason {
     /// lineworker cannot fix this itself in this version (unresolved review threads, a missing
     /// code review).
     NoAutomaticFix,
+    /// Red checks with a model: the log of a failed check could not be read (none, empty, or
+    /// a check with no log the forge keeps).
+    LogUnreadable,
+    /// Red checks with a model: more failed checks than one repair takes.
+    TooManyFailures,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -237,7 +237,13 @@ impl LocalGit {
     fn state(&self) -> Result<String, String> {
         let head = self.git_ok(&["rev-parse", "HEAD"], false)?;
         let branch = self.git_ok(&["symbolic-ref", "HEAD"], false)?;
-        let merge = self.git_ok(&["rev-parse", "MERGE_HEAD"], false)?;
+        // A repair of red checks merges nothing: no MERGE_HEAD is a state too.
+        let merge = self.git(&["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], false)?;
+        let merge = if merge.ok {
+            merge.output
+        } else {
+            "no merge\n".into()
+        };
         let config = std::fs::read_to_string(self.dir.join(".git").join("config"))
             .map_err(|e| format!("cannot read the git configuration: {e}"))?;
         Ok(format!("{}{}{}{config}", head, branch, merge))

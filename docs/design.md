@@ -13,9 +13,9 @@ repositories, the notifiers chappe and a generic webhook (or none), the claim of
 comments as state that other accounts cannot forge, state in a GitHub check run, conditional
 requests with `cache_file`, rate-limit backoff, Prometheus metrics, `serve` with a stats page,
 deployment examples, the repair of a conflict in regenerable files without a model (opt-in
-per repository), and the repair of other conflicts with Claude Code headless (opt-in per
-repository; not yet run against a real model). Not built: repair of failing checks with a model,
-and review.
+per repository), and the repair of other conflicts and of failed required checks with Claude
+Code headless (opt-in per repository and per case; not yet run against a real model). Not
+built: review.
 [Known gaps](#known-gaps) lists what a public tool still lacks.
 
 The core depends on no particular merge queue, notifier or review bot. It asks three small
@@ -348,8 +348,8 @@ remote's address and authentication by their values only. GitHub documents
 
 ### Repair with a model
 
-Built for conflicts, opt-in per repository; the red-checks case is not built yet (below). A
-repository adds a `[repository.repair.model]` table to its repair section, and the file has a
+Built for two cases, opt-in per repository: a conflict, and (opted in separately) the failed
+required checks of a head ([Red checks](#red-checks-with-a-model), below). A repository adds a `[repository.repair.model]` table to its repair section, and the file has a
 top-level `[model]` (see [Model access](#model-access)):
 
 ```toml
@@ -365,7 +365,8 @@ fast_check = ["cargo", "check", "--locked"]     # required
 # model = "haiku"            # a run whose result reports another model is a failure
 # max_turns = 20
 # timeout_secs = 900
-# max_diff_bytes = 60000     # of the conflict diff in the prompt; at most 65536
+# cases = ["conflict"]       # what the model repairs; ["conflict", "red"] adds failed checks
+# max_diff_bytes = 60000     # of the conflict diff (or the checks' logs) in the prompt; at most 65536
 # attempts_per_head = 1      # failed runs on one head before the hand-off
 # per_pull_per_day = 2
 # per_day = 5                # on the repository's open pull requests
@@ -414,9 +415,10 @@ spent"). A usage limit holds every model run (below).
 6. Commit the merge, read the default branch again, claim the branch, push (never forced),
    release, as the repair without a model does. A run that hits a usage limit closes the
    process's gate: model repairs planned later in the same pass do not start.
-7. Post one comment, the record: `<!-- lineworker: model-repair from=HEAD pushed=SHA|none
-   [why=unresolved|usage-limit] [until=UNIX] -->`, what was done, the fast check's result (the
-   end of its output, scrubbed like the repair without a model's), and the usage line.
+7. Post one comment, the record: `<!-- lineworker: model-repair [case=red] from=HEAD
+   pushed=SHA|none [why=unresolved|usage-limit] [until=UNIX] -->` (`case=red` only for red
+   checks; a marker without a case is a conflict's), what was done, the fast check's result
+   (the end of its output, scrubbed like the repair without a model's), and the usage line.
 
 **The model does not run the fast check itself.** The issue asked for a tool that runs the
 configured fast check; it is left out on purpose: a shell tool would run the pull request's
@@ -443,10 +445,49 @@ every turn reads 40 thousand tokens (from the cache or not) and writes 2 thousan
 price table in `src/model_usage.rs` (`PRICES`, last updated 2026-11-03; the Haiku cache-read
 price is assumed). It is an estimate, not a bound.
 
-**Not built: red checks.** The second case of the issue: from the failed job's log, read
-through the forge reader and put into the prompt as data with a size cap, the model fixes what
-the log names, and one commit is pushed under the same rules. Review threads and other classes
-stay out. Paths a repository marks as sensitive get a diagnosis only (planned).
+#### Red checks with a model
+
+Only where the repository's `[repository.repair.model]` says `cases = ["conflict", "red"]` (the
+default, `["conflict"]`, keeps an existing configuration as it was). It shares everything with
+the conflict case: the `[model]` access, the limits and their counters (`attempts_per_head`,
+`per_pull_per_day` and `per_day` count the `model-repair` markers of both cases together), the
+usage-limit gate checked before each run, the paths policy, the claim and release, the fresh
+read of the default branch before the push, and the rules for a credential that cannot be read
+or is refused. A head is never repaired twice, whatever the case of the first run.
+
+**Which pull requests.** One that is red (a required check of its head failed) and that
+lineworker would act on by itself (quiet long enough, the default branch not red, no working
+session: a session is told as before). The order with the other flows is kept: a failure of
+the infrastructure gets its one rerun first, without a model; the model is asked only when every
+failed required check is the change's (`model_repair_decision` with `Case::RedChecks`:
+`NotAChangeFailure` otherwise, then the hand-off as before), and never for a fork, the default
+branch or the base, or a head handed to a person in this class.
+
+**The logs.** Planned only for such a head, the end of the log of every failed required check is
+read through the forge's reader (`Forge::check_log`: GitHub Actions' job log, its last 64 KiB).
+When a log cannot be read (a status of another system with no job log, an answer the forge
+refuses, an empty log) or more than three required checks failed, no model runs: the pull
+request goes to a person, and the hand-off says why ("lineworker could not read the failed
+check's log", or "too many failed checks to repair automatically"; `failed_logs` returns a
+`LogProblem`, mapped to the hand-off's reason). Without the red case the hand-off keeps its old
+text (a repair "needs a model, which this version of lineworker does not run"). In the
+prompt the logs are data, between the same `BEGIN DATA` and `END DATA` lines, with the names
+of the failed checks; together they keep at most `max_diff_bytes`, shared among the checks,
+and each keeps its end (where a log says what failed) after a `[truncated: N earlier bytes]`
+marker.
+
+**The attempt.** The workspace checks out the head and merges nothing; the state is sealed as
+for a conflict. The model is told to fix in the code what the logs show, never to weaken, skip
+or delete tests or checks, and to end with the same `RESOLVED` or `UNRESOLVED` line. Then, as
+for a conflict: `fast_check` with the cleaned environment, the seal's state, only the paths that
+differ (none at all is a failure: nothing to push), every one allowed and not denied, no
+symlink and no submodule; exactly those paths are staged and **one ordinary commit** (not a
+merge) is made on top of the head, pushed (never forced) under a claim, and one comment
+records it with `case=red`, the files, the fast check's result and the usage line. lineworker
+runs the fast check, not the model: the model has no shell.
+
+Out of this case: a pull request the queue removed (class "removed"), review threads, and
+paths a repository marks as sensitive (a diagnosis only, planned).
 
 **Checked against real runs** (Claude Code 2.1.322, `haiku`, 2026-12-12; fixtures in
 `src/testdata/claude_result_*.json`, ids replaced). Every flag above, `--max-turns` included,
@@ -856,7 +897,8 @@ the run, and the price is `total_cost_usd` as Claude Code reports it. The metric
 
 ## Trust
 
-- The pull request's text, diff, CI logs and comments are data. The prompts say so, and the tools
+- The pull request's text, diff, CI logs and comments are data. The prompts say so (a red
+  check's log is fenced like a conflict diff and cut to a set size), and the tools
   of a run cannot reach anything beyond the branch (`--restricted`: file tools only, confined to
   the working copy; no shell, no network; the working copy's agent settings, hooks, MCP servers
   and instruction files are not loaded). The model never runs the repository's commands.
