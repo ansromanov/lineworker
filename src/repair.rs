@@ -95,7 +95,8 @@ pub fn describe(task: &Task) -> String {
         "repair the conflict without a model: fetch {branch} and {base} into a clean directory, \
          merge {base} into {branch}, and only if every conflict is in {globs}: take {base}'s \
          side, run `{regen}`, run the fast check `{check}` (each at most {secs} s), then claim \
-         the branch, push one merge commit and comment",
+         the branch, push one merge commit and comment{runner}",
+        runner = crate::repair_job::describe(&c.runner),
         branch = task.branch,
         base = task.base,
         globs = c

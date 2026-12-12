@@ -72,6 +72,9 @@ impl Executor for InProcess<'_> {
     }
 
     fn repair(&self, repo: &str, task: &Task, now: Time) -> Result<Report, String> {
+        if let Some(e) = not_here(task) {
+            return self.once(repo, e);
+        }
         let workspaces = self.workspaces.ok_or("no repair runner is configured")?;
         let remote = self
             .writer
@@ -89,6 +92,9 @@ impl Executor for InProcess<'_> {
     }
 
     fn model_repair(&self, repo: &str, task: &Task, now: Time) -> Result<Report, String> {
+        if let Some(e) = not_here(task) {
+            return self.once(repo, e);
+        }
         let workspaces = self.workspaces.ok_or("no repair runner is configured")?;
         let runner = self.runner.ok_or("no model runner is configured")?;
         // A credential that cannot be read or is refused is the configuration's problem: said
@@ -127,8 +133,20 @@ impl InProcess<'_> {
         }
         Ok(Report {
             pushed: None,
-            line: "left out the repair with a model (a configuration problem reported before)"
-                .into(),
+            line: "left out the repair (a configuration problem reported before)".into(),
         })
+    }
+}
+
+/// The configuration problem of a repair that must not run in this process: its repository
+/// names an isolating runner, which this version cannot start yet (#154). It fails closed:
+/// nothing of the repair runs here, and no attempt is recorded.
+fn not_here(task: &Task) -> Option<String> {
+    match &task.config.runner {
+        crate::repair_job::RepairRunner::Local => None,
+        crate::repair_job::RepairRunner::KubernetesJob(_) => Some(crate::act::config_problem(
+            "the repair names the runner kind \"kubernetes-job\", which this version of \
+             lineworker cannot start yet; nothing of it runs in lineworker's process",
+        )),
     }
 }

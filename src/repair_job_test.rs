@@ -1,0 +1,574 @@
+use serde_json::Value;
+
+use super::*;
+use crate::config::File;
+use crate::model_repair_decide::{Case, FailedLog};
+use crate::repair::Task;
+use crate::workspace::Remote;
+
+const MODEL_KEY: &str = "sk-ant-canary-model-key-0123456789abcdef";
+const FORGE_TOKEN: &str = "ghs_canaryforgetoken0123456789abcdef";
+
+const TOML: &str = r#"
+    [model]
+    api_key_file = "/etc/lineworker/anthropic-key"
+
+    [[repository]]
+    name = "acme/shop"
+    [repository.repair]
+    regenerable = ["Cargo.lock"]
+    regenerate = ["cargo", "generate-lockfile"]
+    fast_check = ["cargo", "check", "--locked"]
+    [repository.repair.model]
+    cases = ["conflict", "red"]
+    [repository.repair.runner]
+    kind = "kubernetes-job"
+    image = "registry.example/acme/shop-repair@sha256:0123"
+    namespace = "lineworker-repair"
+    model_secret = "shop-model"
+    fetch_secret = "shop-fetch"
+
+    [[repository]]
+    name = "acme/web"
+    [repository.repair]
+    regenerable = ["package-lock.json"]
+    regenerate = ["npm", "install", "--package-lock-only"]
+    fast_check = ["npm", "test"]
+    "#;
+
+fn job_config(toml: &str) -> JobConfig {
+    match File::parse(toml)
+        .unwrap()
+        .repair_for("acme/shop")
+        .unwrap()
+        .runner
+    {
+        RepairRunner::KubernetesJob(c) => c,
+        RepairRunner::Local => panic!("not a Kubernetes Job"),
+    }
+}
+
+fn error(toml: &str) -> String {
+    File::parse(toml).unwrap_err()
+}
+
+#[test]
+fn the_runner_is_local_unless_a_repository_names_another() {
+    let file = File::parse(TOML).unwrap();
+    assert_eq!(
+        file.repair_for("acme/web").unwrap().runner,
+        RepairRunner::Local
+    );
+    let explicit = TOML.replace(
+        "fast_check = [\"npm\", \"test\"]",
+        "fast_check = [\"npm\", \"test\"]\n    [repository.repair.runner]\n    kind = \"local\"",
+    );
+    assert_eq!(
+        File::parse(&explicit)
+            .unwrap()
+            .repair_for("acme/web")
+            .unwrap()
+            .runner,
+        RepairRunner::Local
+    );
+}
+
+#[test]
+fn a_kubernetes_job_runner_is_read_with_its_defaults() {
+    let c = job_config(TOML);
+    assert_eq!(c.image, "registry.example/acme/shop-repair@sha256:0123");
+    assert_eq!(c.namespace, "lineworker-repair");
+    assert_eq!(c.model_secret.as_deref(), Some("shop-model"));
+    assert_eq!(c.fetch_secret.as_deref(), Some("shop-fetch"));
+    // Two commands of 600 s, a model run of 900 s, and ten minutes for git and the start.
+    assert_eq!(c.deadline_secs, 600 + 600 + 900 + 600);
+    assert_eq!(
+        (c.cpu.as_str(), c.memory.as_str(), c.work_size.as_str()),
+        ("2", "4Gi", "10Gi")
+    );
+    assert_eq!((c.ttl_secs, c.uid), (600, 65532));
+}
+
+#[test]
+fn a_runner_that_is_mistyped_or_incomplete_is_a_configuration_error() {
+    let cases: &[(&str, &str, &str)] = &[
+        // An unknown kind, an unknown key, a missing kind.
+        (
+            "kind = \"kubernetes-job\"",
+            "kind = \"docker\"",
+            "unknown variant",
+        ),
+        ("fetch_secret", "fetch_secrets", "unknown field"),
+        ("kind = \"kubernetes-job\"\n", "", "kind"),
+        // A Job without an image or a namespace, or with names Kubernetes refuses.
+        (
+            "image = \"registry.example/acme/shop-repair@sha256:0123\"\n",
+            "",
+            "image",
+        ),
+        ("namespace = \"lineworker-repair\"\n", "", "namespace"),
+        (
+            "namespace = \"lineworker-repair\"",
+            "namespace = \"Lineworker_Repair\"",
+            "namespace",
+        ),
+        (
+            "model_secret = \"shop-model\"",
+            "model_secret = \"shop model\"",
+            "model_secret",
+        ),
+        (
+            "fetch_secret = \"shop-fetch\"",
+            "fetch_secret = \"-shop\"",
+            "fetch_secret",
+        ),
+        (
+            "image = \"registry.example/acme/shop-repair@sha256:0123\"",
+            "image = \"registry.example/acme/shop-repair:latest\"",
+            "image",
+        ),
+        (
+            "image = \"registry.example/acme/shop-repair@sha256:0123\"",
+            "image = \"registry.example/acme/shop repair\"",
+            "image",
+        ),
+        // A repair with a model needs the model's Secret.
+        ("model_secret = \"shop-model\"\n", "", "model_secret"),
+        // Limits: a deadline shorter than the commands, a TTL too short to read the result,
+        // root, quantities Kubernetes cannot read.
+        (
+            "fetch_secret = \"shop-fetch\"",
+            "fetch_secret = \"shop-fetch\"\n    deadline_secs = 1000",
+            "deadline_secs",
+        ),
+        (
+            "fetch_secret = \"shop-fetch\"",
+            "fetch_secret = \"shop-fetch\"\n    ttl_secs = 5",
+            "ttl_secs",
+        ),
+        (
+            "fetch_secret = \"shop-fetch\"",
+            "fetch_secret = \"shop-fetch\"\n    uid = 0",
+            "uid",
+        ),
+        (
+            "fetch_secret = \"shop-fetch\"",
+            "fetch_secret = \"shop-fetch\"\n    memory = \"lots\"",
+            "memory",
+        ),
+        (
+            "fetch_secret = \"shop-fetch\"",
+            "fetch_secret = \"shop-fetch\"\n    cpu = \"2 cores\"",
+            "cpu",
+        ),
+    ];
+    for (from, to, says) in cases {
+        assert!(TOML.contains(from), "{from}");
+        let e = error(&TOML.replacen(from, to, 1));
+        assert!(e.contains(says), "{from} -> {to}: {e}");
+    }
+}
+
+#[test]
+fn a_local_runner_takes_no_job_keys_and_a_model_secret_needs_a_model() {
+    let local = TOML.replace("kind = \"kubernetes-job\"", "kind = \"local\"");
+    assert!(
+        error(&local).contains("kubernetes-job"),
+        "{}",
+        error(&local)
+    );
+    let no_model = TOML.replace(
+        "[repository.repair.model]\n    cases = [\"conflict\", \"red\"]\n",
+        "",
+    );
+    assert!(no_model != TOML);
+    let e = error(&no_model);
+    assert!(e.contains("model_secret"), "{e}");
+}
+
+fn task(case: Case) -> Task {
+    let mut config = File::parse(TOML).unwrap().repair_for("acme/shop").unwrap();
+    // A model section as `repair_for` fills it from `[model]`.
+    config.model.as_mut().unwrap().access.api_key_file = Some(MODEL_KEY.into());
+    Task {
+        repo: "acme/shop".into(),
+        number: 42,
+        head: "0123456789abcdef0123456789abcdef01234567".into(),
+        branch: "fix/login".into(),
+        base: "main".into(),
+        default_branch: "main".into(),
+        project: Some("shop".into()),
+        config,
+        case,
+        logs: if case == Case::RedChecks {
+            vec![FailedLog {
+                check: "test".into(),
+                log: "error[E0308]: mismatched types".into(),
+            }]
+        } else {
+            vec![]
+        },
+    }
+}
+
+fn remote() -> Remote {
+    Remote::new("https://github.com/acme/shop.git", Some(FORGE_TOKEN.into()))
+}
+
+fn job(case: Case) -> Value {
+    let t = task(case);
+    let config = match &t.config.runner {
+        RepairRunner::KubernetesJob(c) => c.clone(),
+        RepairRunner::Local => panic!("local"),
+    };
+    let spec = job_task(&t, &remote()).unwrap();
+    manifest(&job_name(&t.repo, t.number, 1_800_000_000), &config, &spec).unwrap()
+}
+
+fn containers(job: &Value) -> Vec<&Value> {
+    let pod = &job["spec"]["template"]["spec"];
+    let mut all: Vec<&Value> = pod["initContainers"].as_array().unwrap().iter().collect();
+    all.extend(pod["containers"].as_array().unwrap());
+    all
+}
+
+fn named<'a>(job: &'a Value, name: &str) -> &'a Value {
+    containers(job)
+        .into_iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("no container {name}"))
+}
+
+fn mounts(container: &Value) -> Vec<String> {
+    container["volumeMounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_job_runs_the_attempt_in_stages_and_only_the_last_one_reports() {
+    let j = job(Case::Conflict);
+    assert_eq!(
+        (j["apiVersion"].as_str(), j["kind"].as_str()),
+        (Some("batch/v1"), Some("Job"))
+    );
+    let names: Vec<&str> = containers(&j)
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["fetch", "model", "commands", "finish"]);
+    for c in containers(&j) {
+        assert_eq!(c["image"], "registry.example/acme/shop-repair@sha256:0123");
+        assert_eq!(c["command"][0], "lineworker");
+        assert_eq!(c["command"][1], "repair-job");
+        assert_eq!(c["command"][2], c["name"]);
+        assert_eq!(c["terminationMessagePolicy"], "FallbackToLogsOnError");
+    }
+    // Without a model there is no model stage.
+    let mut t = task(Case::Conflict);
+    t.config.model = None;
+    let RepairRunner::KubernetesJob(mut config) = t.config.runner.clone() else {
+        panic!("local")
+    };
+    config.model_secret = None;
+    let j = manifest("n", &config, &job_task(&t, &remote()).unwrap()).unwrap();
+    let names: Vec<&str> = containers(&j)
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["fetch", "commands", "finish"]);
+}
+
+#[test]
+fn the_job_gets_no_service_account_token_no_root_no_host_and_bounded_resources() {
+    let j = job(Case::Conflict);
+    let spec = &j["spec"];
+    assert_eq!(spec["backoffLimit"], 0);
+    assert_eq!(spec["activeDeadlineSeconds"], 600 + 600 + 900 + 600);
+    assert_eq!(spec["ttlSecondsAfterFinished"], 600);
+    let pod = &spec["template"]["spec"];
+    assert_eq!(pod["automountServiceAccountToken"], false);
+    assert_eq!(pod["enableServiceLinks"], false);
+    assert_eq!(pod["restartPolicy"], "Never");
+    for key in [
+        "hostNetwork",
+        "hostPID",
+        "hostIPC",
+        "serviceAccountName",
+        "nodeName",
+    ] {
+        assert!(pod.get(key).is_none(), "{key}");
+    }
+    let psc = &pod["securityContext"];
+    assert_eq!(psc["runAsNonRoot"], true);
+    assert_eq!(psc["runAsUser"], 65532);
+    assert_eq!(psc["fsGroup"], 65532);
+    assert_eq!(psc["seccompProfile"]["type"], "RuntimeDefault");
+    for c in containers(&j) {
+        let sc = &c["securityContext"];
+        assert_eq!(sc["runAsNonRoot"], true, "{}", c["name"]);
+        assert_eq!(sc["allowPrivilegeEscalation"], false);
+        assert_eq!(sc["readOnlyRootFilesystem"], true);
+        assert_eq!(sc["privileged"], false);
+        assert_eq!(sc["capabilities"]["drop"][0], "ALL");
+        let r = &c["resources"];
+        assert_eq!(r["limits"]["cpu"], "2");
+        assert_eq!(r["limits"]["memory"], "4Gi");
+        assert_eq!(r["requests"], r["limits"]);
+    }
+    // Every volume is an emptyDir (the working copy's is bounded) or a named Secret: no host
+    // path, no lineworker configuration, no projected service-account token.
+    for v in pod["volumes"].as_array().unwrap() {
+        let keys: Vec<&String> = v
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| *k != "name")
+            .collect();
+        assert!(keys == ["emptyDir"] || keys == ["secret"], "{v}");
+    }
+    let work = pod["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "work")
+        .unwrap();
+    assert_eq!(work["emptyDir"]["sizeLimit"], "10Gi");
+}
+
+#[test]
+fn secrets_are_referenced_by_name_and_mounted_only_where_they_are_needed() {
+    let j = job(Case::Conflict);
+    let pod = &j["spec"]["template"]["spec"];
+    let secret = |name: &str| {
+        pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap()["secret"]
+            .clone()
+    };
+    assert_eq!(secret("model-credential")["secretName"], "shop-model");
+    assert_eq!(secret("fetch-credential")["secretName"], "shop-fetch");
+    // Only the `token` key, read-only, nothing optional.
+    for s in [secret("model-credential"), secret("fetch-credential")] {
+        assert_eq!(s["items"][0]["key"], "token");
+        assert_eq!(s["items"].as_array().unwrap().len(), 1);
+        assert_eq!(s["defaultMode"], 0o440);
+    }
+    assert!(mounts(named(&j, "fetch")).contains(&"fetch-credential".into()));
+    assert!(mounts(named(&j, "model")).contains(&"model-credential".into()));
+    // The stages that run the pull request's code or read what it left hold no credential,
+    // and the commands cannot reach the state the later stage checks.
+    for stage in ["commands", "finish"] {
+        let m = mounts(named(&j, stage));
+        assert!(
+            !m.iter().any(|v| v.ends_with("credential")),
+            "{stage}: {m:?}"
+        );
+    }
+    assert!(!mounts(named(&j, "commands")).contains(&"state".into()));
+    assert!(!mounts(named(&j, "fetch")).contains(&"model-credential".into()));
+    assert!(!mounts(named(&j, "model")).contains(&"fetch-credential".into()));
+    for c in containers(&j) {
+        for m in c["volumeMounts"].as_array().unwrap() {
+            if m["name"].as_str().unwrap().ends_with("credential") {
+                assert_eq!(m["readOnly"], true);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_job_receives_no_credential_and_only_the_allowed_environment() {
+    for case in [Case::Conflict, Case::RedChecks] {
+        let j = job(case);
+        let text = j.to_string();
+        // Neither the forge token (in the remote) nor the model key (in the task's config)
+        // nor their header forms reach the Job; nor lineworker's own environment.
+        for secret in [MODEL_KEY, FORGE_TOKEN, "x-access-token", "Authorization"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        for c in containers(&j) {
+            let env = c["env"].as_array().unwrap();
+            let names: Vec<&str> = env.iter().map(|e| e["name"].as_str().unwrap()).collect();
+            assert_eq!(names, ENV, "{}", c["name"]);
+            for e in env {
+                assert!(e.get("valueFrom").is_none(), "{e}");
+            }
+            assert!(c.get("envFrom").is_none());
+            assert!(c.get("args").is_none());
+        }
+    }
+}
+
+#[test]
+fn the_task_carries_what_the_stages_need_and_no_credential() {
+    let t = task(Case::RedChecks);
+    let spec = job_task(&t, &remote()).unwrap();
+    assert_eq!(spec.version, TASK_VERSION);
+    assert_eq!(spec.url, "https://github.com/acme/shop.git");
+    assert_eq!(
+        (spec.number, spec.branch.as_str(), spec.base.as_str()),
+        (42, "fix/login", "main")
+    );
+    assert_eq!(spec.case, Case::RedChecks);
+    assert_eq!(spec.fast_check, ["cargo", "check", "--locked"]);
+    assert_eq!(spec.logs[0].check, "test");
+    let m = spec.model.as_ref().unwrap();
+    assert_eq!(
+        (m.model.as_str(), m.credential_var.as_str()),
+        ("haiku", "ANTHROPIC_API_KEY")
+    );
+    let text = serde_json::to_string(&spec).unwrap();
+    assert!(
+        !text.contains(MODEL_KEY) && !text.contains(FORGE_TOKEN),
+        "{text}"
+    );
+    // The task reads back as written (the stages parse it).
+    let back: JobTask = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, spec);
+}
+
+#[test]
+fn a_remote_with_credentials_in_its_address_or_a_task_too_large_is_refused() {
+    let t = task(Case::Conflict);
+    let leaky = Remote::new("https://x-access-token:abc@github.com/acme/shop.git", None);
+    assert!(job_task(&t, &leaky).unwrap_err().contains("credentials"));
+    let mut big = task(Case::RedChecks);
+    big.logs[0].log = "x".repeat(MAX_TASK_BYTES);
+    let spec = job_task(&big, &remote()).unwrap();
+    let RepairRunner::KubernetesJob(config) = big.config.runner.clone() else {
+        panic!("local")
+    };
+    assert!(
+        manifest("n", &config, &spec)
+            .unwrap_err()
+            .contains("too large")
+    );
+}
+
+#[test]
+fn a_job_name_is_a_kubernetes_name_unique_per_attempt() {
+    let a = job_name("acme/shop", 42, 1_800_000_000);
+    let b = job_name("acme/shop", 42, 1_800_000_001);
+    let c = job_name("acme/web", 42, 1_800_000_000);
+    assert!(a != b && a != c);
+    for n in [
+        &a,
+        &b,
+        &c,
+        &job_name("A-Very_Long/Name.With.Dots", u64::MAX, i64::MAX),
+    ] {
+        assert!(n.len() <= 63, "{n}");
+        assert!(n.starts_with("lineworker-repair-"), "{n}");
+        assert!(
+            n.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+            "{n}"
+        );
+        assert!(!n.ends_with('-'));
+    }
+    // The repository and the pull request are in annotations, for people.
+    let j = job(Case::Conflict);
+    let ann = &j["metadata"]["annotations"];
+    assert_eq!(ann["lineworker/repository"], "acme/shop");
+    assert_eq!(ann["lineworker/pull"], "42");
+    assert_eq!(j["metadata"]["namespace"], "lineworker-repair");
+    assert_eq!(
+        j["metadata"]["labels"]["app.kubernetes.io/managed-by"],
+        "lineworker"
+    );
+}
+
+/// Workspaces that must never be opened: nothing of a repair may run in this process.
+struct NoWorkspaces;
+
+impl crate::workspace::Workspaces for NoWorkspaces {
+    fn open(&self) -> Result<Box<dyn crate::workspace::Workspace>, String> {
+        panic!("a repair with an isolating runner opened a workspace in-process");
+    }
+}
+
+/// A model runner that must never run, nor even read its credential.
+struct NoModel;
+
+impl crate::model_run::ModelRunner for NoModel {
+    fn ready(&self) -> Result<(), String> {
+        panic!("a repair with an isolating runner read the model credential in-process");
+    }
+    fn run(
+        &self,
+        _run: &crate::model_run::ModelRun<'_>,
+    ) -> Result<crate::model_usage::ModelReport, String> {
+        panic!("a repair with an isolating runner ran the model in-process");
+    }
+}
+
+#[derive(Default)]
+struct Writes(std::cell::RefCell<Vec<crate::act::Write>>);
+
+impl crate::act::Writer for Writes {
+    fn write(&self, _repo: &str, write: &crate::act::Write) -> Result<(), String> {
+        self.0.borrow_mut().push(write.clone());
+        Ok(())
+    }
+    fn can_rerun(&self) -> bool {
+        false
+    }
+    fn git_remote(&self, _repo: &str) -> Option<Remote> {
+        Some(remote())
+    }
+}
+
+#[test]
+fn with_an_isolating_runner_no_command_and_no_model_runs_in_process() {
+    use crate::executor::Executor;
+    let writer = Writes::default();
+    let reported = crate::store::Reported::new();
+    let executor = crate::executor::InProcess {
+        writer: &writer,
+        notifier: None,
+        reported: &reported,
+        workspaces: Some(&NoWorkspaces),
+        runner: Some(&NoModel),
+    };
+    let t = task(Case::Conflict);
+    // Until this version can start a Job, the repair fails closed: a configuration problem,
+    // said once per repository, never a fallback to this process.
+    let e = executor.repair("acme/shop", &t, 1_800_000_000).unwrap_err();
+    assert!(
+        e.starts_with(crate::act::CONFIG) && e.contains("kubernetes-job"),
+        "{e}"
+    );
+    let again = executor.repair("acme/shop", &t, 1_800_000_000).unwrap();
+    assert!(again.pushed.is_none());
+    assert!(again.line.starts_with("left out "), "{}", again.line);
+    let quiet = executor
+        .model_repair("acme/shop", &t, 1_800_000_000)
+        .unwrap();
+    assert!(quiet.line.starts_with("left out "), "{}", quiet.line);
+    // Nothing recorded, nothing handed over: no attempt was spent.
+    assert!(writer.0.borrow().is_empty(), "{:?}", writer.0.borrow());
+}
+
+#[test]
+fn a_dry_run_says_where_the_repair_would_run() {
+    let t = task(Case::Conflict);
+    for line in [
+        crate::repair::describe(&t),
+        crate::model_repair::describe(&t),
+    ] {
+        assert!(
+            line.contains("Kubernetes Job") && line.contains("cannot start"),
+            "{line}"
+        );
+    }
+    let mut local = t.clone();
+    local.config.runner = RepairRunner::Local;
+    assert!(!crate::repair::describe(&local).contains("Kubernetes"));
+}

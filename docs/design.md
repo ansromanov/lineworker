@@ -307,7 +307,7 @@ fast_check = ["cargo", "check", "--locked"]     # argv; a repair is pushed only 
 # allow_gitea = false     # Gitea: off until a repair's push is verified there
 ```
 
-**`regenerate` and `fast_check` run code from the pull request as the lineworker user; enable repair only for repositories whose same-repository pull requests you trust, and run lineworker with only the secrets it needs; an isolating runner is future work ([#154](https://github.com/ansromanov/lineworker/issues/154)).** The commands get no token in their environment and an empty home, but a process of the same user can still read files by absolute path (a mounted token file, for example); only an isolating runner (a container, a separate user, a VM) removes that. Pull requests from forks are never repaired.
+**`regenerate` and `fast_check` run code from the pull request as the lineworker user; enable repair only for repositories whose same-repository pull requests you trust, and run lineworker with only the secrets it needs. An isolating runner, a Kubernetes Job per attempt, is designed and can be configured, but this version cannot start it yet ([An isolated runner](#an-isolated-runner-kubernetes-job), [#154](https://github.com/ansromanov/lineworker/issues/154)).** The commands get no token in their environment and an empty home, but a process of the same user can still read files by absolute path (a mounted token file, for example); only an isolating runner (a container, a separate user, a VM) removes that. Pull requests from forks are never repaired.
 
 Without the section nothing changes: a conflict is handed to a person as before. With it, a
 conflict that lineworker would act on (quiet long enough, the default branch not red, no working
@@ -377,8 +377,10 @@ effort. A process that leaves its group (with `setsid`, for example) survives th
 keeps the command's output pipe open, the run still ends (the output is read for at most two
 seconds more), but the thread that reads that pipe stays blocked until the process closes it, so
 each such escape leaks one thread for the life of lineworker. This is an accepted limit of the same
-kind. The remedy is an isolating runner
-([#154](https://github.com/ansromanov/lineworker/issues/154)).
+kind. The remedy is an isolating runner: in a Job, the stage that runs the commands has no
+credential mounted and its processes end with its container
+([An isolated runner](#an-isolated-runner-kubernetes-job); not runnable yet,
+[#154](https://github.com/ansromanov/lineworker/issues/154)).
 
 Before the push the repository's default branch is read again (the plan's read is also kept in the
 task): if it is now the pull request's branch, or cannot be read, nothing is pushed. A change of
@@ -559,6 +561,148 @@ model; a phrase alone may be the pull request's text echoed) is a problem of the
 commented or handed over, and no attempt is spent; the first
 pass of a process reports `config: the model cannot run: …` and fails, later passes say "a
 configuration problem reported before" quietly.
+
+### An isolated runner (Kubernetes Job)
+
+**Status: designed, configurable and checked at start; not runnable yet
+([#154](https://github.com/ansromanov/lineworker/issues/154)).** This version builds the Job's
+manifest and its task (`src/repair_job.rs`, pure) but cannot start a Job, run its stages or
+read its result. A repository that names this runner fails closed: its repair is a configuration
+problem (said once per repository and process, as an unreadable model credential is), nothing
+of it runs in lineworker's process, no attempt is recorded and nothing is handed over. A dry run
+says so. Without the table the repair runs in lineworker's process, as before.
+
+By default a repair runs the pull request's code (the regeneration and the fast check) as
+lineworker's own user (see the residual risk above). A repository can name a Kubernetes Job per
+attempt instead, in its repair section:
+
+```toml
+[repository.repair.runner]
+kind = "kubernetes-job"           # or "local", the default without this table
+image = "registry.example/acme/shop-repair@sha256:…" # the repository's CI toolchain, git, claude, lineworker
+namespace = "lineworker-repair"
+model_secret = "shop-repair-model" # a Secret with the key `token`; required with [repository.repair.model]
+# fetch_secret = "shop-repair-read" # a Secret with the key `token` that can read a private repository
+# deadline_secs = …                # the whole Job; default: 2 × timeout_secs + the model's timeout_secs + 600
+# cpu = "2"                        # limits, and the same requests
+# memory = "4Gi"
+# work_size = "10Gi"               # the working copy's emptyDir
+# ttl_secs = 600                   # a finished Job is deleted after this (at least 60)
+# uid = 65532                      # the user and group of the Job, never 0
+```
+
+The configuration is checked at start: an unknown kind or key, a missing image or namespace, an
+image tagged `latest`, names Kubernetes refuses, a model repair without `model_secret` (or a
+`model_secret` without one), a deadline not longer than the commands and the model may take,
+`uid = 0`, a TTL below 60 seconds, or a quantity Kubernetes cannot read is an error; `kind =
+"local"` takes no other key.
+
+**What runs in the Job: the whole attempt, not single commands.** Running only the repository's
+commands in a Job while lineworker keeps the working copy would need a volume both pods mount at
+once (a ReadWriteMany volume, or lineworker on the same node), for every attempt; the working
+copy would also cross the boundary twice. Instead the Job clones the branch itself and runs the
+attempt through a subcommand of the same binary, `lineworker repair-job <stage>`, one container
+per stage in one pod. The stages are init containers, so they run one after another, and each
+mounts only what it needs:
+
+| Stage | Runs | Mounts | Credential |
+|-------|------|--------|------------|
+| `fetch` | clone the branch and the base, check the head, merge, take the base's side (no regeneration), seal | `work`, `state` | `fetch_secret`, if set |
+| `model` | only with a model: Claude Code as today (`--restricted`, no shell), the prompt built in the Job | `work`, `state` | `model_secret` |
+| `commands` | `regenerate`, `fast_check`: **the pull request's code** | `work`, `out` | none |
+| `finish` | check the seal and the paths as today, commit, write the result | `work`, `state` and `out` read-only | none |
+
+`work` is the working copy (an emptyDir with `work_size` as its limit), `state` the seal and the
+model's report (the commands never see it), `out` the commands' results; every stage also has a
+scratch emptyDir of its own for its home and temporary files, so the model's home is never the
+commands' home. A credential is a file of a Secret volume with only its `token` key, mounted
+read-only (mode 0440) into the one stage that needs it, at `/var/run/lineworker/fetch` or
+`/var/run/lineworker/model`; it is never an environment variable, an argument or part of the
+task. The stage that runs the pull request's code has none: unlike in lineworker's process, it
+cannot read a credential by its path, because none is mounted in its container, and when it
+ends, every process it started ends with its container.
+
+**The Job never pushes.** lineworker keeps its push: the forge token never reaches the Job, and a
+repository that is public needs no credential in the Job but the model's. The `finish` stage
+prints one result line (the outcome, the fast check's status and the end of its output, the
+model's report as Claude Code wrote it, and a `git bundle` of the commit); lineworker reads the
+`finish` container's log with a byte limit, imports the bundle into its own working copy (fetched
+and merged as today; nothing from the Job runs there), and checks everything again before it
+pushes: the commit's parents (the head, and the base for a merge), and the paths that differ from
+its own resolved merge against `regenerable` or the model's path policy, symlinks, submodules
+and conflict markers. Then it commits that tree under its own message and author, reads the
+default branch again, claims, pushes (never forced), releases and comments, as today. So the
+claim stays right before the push, and nothing the Job made reaches the branch unchecked. The
+fast check's verdict is the pull request's code's own, as it is today; the checks after it are
+lineworker's.
+
+**The task** (`JobTask`, version 1) is JSON in the variable `LINEWORKER_TASK`, at most 120 KiB:
+the repository, the pull request's number, the remote's address (refused if it holds
+credentials), the branch, the head, the base, the case, `regenerable`, `regenerate`,
+`fast_check`, `timeout_secs`, the model's limits and path policy and the name of the variable its
+credential goes in, and the failed checks' logs for red checks. Every stage gets exactly
+`LINEWORKER_TASK`, `HOME` and `TMPDIR`; `enableServiceLinks` is off, so the namespace's service
+variables are not added either. A stage refuses a task of another version.
+
+**The pod**: no service-account token (`automountServiceAccountToken: false`), `runAsNonRoot`
+with `uid` as its user, group and `fsGroup`, the runtime's default seccomp profile, every
+container without privilege escalation, with all capabilities dropped and a read-only root file
+system (only the emptyDirs are writable), no host network, process namespace or path, CPU and
+memory limits equal to the requests, `restartPolicy: Never`, `backoffLimit: 0` (a failed attempt
+is not retried by Kubernetes), `activeDeadlineSeconds` and `ttlSecondsAfterFinished`. The Job is
+named `lineworker-repair-<tag of the repository>-<number>-<time>` (hexadecimal) and annotated
+with the repository, the pull request and the head.
+
+**Failure modes.** An attempt that fails the ordinary way (a conflict outside `regenerable`, a
+failed check, a path the policy refuses) ends `finish` normally with that outcome, recorded as
+today. A stage that crashes, runs out of memory or its emptyDir, or a Job past its deadline is a
+failed attempt at that stage (`why` from the pod's status and the container's termination
+message, at most 4 KiB, scrubbed like a check's output); a result line that is missing, larger
+than its limit or not of the task's version is a failed attempt too. A Job that cannot be
+created (the API refuses, a quota) is not the pull request's problem: no attempt is recorded.
+lineworker deletes the Job once it has read it; the TTL is the backstop.
+
+**What the deployment provides**: the namespace; the image of each repository (its CI image with
+`git`, `claude` and the `lineworker` binary of the same version as the controller, ideally pinned
+by digest); the Secrets; the controller's RBAC in that namespace only (create, get and delete
+Jobs; get and list Pods; get `pods/log`); and a NetworkPolicy. **The network is the deployment's
+concern**: a pod-level policy cannot tell the stages apart, so the Job's egress is what its
+stages need together (the forge, the model's API, the package registries of the fast check). Deny
+everything else, in particular the Kubernetes API server, the cloud metadata address
+(`169.254.169.254`) and the cluster's other services:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: lineworker-repair, namespace: lineworker-repair}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: lineworker-repair}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+      to: [{namespaceSelector: {}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+    - ports: [{port: 443, protocol: TCP}]
+      to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]}}]
+```
+
+**What a Job does not isolate.** Without a NetworkPolicy the pull request's code can reach the
+cluster's network, and with one it can still reach whatever the policy allows (the registries,
+the forge); it holds no credential to use there. It can change the working copy, and so what
+`finish` commits, the fast check's verdict and the end of its output; lineworker checks the
+commit, not the verdict. The model stage holds the model's credential while it reads the pull
+request's text, as today (no shell, no network tools). The image is trusted: whoever can push it
+runs code next to the model's credential. The Kubernetes node and its runtime are the boundary;
+a container escape is out of scope.
+
+**Not verified yet**: everything past the manifest. No Job was started against a real cluster;
+the stages, the result line, its log limit and the import of the bundle are not built. Planned in
+this order: the `repair-job` stages and an example image; then the in-cluster client (the
+existing HTTP stack, behind a `JobApi` trait with a fake) and the controller's flow.
+
+**Open question**: how a private repository's read credential is minted. A long-lived
+fine-grained token with read access to that one repository in `fetch_secret` works today; a
+GitHub App installation token per attempt would expire on its own but needs lineworker to write a
+Secret per Job (RBAC to create Secrets in the namespace).
 
 ### Review (optional)
 
@@ -954,7 +1098,11 @@ the run, and the price is `total_cost_usd` as Claude Code reports it. The metric
 - The repository's commands of a repair (regeneration, the fast check) are lineworker's
   configuration, but they run the pull request's code: they get no token.
 - A run gets no other secret and, where the runner allows it, network access only to the forge,
-  the model API and the package registries the fast check needs.
+  the model API and the package registries the fast check needs. In lineworker's process that is
+  not enforced (the residual risk of [Repair without a model](#repair-without-a-model)); in a
+  Kubernetes Job the commands' stage holds no credential and the network is limited by the
+  deployment's NetworkPolicy ([An isolated runner](#an-isolated-runner-kubernetes-job), not
+  runnable yet).
 
 ## Model access
 
@@ -1001,8 +1149,9 @@ and no shares of a subscription's five-hour and weekly limits
 ([#153](https://github.com/ansromanov/lineworker/issues/153)); a usage-limit reset seen in one
 repository holds the others only within one process. The model and the fast check run as
 lineworker's own user, in its working copy, with no isolation beyond Claude Code's
-`--restricted` mode and the scrubbed environment
-([#154](https://github.com/ansromanov/lineworker/issues/154)). Repair on Gitea is
+`--restricted` mode and the scrubbed environment; a Kubernetes Job per attempt is designed and
+configurable, not runnable yet ([An isolated runner](#an-isolated-runner-kubernetes-job),
+[#154](https://github.com/ansromanov/lineworker/issues/154)). Repair on Gitea is
 off until verified (`allow_gitea`). The report of `scan` and `run` does not know a repository's
 repair settings: for a second attempt on a head it says "would hand it to a person (a repair from
 this head did not fix it)" while the plan line below it says "would repair the conflict"; the

@@ -43,6 +43,7 @@ pub mod notify;
 pub mod pass;
 pub mod repair;
 pub mod repair_decide;
+pub mod repair_job;
 pub mod retry;
 pub mod scan;
 pub mod serve;

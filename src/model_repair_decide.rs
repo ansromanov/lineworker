@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::classify::Class;
 use crate::model::{CheckState, PullRequest, Time};
@@ -27,7 +27,7 @@ pub const DEFAULT_DENY: &[&str] = &[".github/", "**/*.pem", "**/.env*"];
 
 /// What a model may repair: a conflict (`"conflict"`), or the failed required checks of a
 /// pull request's head (`"red"`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Case {
     #[serde(rename = "conflict")]
     Conflict,
@@ -68,7 +68,7 @@ impl LogProblem {
 }
 
 /// The end of the log of one failed required check, as the forge gave it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FailedLog {
     pub check: String,
     pub log: String,
