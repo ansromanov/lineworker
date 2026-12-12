@@ -322,6 +322,11 @@ impl<H: Http> Notifier for Chappe<H> {
         }
     }
 
+    /// chappe reads the standard lock comment from the forge.
+    fn lock_marker(&self) -> &'static str {
+        "agent-lock"
+    }
+
     fn hold(&self, project: &str, branch: &str, issue: &str, name: &str) -> Result<String, String> {
         self.register(
             project,

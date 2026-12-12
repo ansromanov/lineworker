@@ -639,3 +639,9 @@ fn a_file_error_names_what_the_file_holds() {
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_dir(&dir).unwrap();
 }
+
+#[test]
+fn a_claim_on_a_chappe_repository_is_the_standard_lock() {
+    let fake = Fake::answering(&[]);
+    assert_eq!(Chappe::new(&fake).lock_marker(), "agent-lock");
+}

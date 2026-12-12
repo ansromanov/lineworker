@@ -66,6 +66,11 @@ impl Notifier for Bus {
         Ok("steward-9".into())
     }
 
+    /// Like chappe, it reads the standard lock form.
+    fn lock_marker(&self) -> &'static str {
+        "agent-lock"
+    }
+
     fn leave(&self, handle: &str) -> Result<(), String> {
         self.calls.borrow_mut().push(format!("leave {handle}"));
         Ok(())

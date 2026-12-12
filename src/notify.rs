@@ -1,7 +1,7 @@
 //! Telling people, through a notifier: the author's working session first, the owner when
-//! lineworker gives up. The only notifier is [chappe](https://github.com/ansromanov/chappe)
-//! (see [`crate::chappe`]); without one configured the notifier is `none` and lineworker works
-//! alone, writing only to the forge.
+//! lineworker gives up. A notifier is an optional adapter: [chappe](https://github.com/ansromanov/chappe)
+//! (see [`crate::chappe`]) or a generic webhook (see [`crate::webhook`]); without one configured
+//! the notifier is `none` and lineworker works alone, writing only to the forge.
 //!
 //! The decisions stay pure: [`crate::act::plan`] says what to tell as a [`Notice`], and a
 //! [`Notifier`] sends it, so tests use a fake.
@@ -107,6 +107,13 @@ pub trait Notifier {
     /// Sends a notice.
     fn notice(&self, notice: &Notice) -> Result<Sent, String>;
 
+    /// The first word of the marker of a claim comment (`<!-- {word}: claimed -->`) on a
+    /// repository this notifier knows: lineworker's own unless the notifier reads another
+    /// lock form from the forge (chappe reads `agent-lock`).
+    fn lock_marker(&self) -> &'static str {
+        "lineworker"
+    }
+
     /// Registers lineworker on `branch` of `project` while it changes the branch, so that the
     /// notifier's board shows who holds it; the handle to [`Notifier::leave`] with.
     fn hold(
@@ -147,6 +154,10 @@ impl Notifier for Counted<'_> {
         };
         crate::metrics::notification(self.name, outcome);
         sent
+    }
+
+    fn lock_marker(&self) -> &'static str {
+        self.inner.lock_marker()
     }
 
     fn hold(&self, project: &str, branch: &str, issue: &str, name: &str) -> Result<String, String> {
