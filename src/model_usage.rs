@@ -36,6 +36,8 @@ pub struct ModelReport {
     pub result: String,
     pub turns: u32,
     pub duration_ms: u64,
+    /// Time spent waiting on the API (`duration_api_ms`): 0 when no request reached a model.
+    pub api_ms: u64,
     /// The list-price equivalent Claude Code reports.
     pub cost_usd: f64,
     pub usage: Usage,
@@ -78,6 +80,7 @@ pub fn parse_report(stdout: &str) -> Result<ModelReport, String> {
         result: text("result"),
         turns: u64_of(&v, "num_turns").try_into().unwrap_or(u32::MAX),
         duration_ms: u64_of(&v, "duration_ms"),
+        api_ms: u64_of(&v, "duration_api_ms"),
         cost_usd: v
             .get("total_cost_usd")
             .and_then(Value::as_f64)
@@ -114,7 +117,8 @@ pub fn parse_report(stdout: &str) -> Result<ModelReport, String> {
 
 /// What an answer that failed on its login says (lower case): Claude Code 2.1.322 answers an
 /// expired login with "Failed to authenticate: OAuth session expired …" (the fixture
-/// `src/testdata/claude_result_auth_error.json`); a bad key with "Invalid API key"; the API
+/// `src/testdata/claude_result_auth_error.json`), no login at all with "Not logged in · Please
+/// run /login" (`claude_result_not_logged_in.json`); a bad key with "Invalid API key"; the API
 /// with a 401 `authentication_error`.
 pub const AUTH_FAILURES: [&str; 7] = [
     "failed to authenticate",
@@ -127,10 +131,15 @@ pub const AUTH_FAILURES: [&str; 7] = [
 ];
 
 /// Whether the run failed because its credential was refused: a problem of the configuration,
-/// not of the pull request.
+/// not of the pull request. The answer's text may echo the pull request, so a phrase alone is
+/// not enough: the run must also have reached no model. A refused login in Claude Code 2.1.322
+/// reports `duration_api_ms` 0, an empty `modelUsage` and no tokens (its `num_turns` is 1 and
+/// `api_error_status` null, so neither tells).
 pub fn auth_failure(report: &ModelReport) -> bool {
+    let reached_no_model =
+        report.api_ms == 0 && report.usage.total() == 0 && report.model.is_empty();
     let text = report.result.to_lowercase();
-    report.is_error && AUTH_FAILURES.iter().any(|p| text.contains(p))
+    report.is_error && reached_no_model && AUTH_FAILURES.iter().any(|p| text.contains(p))
 }
 
 /// The usage limit a failed run reports, if it is one. Claude Code says either
@@ -212,8 +221,9 @@ pub const PRICES_UPDATED: &str = "2026-11-03";
 
 /// The list prices of the current model of each family (Haiku 5.5, Sonnet 5.5, Opus 5.5,
 /// Fable 5.2), last updated [`PRICES_UPDATED`]. Used only for a dry run's estimate; the usage
-/// line shows the cost Claude Code reports. Haiku 5.5's cache-read price was not in the source:
-/// a tenth of its input price is assumed.
+/// line shows the cost Claude Code reports. Haiku 5.5's cache-read price was not in the source;
+/// a tenth of its input price reproduces the cost of real runs exactly (with cache writes at
+/// twice the input price), see `the_haiku_prices_reproduce_the_real_costs`.
 pub const PRICES: &[(&str, Price)] = &[
     (
         "haiku",

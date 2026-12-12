@@ -219,3 +219,84 @@ fn an_authentication_failure_is_told_from_other_errors() {
     };
     assert!(!auth_failure(&fine));
 }
+
+/// Real results of `claude -p --output-format json --model haiku` (Claude Code 2.1.322), ids
+/// replaced: a conflict resolved in three turns, and one the model declined in two.
+#[test]
+fn real_successful_results_are_read_with_the_full_model_id_and_their_cost() {
+    let ok = parse_report(include_str!("testdata/claude_result_ok.json")).unwrap();
+    assert!(!ok.is_error);
+    assert_eq!(ok.subtype, "success");
+    assert_eq!(ok.model, "claude-haiku-5-5");
+    assert!(model_matches("haiku", &ok.model));
+    assert!(!model_matches("sonnet", &ok.model));
+    assert_eq!((ok.turns, ok.cost_usd), (3, 0.0012344));
+    assert_eq!(
+        ok.usage,
+        Usage {
+            input: 6,
+            output: 613,
+            cache_read: 17770,
+            cache_write: 3748,
+        }
+    );
+    assert!(ok.api_ms > 0);
+    assert!(ok.result.ends_with("LINEWORKER: RESOLVED"), "{}", ok.result);
+    assert!(!auth_failure(&ok));
+    let declined = parse_report(include_str!("testdata/claude_result_unresolved.json")).unwrap();
+    assert_eq!(
+        (declined.model.as_str(), declined.turns),
+        ("claude-haiku-5-5", 2)
+    );
+    assert!(declined.result.contains("LINEWORKER: UNRESOLVED"));
+}
+
+/// The real costs follow the price table: input, output and cache reads at [`PRICES`], cache
+/// writes (Claude Code writes a one-hour cache) at twice the input price.
+#[test]
+fn the_haiku_prices_reproduce_the_real_costs() {
+    let p = price("claude-haiku-5-5").unwrap();
+    for fixture in [
+        include_str!("testdata/claude_result_ok.json"),
+        include_str!("testdata/claude_result_unresolved.json"),
+    ] {
+        let r = parse_report(fixture).unwrap();
+        let u = r.usage;
+        let cost = (u.input as f64 * p.input
+            + u.output as f64 * p.output
+            + u.cache_read as f64 * p.cache_read
+            + u.cache_write as f64 * p.input * 2.0)
+            / 1e6;
+        assert!((cost - r.cost_usd).abs() < 1e-9, "{cost} vs {}", r.cost_usd);
+    }
+}
+
+#[test]
+fn an_authentication_failure_needs_a_run_that_reached_no_model() {
+    for fixture in [
+        include_str!("testdata/claude_result_auth_error.json"),
+        include_str!("testdata/claude_result_not_logged_in.json"),
+    ] {
+        let r = parse_report(fixture).unwrap();
+        assert_eq!((r.api_ms, r.usage.total(), r.model.as_str()), (0, 0, ""));
+        assert!(auth_failure(&r), "{}", r.result);
+    }
+    // A run that took turns and used tokens, whose error text echoes a login phrase (text from
+    // the pull request, say), is not a configuration problem.
+    let mut echoed = parse_report(include_str!("testdata/claude_result_ok.json")).unwrap();
+    for text in [
+        "Failed to authenticate: OAuth session expired",
+        "Invalid API key · Please run /login",
+        "API Error: 401 authentication_error",
+    ] {
+        echoed.is_error = true;
+        echoed.result = text.into();
+        assert!(!auth_failure(&echoed), "{text}");
+        let mut no_tokens = echoed.clone();
+        no_tokens.usage = Usage::default();
+        no_tokens.model.clear();
+        assert!(!auth_failure(&no_tokens), "api time alone: {text}");
+        no_tokens.api_ms = 0;
+        assert!(auth_failure(&no_tokens), "{text}");
+    }
+}
