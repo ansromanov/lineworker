@@ -448,18 +448,29 @@ through the forge reader and put into the prompt as data with a size cap, the mo
 the log names, and one commit is pushed under the same rules. Review threads and other classes
 stay out. Paths a repository marks as sensitive get a diagnosis only (planned).
 
-**Not verified against a real model.** Every test uses a fake runner (and one a stand-in
-`claude` script). One real `claude -p` run (Claude Code 2.1.322) with every flag above and the
-prompt on standard input was accepted by the command line (an unknown option is refused before
-anything runs, so all of these, `--max-turns` included, are known) but did not reach a model:
-its login had expired. Its result is the fixture `src/testdata/claude_result_auth_error.json`
-(an error with `subtype` "success", no `modelUsage`). The fields of a successful run
-(`modelUsage`, the model's name, `total_cost_usd`) and the text of a usage limit are still the
-documented ones, not captured.
+**Checked against real runs** (Claude Code 2.1.322, `haiku`, 2026-12-12; fixtures in
+`src/testdata/claude_result_*.json`, ids replaced). Every flag above, `--max-turns` included,
+and the prompt on standard input are accepted (an unknown option is refused before anything
+runs). A result is one JSON object: `modelUsage` is keyed by the full model id
+(`claude-haiku-5-5`, which the alias `haiku` matches), with `inputTokens`, `outputTokens`,
+`cacheReadInputTokens`, `cacheCreationInputTokens` and `costUSD`; `total_cost_usd`,
+`num_turns`, `duration_api_ms` and `result` are as read. A conflict two sides can both keep was
+resolved in three turns with no marker left and a passing check ($0.0012); a contradictory one
+was declined with `LINEWORKER: UNRESOLVED` ($0.0011). Haiku's costs follow the price table with
+cache reads at $0.01 per million tokens and cache writes (one-hour) at twice the input price. A
+failed login is an error with `subtype` "success", `duration_api_ms` 0 and no `modelUsage`.
+
+**The child's login.** The child runs with an empty home, so the owner's interactive login
+(kept in the real home and the keychain) is not seen: such a run answers "Not logged in". The
+child authenticates only through the variable lineworker passes from `[model]`
+(`CLAUDE_CODE_OAUTH_TOKEN` from `token_file`, the token of `claude setup-token`, or
+`ANTHROPIC_API_KEY`). A run authenticated that way has not been tried yet. Not captured either:
+the text of a usage limit.
 
 **A credential that cannot be read** (a missing or empty file, an unset variable) **or that is
-refused** (an error result naming a failed login, an invalid key or a 401; the phrases are
-`model_usage::AUTH_FAILURES`) is a problem of the configuration: nothing is pushed, recorded,
+refused** (an error result naming a failed login, an invalid key or a 401, the phrases of
+`model_usage::AUTH_FAILURES`, from a run that reached no model: no API time, no tokens, no
+model; a phrase alone may be the pull request's text echoed) is a problem of the configuration: nothing is pushed, recorded,
 commented or handed over, and no attempt is spent; the first
 pass of a process reports `config: the model cannot run: …` and fails, later passes say "a
 configuration problem reported before" quietly.
