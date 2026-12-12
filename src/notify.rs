@@ -84,6 +84,9 @@ pub enum Sent {
     Session,
     /// Nobody works on the branch: the owner got it.
     Owner,
+    /// Nobody works on the branch: chappe offered it to the project's developers (the first to
+    /// take it owns it; untaken, the owner gets it).
+    Developers,
     /// The same notice (pull request, head, reason) was sent before; nothing was sent now.
     AlreadyTold,
     /// There is nobody to deliver it to (the session ended, no such project).
@@ -95,6 +98,7 @@ impl Sent {
         match self {
             Sent::Session => "its session got it",
             Sent::Owner => "nobody works there, so the owner got it",
+            Sent::Developers => "nobody works there, so it was offered to the project's developers",
             Sent::AlreadyTold => "it was told before",
             Sent::Nobody => "there was nobody to tell",
         }
@@ -156,6 +160,7 @@ impl Notifier for Counted<'_> {
         let outcome = match &sent {
             Ok(Sent::Session) => "session",
             Ok(Sent::Owner) => "owner",
+            Ok(Sent::Developers) => "developers",
             Ok(Sent::AlreadyTold) => "already_told",
             Ok(Sent::Nobody) => "nobody",
             Err(_) => "failed",

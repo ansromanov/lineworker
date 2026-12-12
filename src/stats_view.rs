@@ -124,6 +124,7 @@ pub fn addressee(writes: &[Write], session: Option<&str>, sent: Option<Sent>) ->
             format!("owner: session {h} is gone")
         }
         (Some(Sent::Owner), _) | (None, None) => "owner: nobody on the branch".to_string(),
+        (Some(Sent::Developers), _) => "developers: offered, nobody on the branch".to_string(),
         (Some(Sent::Nobody), _) => "nobody: no one to deliver to".to_string(),
         (Some(Sent::AlreadyTold), _) => "nobody now: told before".to_string(),
         (Some(Sent::Session) | None, Some(h)) => format!("session {h}"),
@@ -139,9 +140,15 @@ pub fn sent_of(writes: &[Write], result: &Result<Done, Refused<'_>>) -> Option<S
         let Write::Notice { .. } = w else {
             return None;
         };
-        [Sent::Session, Sent::Owner, Sent::Nobody, Sent::AlreadyTold]
-            .into_iter()
-            .find(|s| *line == format!("did {} ({})", describe(w), s.describe()))
+        [
+            Sent::Session,
+            Sent::Owner,
+            Sent::Developers,
+            Sent::Nobody,
+            Sent::AlreadyTold,
+        ]
+        .into_iter()
+        .find(|s| *line == format!("did {} ({})", describe(w), s.describe()))
     })
 }
 

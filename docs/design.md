@@ -201,12 +201,38 @@ branch lives in the repository, and only when it would write something itself, i
   lineworker wait for nobody. A notice nobody could take (`409`: the session ended, or it reached the owner instead) writes
   nothing more; the next run finds no working session and acts;
 - **an idle session or none**: lineworker acts itself at once. An idle author is not woken
-  (a wake costs about as much as a repair);
+  (a wake costs about as much as a repair). What it cannot do itself is offered to the project's
+  developers before it is handed to a person (below);
 - **chappe cannot be read**: the pull request is left alone this run and the run fails, since
   lineworker must not act on a branch somebody may be working on.
 
 The chappe project of a repository is its name in lowercase unless `chappe_project` says
 otherwise. A fork's branch is not asked about: its name says nothing about who works on it.
+
+### Offering a stuck pull request to the developers (chappe)
+
+When lineworker would hand a pull request to a person and nobody works on its branch, it first
+sends the ordinary notice of its class (`checks-red`, `not-merging` or `review-threads`, the
+reason an author's session would get) to `branch:<project>/<branch>`, saying what is wrong and
+when it will hand the pull request over, then writes the record `offered head=SHA class=CLASS`
+(a state record: in the check run with `state = "checks"`). chappe 0.10.0 or later offers such a
+notice to the project's developers (dev sessions heard from in the last 30 minutes); the first
+to run `chappe take` owns it, and when nobody takes it within 15 minutes chappe gives it to the
+owner itself. With no developer to offer it to, chappe gives it to the owner at once.
+
+lineworker then leaves the pull request alone for `offer_secs` (an hour by default, at most a
+day), counted from the record's time. A new push (a developer who took the offer pushed a fix)
+voids the record, as a working session's would: the new head is stuck again only after the quiet
+time, and is offered again. When the grace is over with the same head still stuck in the same
+class, the hand-over below follows. The decision is one pure function
+(`decide::before_handover`) of the pull request's records, the time and the configuration.
+
+- A repair with a model, where configured, runs first; only what it cannot fix is offered.
+- With a working session on the branch nothing changes: it is told, given `wait_secs`, and the
+  pull request is handed over after that without an offer.
+- A fork's branch, the webhook and `offer_secs = 0` hand over at once, as before.
+- The offer is sent once per head and class. A notice chappe refuses is reported, but the record
+  is still written, so a refusal delays the hand-over by the grace instead of blocking it.
 
 ### Handing over and a red default branch (chappe)
 
@@ -629,6 +655,8 @@ chappe_project = "deploy"              # with [chappe]; default the repository's
 url = "https://chappe.example.com"
 token_file = "/etc/lineworker/chappe-token" # the steward's token, never an argument
 wait_secs = 600                        # how long a told working session gets (default 600)
+offer_secs = 3600                      # nobody on the branch: offered to the developers this long
+                                       # before the hand-over (default 3600, 0 hands over at once)
 
 [github]
 account = "lineworker-bot"             # the account the token acts as; only needed when the
@@ -761,7 +789,7 @@ state = "checks"   # default "comments"
 ```
 
 By default lineworker's records (a rerun was asked, the author's session was told, a head was
-put into a label queue) are hidden
+put into a label queue, a stuck pull request was offered to the developers) are hidden
 marker comments on the pull request. With `state = "checks"` on GitHub they go into one check
 run named `lineworker` on the head commit, so the conversation that other people read stays
 clean. A hand-over to a person stays a comment: a person must see it, and it marks the pull

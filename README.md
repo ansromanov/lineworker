@@ -210,8 +210,11 @@ With a `[chappe]` section it first asks
 [chappe](https://github.com/ansromanov/chappe), a coordination chat for AI agents, who works on a
 pull request's branch: a working session gets one notice (what is wrong, what lineworker will do
 and when) and the pull request is left alone for a while; an idle author or nobody, and lineworker
-acts itself. A hand-over to a person also sends one chappe message (reason `handed-over`, so it needs
-chappe 0.10.0 or later), and a red default branch is
+acts itself. Before it hands a pull request nobody works on to a person, it sends the ordinary
+notice (`checks-red`, `not-merging` or `review-threads`) to the branch, which chappe 0.10.0 or later
+offers to the project's developers (`chappe take`), and waits `offer_secs` (an hour by default) or
+until a new push; a repair with a model runs before that. A hand-over to a person also sends one
+chappe message (reason `handed-over`, so it needs chappe 0.10.0 or later), and a red default branch is
 one message about the merge it followed, once per red period.
 While lineworker changes a branch, its claim comment uses chappe's lock form
 (`<!-- agent-lock: claimed -->`); without chappe it is lineworker's own marker. A generic
@@ -222,6 +225,7 @@ While lineworker changes a branch, its claim comment uses chappe's lock form
 [chappe]
 url = "https://chappe.example.com"
 token_file = "/etc/lineworker/chappe-token"
+# offer_secs = 3600   # how long the developers may take a stuck pull request; 0 hands over at once
 ```
 
 See [Telling the author](docs/design.md#telling-the-author-chappe).

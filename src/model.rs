@@ -127,6 +127,19 @@ pub struct History {
     pub handed: Vec<Handed>,
     /// The heads lineworker put into a label queue, and when.
     pub queued: Vec<QueueRecord>,
+    /// The offers to the project's developers before a hand-over.
+    pub offered: Vec<Offered>,
+}
+
+/// A stuck pull request offered to the project's developers before a hand-over (nobody worked
+/// on its branch), read back from its marker (`offered`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offered {
+    pub head: String,
+    /// The class it was in (see `Class::slug`).
+    pub class: String,
+    /// When the offer's record was written: the grace before the hand-over counts from here.
+    pub at: Time,
 }
 
 /// A head lineworker put into a label queue (`merge_queue = "label"`), read back from its

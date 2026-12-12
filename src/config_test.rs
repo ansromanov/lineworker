@@ -340,6 +340,26 @@ fn a_chappe_section_turns_the_notifier_on() {
 }
 
 #[test]
+fn the_offer_to_the_developers_waits_an_hour_with_chappe_and_is_off_without() {
+    let section = "[chappe]\nurl = \"https://c.example\"\ntoken_file = \"/t\"\n";
+    let file = File::parse(section).unwrap();
+    assert_eq!(file.for_repository("acme/shop").offer_secs, Some(3600));
+    let file = File::parse(&format!("{section}offer_secs = 1800\n")).unwrap();
+    assert_eq!(file.for_repository("acme/shop").offer_secs, Some(1800));
+    // 0 hands over at once, as before.
+    let file = File::parse(&format!("{section}offer_secs = 0\n")).unwrap();
+    assert_eq!(file.for_repository("acme/shop").offer_secs, None);
+    for bad in ["offer_secs = -1\n", "offer_secs = 86401\n"] {
+        let err = File::parse(&format!("{section}{bad}")).unwrap_err();
+        assert!(err.contains("offer_secs"), "{err}");
+    }
+    // Only chappe offers: no notifier and a webhook hand over at once.
+    assert_eq!(Config::default().offer_secs, None);
+    let hook = File::parse("[webhook]\nurl_file = \"/u\"\n").unwrap();
+    assert_eq!(hook.for_repository("a/b").offer_secs, None);
+}
+
+#[test]
 fn a_bad_chappe_section_is_an_error() {
     let section = "[chappe]\nurl = \"https://c.example\"\ntoken_file = \"/t\"\n";
     // The token is a file, never a value in the configuration.

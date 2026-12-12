@@ -62,12 +62,14 @@
 //! # cases = ["conflict", "red"]   # also red checks; the default is ["conflict"]
 //!
 //! # Optional: tell the author's working session through chappe first and wait `wait_secs`
-//! # (default 600, at most a day) before acting. The token is read from `token_file`; without this section
-//! # the notifier is `none`.
+//! # (default 600, at most a day) before acting. Where nobody works on the branch, offer it to
+//! # the project's developers for `offer_secs` (default 3600, 0 is off) before handing it over.
+//! # The token is read from `token_file`; without this section the notifier is `none`.
 //! [chappe]
 //! url = "https://chappe.example.com"
 //! token_file = "/etc/lineworker/chappe-token"
 //! wait_secs = 600
+//! offer_secs = 3600
 //! ```
 
 use serde::Deserialize;
@@ -155,6 +157,9 @@ pub struct ChappeSection {
     pub token_file: String,
     /// How long to leave a pull request alone after telling its author's working session.
     pub wait_secs: Option<i64>,
+    /// How long a pull request nobody works on is offered to the project's developers before
+    /// the hand-over (default 3600; 0 hands it over at once).
+    pub offer_secs: Option<i64>,
 }
 
 /// The `[webhook]` section: where hand-overs are POSTed.
@@ -400,12 +405,13 @@ impl File {
             if c.token_file.trim().is_empty() {
                 return Err("the chappe section has an empty token_file".into());
             }
-            if c.wait_secs.is_some_and(|s| !(0..=86_400).contains(&s)) {
-                return Err(
-                    "the chappe section's wait_secs is from 0 to 86400 (a day), so that the \
-                     time a notice gives is clear"
-                        .into(),
-                );
+            for (key, secs) in [("wait_secs", c.wait_secs), ("offer_secs", c.offer_secs)] {
+                if secs.is_some_and(|s| !(0..=86_400).contains(&s)) {
+                    return Err(format!(
+                        "the chappe section's {key} is from 0 to 86400 (a day), so that the \
+                         time a notice gives is clear"
+                    ));
+                }
             }
         }
         for (i, r) in file.repositories.iter().enumerate() {
@@ -715,6 +721,7 @@ impl File {
             if let Some(secs) = c.wait_secs {
                 config.author_wait_secs = secs;
             }
+            config.offer_secs = Some(c.offer_secs.unwrap_or(3600)).filter(|&s| s > 0);
         }
         if let Some(w) = &self.webhook {
             // A webhook has no projects: the repository stands for it.

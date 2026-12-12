@@ -791,3 +791,19 @@ fn a_claim_on_a_chappe_repository_is_the_standard_lock() {
     let fake = Fake::answering(&[]);
     assert_eq!(Chappe::new(&fake).lock_marker(), "agent-lock");
 }
+
+#[test]
+fn a_notice_nobody_works_on_that_chappe_offers_to_the_developers_says_so() {
+    let fake = Fake::answering(&[
+        registered("steward-1a2b"),
+        (
+            201,
+            json!({"id": 43, "receivers": [{"handle": "dev-7"}], "route": "developers"}),
+        ),
+    ]);
+    let chappe = Chappe::new(&fake);
+    assert_eq!(
+        chappe.notice(&notice(To::Branch("feat/login".into()))),
+        Ok(Sent::Developers)
+    );
+}
