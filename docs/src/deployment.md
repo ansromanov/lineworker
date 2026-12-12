@@ -6,3 +6,5 @@ needs. Both examples are dry runs: add `--apply` when the dry run says what you 
 {{#include ../../deploy/kubernetes/README.md}}
 
 {{#include ../../deploy/systemd/README.md}}
+
+{{#include ../../deploy/repair-job/README.md}}

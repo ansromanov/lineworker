@@ -438,9 +438,11 @@ pub struct JobTask {
     pub logs: Vec<FailedLog>,
 }
 
-/// The task of a Job for `task`, pulled from `remote`. Only the remote's address is taken; one
-/// with credentials in it is refused.
-pub fn job_task(task: &Task, remote: &Remote) -> Result<JobTask, String> {
+/// The task of a Job for `task`, pulled from `remote`: a repair with a model when `with_model`
+/// (the stages then run the model and only the fast check), else the repair without one (the
+/// regeneration and the fast check). Only the remote's address is taken; one with credentials in
+/// it is refused.
+pub fn job_task(task: &Task, remote: &Remote, with_model: bool) -> Result<JobTask, String> {
     let authority = remote
         .url
         .split_once("://")
@@ -449,7 +451,8 @@ pub fn job_task(task: &Task, remote: &Remote) -> Result<JobTask, String> {
         return Err("the remote's address holds credentials; a Job is never given them".into());
     }
     let c = &task.config;
-    let model = c.model.as_ref().map(|m| JobModel {
+    // A repair without a model in a repository that also repairs with one carries no model.
+    let model = c.model.as_ref().filter(|_| with_model).map(|m| JobModel {
         model: m.model.clone(),
         max_turns: m.max_turns,
         timeout_secs: m.timeout_secs,
@@ -478,6 +481,54 @@ pub fn job_task(task: &Task, remote: &Remote) -> Result<JobTask, String> {
         model,
         logs: task.logs.clone(),
     })
+}
+
+/// The part of `task` the container of `stage` is given: each stage gets only what it reads, so
+/// that the pull request's code, which runs in `commands` and can read that container's
+/// environment, sees no log, nothing of the model's prompt and no remote.
+///
+/// - `fetch`: the remote, the refs, the regenerable files and the model (whether there is one);
+/// - `model`: the refs, the failed checks' logs, the fast check and the model;
+/// - `commands`: the regeneration (without a model), the fast check and their limit;
+/// - `finish`: the refs it bundles against.
+pub fn stage_task(task: &JobTask, stage: &str) -> JobTask {
+    let mut t = JobTask {
+        version: task.version,
+        repo: String::new(),
+        number: 0,
+        url: String::new(),
+        branch: String::new(),
+        head: String::new(),
+        base: String::new(),
+        case: task.case,
+        regenerable: vec![],
+        regenerate: vec![],
+        fast_check: vec![],
+        timeout_secs: 0,
+        model: None,
+        logs: vec![],
+    };
+    match stage {
+        "fetch" => {
+            (t.repo, t.number, t.url) = (task.repo.clone(), task.number, task.url.clone());
+            (t.branch, t.head, t.base) =
+                (task.branch.clone(), task.head.clone(), task.base.clone());
+            (t.regenerable, t.model) = (task.regenerable.clone(), task.model.clone());
+        }
+        "model" => {
+            (t.branch, t.base) = (task.branch.clone(), task.base.clone());
+            (t.logs, t.fast_check) = (task.logs.clone(), task.fast_check.clone());
+            t.model = task.model.clone();
+        }
+        "commands" => {
+            if task.model.is_none() {
+                t.regenerate = task.regenerate.clone();
+            }
+            (t.fast_check, t.timeout_secs) = (task.fast_check.clone(), task.timeout_secs);
+        }
+        _ => (t.head, t.base) = (task.head.clone(), task.base.clone()),
+    }
+    t
 }
 
 /// FNV-1a (64 bits) of `text`: a stable tag of a repository's name in a Job's name.
@@ -568,12 +619,16 @@ fn secret_volume(name: &str, secret: &str) -> Value {
 /// The manifest of the Job `name` that runs `task` (see the module's documentation). `Err` when
 /// the task is too large for the Job's environment.
 pub fn manifest(name: &str, config: &JobConfig, task: &JobTask) -> Result<Value, String> {
-    let task_json = serde_json::to_string(task).map_err(|e| e.to_string())?;
-    if task_json.len() > MAX_TASK_BYTES {
-        return Err(format!(
-            "the task of the Job is too large ({} bytes, at most {MAX_TASK_BYTES})",
-            task_json.len()
-        ));
+    let mut tasks = std::collections::HashMap::new();
+    for stage in ["fetch", "model", "commands", "finish"] {
+        let text = serde_json::to_string(&stage_task(task, stage)).map_err(|e| e.to_string())?;
+        if text.len() > MAX_TASK_BYTES {
+            return Err(format!(
+                "the task of the Job is too large ({} bytes, at most {MAX_TASK_BYTES})",
+                text.len()
+            ));
+        }
+        tasks.insert(stage, text);
     }
     let resources = json!({
         "cpu": config.cpu,
@@ -587,7 +642,7 @@ pub fn manifest(name: &str, config: &JobConfig, task: &JobTask) -> Result<Value,
             "image": config.image,
             "command": ["lineworker", "repair-job", stage],
             "env": [
-                {"name": ENV[0], "value": task_json},
+                {"name": ENV[0], "value": tasks[stage]},
                 {"name": ENV[1], "value": "/scratch"},
                 {"name": ENV[2], "value": "/scratch"},
             ],

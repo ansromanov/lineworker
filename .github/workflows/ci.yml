@@ -142,6 +142,28 @@ jobs:
           mkdir -p "$HOME/.config/lineworker"
           touch "$HOME/.config/lineworker/env" "$HOME/.config/lineworker/lineworker.toml"
           systemd-analyze verify --user deploy/systemd/lineworker.service deploy/systemd/lineworker.timer
+      - name: Repair Job image builds and runs as in the Job
+        run: |
+          set -euo pipefail
+          docker build -f deploy/repair-job/Dockerfile -t repair-job:ci .
+          user="$(docker image inspect repair-job:ci --format '{{.Config.User}}')"
+          [ "$user" = "65532:65532" ] || { echo "::error::the repair image runs as '$user', not 65532"; exit 1; }
+          # As the Job runs it: non-root, read-only root file system, a writable scratch only.
+          run() { docker run --rm --read-only --user 65532:65532 --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /scratch:uid=65532,gid=65532 repair-job:ci "$@"; }
+          run lineworker --version
+          run git --version
+          run cargo --version
+          run claude --version
+          # A stage without its task fails and says why, and prints no result.
+          if out="$(run lineworker repair-job finish 2>&1)"; then
+            echo "::error::a stage without a task succeeded: $out"; exit 1
+          fi
+          echo "$out" | grep -q "LINEWORKER_TASK is not set"
+          # No secret baked into the image's environment.
+          if docker image inspect repair-job:ci --format '{{json .Config.Env}}' | grep -Eiq 'token|key|secret|password'; then
+            echo "::error::the repair image's environment names a secret"; exit 1
+          fi
 
   ok:
     name: CI passed
