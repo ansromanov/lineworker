@@ -259,9 +259,10 @@ run against a real model), and red checks the same way where it also opts into t
 ([Red checks with a model](docs/design.md#red-checks-with-a-model)). A repair runs the pull
 request's code (the regeneration and the fast check) as lineworker's own user: enable it only for
 repositories whose same-repository pull requests you trust. An isolated runner, a Kubernetes Job
-per attempt whose stage that runs that code holds no credential, is designed and can be
-configured per repository, but this version cannot start it yet: such a repository's repair
-fails closed ([An isolated runner](docs/design.md#an-isolated-runner-kubernetes-job)). Not built
+per attempt whose stage that runs that code holds no credential, can be configured per
+repository when lineworker runs in that cluster (not yet run against a real cluster); elsewhere
+such a repository's repair fails closed ([An isolated
+runner](docs/design.md#an-isolated-runner-kubernetes-job)). Not built
 yet: a review step. The
 plan is in [ROADMAP.md](ROADMAP.md); the design and the reasoning are in
 [docs/design.md](docs/design.md) (see [Known gaps](docs/design.md#known-gaps) for what a public

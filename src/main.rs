@@ -220,6 +220,20 @@ fn adapter_for(
     }
 }
 
+/// The GitHub App that serves `repo`, if any (as [`adapter_for`] picks it).
+fn app_of<'a>(
+    file: &File,
+    repo: &Target,
+    legacy_app: Option<&'a App>,
+    apps: &'a HashMap<String, App>,
+) -> Option<&'a App> {
+    match file.resolve(&repo.forge)? {
+        (ForgeKind::GitHub, None) => legacy_app,
+        (ForgeKind::GitHub, Some(section)) => apps.get(&section.name.trim().to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
 /// The lister of a forge section's owners.
 fn lister_for(
     section: &ForgeSection,
@@ -430,6 +444,8 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     if let Some(cache) = &file.cache_file {
         lineworker::cache::install(cache);
     }
+    // Only in a cluster: a repository that names a Job fails closed elsewhere.
+    let kube = lineworker::kube_http::InCluster::from_env().ok();
     let mut failed = listing_errors.len();
     let started_at = now();
     let mut errors: Vec<String> = listing_errors.clone();
@@ -454,6 +470,17 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
             }
         };
         let repair = file.repair_for_on(repo.name.trim(), &repo.forge);
+        // A repair in a Kubernetes Job: the cluster's API, and the repository's GitHub App to
+        // mint its read token.
+        let sleep = |d: std::time::Duration| std::thread::sleep(d);
+        let clock = now;
+        let jobs = kube.as_ref().map(|api| lineworker::repair_job_run::Jobs {
+            api,
+            tokens: app_of(&file, repo, app.as_ref(), &apps)
+                .map(|a| a as &dyn lineworker::app::ReadTokens),
+            sleep: &sleep,
+            clock: &clock,
+        });
         let claude = file
             .model
             .clone()
@@ -469,6 +496,7 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
             runner: claude
                 .as_ref()
                 .map(|c| c as &dyn lineworker::model_run::ModelRunner),
+            jobs: jobs.as_ref(),
         };
         let result = lineworker::pass::run_with(
             a.as_ref(),

@@ -47,6 +47,7 @@ pub mod process;
 pub mod repair;
 pub mod repair_decide;
 pub mod repair_job;
+pub mod repair_job_run;
 pub mod repair_stage;
 pub mod retry;
 pub mod scan;

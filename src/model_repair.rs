@@ -232,6 +232,20 @@ pub fn run(
         now,
         &mut unreleased,
     );
+    record(writer, task, gate, &a, unreleased)
+}
+
+/// Notes a usage limit in `gate`, counts the run, and writes the result comment of `a` and makes
+/// its report line (a refused credential is a configuration problem instead, with no comment);
+/// `unreleased` is a claim whose release failed. Shared with a repair in a Job
+/// ([`crate::repair_job_run`]).
+pub(crate) fn record(
+    writer: &dyn Writer,
+    task: &Task,
+    gate: &Gate,
+    a: &ModelAttempt,
+    unreleased: Option<String>,
+) -> Result<Report, String> {
     if let ModelOutcome::UsageLimit { until, .. } = &a.outcome {
         gate.note(*until);
     }
@@ -246,7 +260,7 @@ pub fn run(
         &task.repo,
         &Write::Comment {
             number: task.number,
-            body: comment(task, &a),
+            body: comment(task, a),
         },
     )?;
     let pushed = match &a.outcome {
@@ -463,23 +477,7 @@ fn attempt(
     files.sort();
     files.dedup();
     a.files = files;
-    let (check, files) = (shown(&task.config.fast_check), a.files.join(", "));
-    let message = match task.case {
-        Case::Conflict => format!(
-            "Merge branch '{base}' into {branch}\n\nlineworker resolved the conflicts with a \
-             model ({model}); `{check}` passed.\n\nFiles: {files}",
-            base = task.base,
-            branch = task.branch,
-            model = report.model,
-        ),
-        Case::RedChecks => format!(
-            "Fix the failed checks of {branch}\n\nlineworker fixed what {checks} reported \
-             with a model ({model}); `{check}` passed.\n\nFiles: {files}",
-            branch = task.branch,
-            checks = checks(task).replace('`', ""),
-            model = report.model,
-        ),
-    };
+    let message = commit_message(task, &report.model, &a.files);
     a.outcome = match push_with_claim(
         ws.as_mut(),
         writer,
@@ -494,6 +492,26 @@ fn attempt(
         Err((stage, why)) => failed(stage, why),
     };
     a
+}
+
+/// The message of the commit of a repair with `model` that changed `files`. Shared with a repair
+/// in a Job.
+pub(crate) fn commit_message(task: &Task, model: &str, files: &[String]) -> String {
+    let (check, files) = (shown(&task.config.fast_check), files.join(", "));
+    match task.case {
+        Case::Conflict => format!(
+            "Merge branch '{base}' into {branch}\n\nlineworker resolved the conflicts with a \
+             model ({model}); `{check}` passed.\n\nFiles: {files}",
+            base = task.base,
+            branch = task.branch,
+        ),
+        Case::RedChecks => format!(
+            "Fix the failed checks of {branch}\n\nlineworker fixed what {checks} reported \
+             with a model ({model}); `{check}` passed.\n\nFiles: {files}",
+            branch = task.branch,
+            checks = checks(task).replace('`', ""),
+        ),
+    }
 }
 
 /// What the report of a model run means for the attempt: `None` when the run reports that the

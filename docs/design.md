@@ -310,7 +310,7 @@ fast_check = ["cargo", "check", "--locked"]     # argv; a repair is pushed only 
 # allow_gitea = false     # Gitea: off until a repair's push is verified there
 ```
 
-**`regenerate` and `fast_check` run code from the pull request as the lineworker user; enable repair only for repositories whose same-repository pull requests you trust, and run lineworker with only the secrets it needs. An isolating runner, a Kubernetes Job per attempt, is designed and can be configured, but this version cannot start it yet ([An isolated runner](#an-isolated-runner-kubernetes-job), [#154](https://github.com/ansromanov/lineworker/issues/154)).** The commands get no token in their environment and an empty home, but a process of the same user can still read files by absolute path (a mounted token file, for example); only an isolating runner (a container, a separate user, a VM) removes that. Pull requests from forks are never repaired.
+**`regenerate` and `fast_check` run code from the pull request as the lineworker user; enable repair only for repositories whose same-repository pull requests you trust, and run lineworker with only the secrets it needs. An isolating runner, a Kubernetes Job per attempt, can be configured per repository when lineworker runs in that cluster; it was not run against a real cluster yet ([An isolated runner](#an-isolated-runner-kubernetes-job)).** The commands get no token in their environment and an empty home, but a process of the same user can still read files by absolute path (a mounted token file, for example); only an isolating runner (a container, a separate user, a VM) removes that. Pull requests from forks are never repaired.
 
 Without the section nothing changes: a conflict is handed to a person as before. With it, a
 conflict that lineworker would act on (quiet long enough, the default branch not red, no working
@@ -382,8 +382,7 @@ seconds more), but the thread that reads that pipe stays blocked until the proce
 each such escape leaks one thread for the life of lineworker. This is an accepted limit of the same
 kind. The remedy is an isolating runner: in a Job, the stage that runs the commands has no
 credential mounted and its processes end with its container
-([An isolated runner](#an-isolated-runner-kubernetes-job); not runnable yet,
-[#154](https://github.com/ansromanov/lineworker/issues/154)).
+([An isolated runner](#an-isolated-runner-kubernetes-job); not run against a real cluster yet).
 
 Before the push the repository's default branch is read again (the plan's read is also kept in the
 task): if it is now the pull request's branch, or cannot be read, nothing is pushed. A change of
@@ -567,14 +566,16 @@ configuration problem reported before" quietly.
 
 ### An isolated runner (Kubernetes Job)
 
-**Status: configurable and checked at start, the stages built; not runnable yet
-([#154](https://github.com/ansromanov/lineworker/issues/154)).** This version builds the Job's
-manifest and its task (`src/repair_job.rs`, pure) and runs the stages inside a Job
-(`lineworker repair-job`, `src/repair_stage.rs`; an example image in `deploy/repair-job`), but
-lineworker cannot start a Job or read its result yet. A repository that names this runner fails closed: its repair is a configuration
-problem (said once per repository and process, as an unreadable model credential is), nothing
-of it runs in lineworker's process, no attempt is recorded and nothing is handed over. A dry run
-says so. Without the table the repair runs in lineworker's process, as before.
+**Status: built; tested with fakes and on local git, not run against a real cluster.** The Job's
+manifest and its task are `src/repair_job.rs` (pure), the stages inside the Job `lineworker
+repair-job` (`src/repair_stage.rs`; an example image in `deploy/repair-job`), the controller's
+side `src/repair_job_run.rs` behind a `JobApi` trait (`src/kube.rs`), whose client in a cluster is
+`src/kube_http.rs`. lineworker starts Jobs only when it runs in a cluster (it finds the API from
+`KUBERNETES_SERVICE_HOST` and its service account's files); elsewhere a repository that names
+this runner fails closed: its repair is a configuration problem (said once per repository and
+process, as an unreadable model credential is), nothing of it runs in lineworker's process, no
+attempt is recorded and nothing is handed over. A dry run says where the repair would run.
+Without the table the repair runs in lineworker's process, as before.
 
 By default a repair runs the pull request's code (the regeneration and the fast check) as
 lineworker's own user (see the residual risk above). A repository can name a Kubernetes Job per
@@ -727,6 +728,38 @@ than its limit or not of the task's version is a failed attempt too. A Job that 
 created (the API refuses, a quota) is not the pull request's problem: no attempt is recorded.
 lineworker deletes the Job once it has read it; the TTL is the backstop.
 
+**The controller's flow** (`src/repair_job_run.rs`), one attempt, every error failing closed:
+
+1. Jobs an earlier run left are deleted: the pods of the repair namespace with the Job's label
+   that are older than the deadline plus 12 minutes name them (lineworker stopped between
+   creating a Job and deleting it); their Secrets go too. A Job that never got a pod ends by its
+   deadline and its TTL.
+2. The Job is created; then, with `fetch_token`, the read token is minted (`POST
+   /app/installations/{id}/access_tokens` with `repositories: [<name>]` and `permissions:
+   {contents: read}`; GitHub's answer must name that repository alone and no permission but
+   `contents: read` and `metadata: read`, or the token is refused) and its Secret created with an
+   `ownerReference` to the Job's `uid`. A refusal of either deletes the Job and records nothing.
+3. lineworker asks for the Job's state every 10 seconds until a `Complete` or `Failed`
+   condition, or until its deadline and 2 minutes more (then the attempt failed at the `job`
+   stage); three failed reads in a row fail it too. A failed Job names the stage whose container
+   failed and why, from the pod's status. A complete one has its result read from the `finish`
+   container's log with `limitBytes` just above the result's limit.
+4. The read token's Secret and the Job are deleted (the Job with its pods), whatever happened;
+   a deletion that fails is said in the report line, and the attempt stands.
+5. A result that is `ready` is checked in lineworker's own working copy, where nothing of the
+   repository runs: the branch at the decided head (with lineworker's own push token), the same
+   merge prepared (the base's side of regenerable conflicts, or the conflicts staged as they are
+   for a model), sealed; the bundle is verified and fetched (`fetch.fsckObjects`), and its commit
+   must have exactly HEAD and, in a merge, MERGE_HEAD as parents; its tree is then read into the
+   index and the working copy. What differs from the seal must keep to `regenerable` (without a
+   model) or the model's path policy, hold no symlink or submodule and no conflict marker, and no
+   form of the read token or the push token (the search of [How the stages hand
+   over](#an-isolated-runner-kubernetes-job)). lineworker commits that tree under its own message
+   and author, reads the default branch again, claims, pushes (never forced) and releases, as in
+   its process. Another outcome (`unfit`, `unresolved`, a usage limit, a failed stage) is
+   recorded as the same outcome in lineworker's process is: the same markers and comments, the
+   same limits, one report line. A refused model credential is a configuration problem.
+
 **What the deployment provides**: a namespace for repairs only; the image of each repository
 (its CI image with `git`, `claude` and the `lineworker` binary of the same version as the
 controller); the model's Secret; the controller's RBAC; and a NetworkPolicy. The controller's
@@ -753,9 +786,12 @@ rules:
     verbs: [get]
 ```
 
-Bound with a RoleBinding to lineworker's own service account (in its own namespace). With
-`get` on Secrets in that namespace lineworker can also read the model's Secret there; it holds
-the model's credential anyway.
+Bound with a RoleBinding to lineworker's own service account (in its own namespace). Jobs are
+not listed: the stale ones are found through their pods. With `get` on Secrets in that namespace
+lineworker can read every Secret there, the model's Secret included: so the namespace must hold
+nothing but the repair Jobs, their read tokens and the model's Secret, never a credential of
+anything else. (Kubernetes cannot grant `get` on Secrets by a name prefix; `create` cannot be
+limited by name at all.)
 
 **The network is the deployment's concern**, and lineworker cannot check it. A pod-level policy
 cannot tell the stages apart, so the Job's egress is what its stages need together: the forge,
@@ -803,13 +839,19 @@ node's measurement of ephemeral storage (see above). The image is trusted: whoev
 runs code next to the model's credential. The Kubernetes node and its runtime are the boundary;
 a container escape is out of scope.
 
-**Not verified yet**: no Job was started against a real cluster. The stages are tested with
-fakes, and once in order on real git (a conflict repaired, its bundle accepted by `git bundle
-verify` and fetched as a merge of the head and the base); a stage with a real model in a Job was
-not run. CI builds the example image and runs its tools as the Job would (user 65532, read-only
-root file system). Not built: the in-cluster client (the existing HTTP stack, behind a `JobApi`
-trait with a fake), the read token's Secret, reading the result and importing the bundle in
-lineworker, the controller's flow.
+**What is verified, and what is not.** Verified with fakes: the order (the Job before its
+Secret, the Secret owned by the Job's `uid`), the Secret and the Job deleted after a success, a
+failed stage, a timeout and a refused Secret, no token in the Job's manifest, the report or a
+comment, a bundle on other parents or outside the path policy or holding a known token never
+pushed, the push only in lineworker, and no command of the repository run in lineworker's
+process. Verified on local git: the stages in order (a conflict repaired, its bundle accepted by
+`git bundle verify`) and lineworker adopting such a bundle, and refusing one on other parents.
+The in-cluster client's paths, errors and setup are unit-tested; its calls were never made
+against a real API server. CI builds the example image and runs its tools as the Job would (user
+65532, read-only root file system). **Not done:** no Job was started in a real cluster, the
+manifests were not checked with `kubectl apply --dry-run=server`, the RBAC example was not
+applied, a stage with a real model in a Job was not run, and the scoped read token was not
+minted against GitHub.
 
 ### Review (optional)
 
@@ -1209,7 +1251,7 @@ the run, and the price is `total_cost_usd` as Claude Code reports it. The metric
   not enforced (the residual risk of [Repair without a model](#repair-without-a-model)); in a
   Kubernetes Job the commands' stage holds no credential, and the network is only as limited
   as the deployment's NetworkPolicy makes it ([An isolated runner](#an-isolated-runner-kubernetes-job), not
-  runnable yet).
+  run against a real cluster yet).
 
 ## Model access
 
@@ -1256,9 +1298,8 @@ and no shares of a subscription's five-hour and weekly limits
 ([#153](https://github.com/ansromanov/lineworker/issues/153)); a usage-limit reset seen in one
 repository holds the others only within one process. The model and the fast check run as
 lineworker's own user, in its working copy, with no isolation beyond Claude Code's
-`--restricted` mode and the scrubbed environment; a Kubernetes Job per attempt is designed and
-configurable, not runnable yet ([An isolated runner](#an-isolated-runner-kubernetes-job),
-[#154](https://github.com/ansromanov/lineworker/issues/154)). Repair on Gitea is
+`--restricted` mode and the scrubbed environment; a Kubernetes Job per attempt is built
+but not run against a real cluster yet ([An isolated runner](#an-isolated-runner-kubernetes-job)). Repair on Gitea is
 off until verified (`allow_gitea`). The report of `scan` and `run` does not know a repository's
 repair settings: for a second attempt on a head it says "would hand it to a person (a repair from
 this head did not fix it)" while the plan line below it says "would repair the conflict"; the

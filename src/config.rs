@@ -61,7 +61,7 @@
 //! model = "haiku"   # max_turns = 20, timeout_secs = 900, per_day = 5, deny_paths = [...]
 //! # cases = ["conflict", "red"]   # also red checks; the default is ["conflict"]
 //! # Optional: where the repair runs; "local" (lineworker's process) without it. A Kubernetes
-//! # Job is designed but cannot start in this version: the repair fails closed.
+//! # Job needs lineworker in that cluster; elsewhere the repair fails closed.
 //! # [repository.repair.runner]
 //! # kind = "kubernetes-job"
 //! # image = "registry.example/acme/deploy-repair@sha256:..."

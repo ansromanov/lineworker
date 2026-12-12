@@ -255,6 +255,7 @@ fn an_unreadable_credential_is_a_configuration_problem_said_once_and_no_attempt(
         reported: &reported,
         workspaces: Some(&NoWorkspaces),
         runner: Some(&NoCredential),
+        jobs: None,
     };
     let c = config(false);
     let pass_once = || {

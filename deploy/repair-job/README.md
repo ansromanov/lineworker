@@ -43,4 +43,5 @@ For another repository, start from the image its CI uses and keep the last stage
 `ENV` and `USER`. Whoever can push this image runs code next to the model's credential: keep its
 registry as tightly controlled as the cluster.
 
-The lineworker that starts the Job (the controller) is not built yet; see the design.
+The lineworker that starts the Job (the controller) runs in the same cluster with a service
+account limited to the repair namespace; see the RBAC example in the design.
