@@ -213,8 +213,10 @@ and when) and the pull request is left alone for a while; an idle author or nobo
 acts itself. Before it hands a pull request nobody works on to a person, it sends the ordinary
 notice (`checks-red`, `not-merging` or `review-threads`) to the branch, which chappe 0.10.0 or later
 offers to the project's developers (`chappe take`), and waits `offer_secs` (an hour by default) or
-until a new push; a repair with a model runs before that. When chappe has no developer to offer it
-to and gives it to the owner, the hand-over follows without the wait and without a second message. A hand-over to a person also sends one
+until a new push; a repair with a model runs before that. Even then it hands over only a pull
+request that has had no new push for `handover_after_secs` (four hours by default), since developer
+sessions often repair it later; a push starts the offer over. When chappe has no developer to offer
+it to and gives it to the owner, the hand-over follows after that quiet time without a second message. A hand-over to a person also sends one
 chappe message (reason `handed-over`, so it needs chappe 0.10.0 or later), and a red default branch is
 one message about the merge it followed, once per red period.
 While lineworker changes a branch, its claim comment uses chappe's lock form
@@ -227,6 +229,7 @@ While lineworker changes a branch, its claim comment uses chappe's lock form
 url = "https://chappe.example.com"
 token_file = "/etc/lineworker/chappe-token"
 # offer_secs = 3600   # how long the developers may take a stuck pull request; 0 hands over at once
+# handover_after_secs = 14400   # hand over only after this long with no new push; 0 is off
 ```
 
 See [Telling the author](docs/design.md#telling-the-author-chappe).

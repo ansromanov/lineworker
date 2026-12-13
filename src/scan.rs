@@ -80,10 +80,15 @@ pub fn report(snapshot: &Snapshot, now: Time, config: &Config) -> String {
         };
         let _ = writeln!(out, "#{} {}", pr.number, pr.title);
         let line = match offered_until(pr, &decision, now, config) {
-            Some((class, until)) => format!(
-                "{} for {} → offered to developers until {}",
+            Some((class, until, for_push)) => format!(
+                "{} for {} → {} until {}",
                 class_name(class),
                 human(now - since.unwrap_or(now)),
+                if for_push {
+                    "waiting for a push"
+                } else {
+                    "offered to developers"
+                },
                 clock(until)
             ),
             None => describe(&decision, since, now),
@@ -97,13 +102,14 @@ pub fn report(snapshot: &Snapshot, now: Time, config: &Config) -> String {
 }
 
 /// Until when a stuck pull request that lineworker would act on is offered to the project's
-/// developers (its offer's record and `offer_secs`), if it is, with its class.
+/// developers (its offer's record and `offer_secs`), if it is, with its class and whether the
+/// wait is the quiet time for a push (`handover_after_secs`) rather than the offer's grace.
 fn offered_until(
     pr: &PullRequest,
     decision: &Decision,
     now: Time,
     config: &Config,
-) -> Option<(Class, Time)> {
+) -> Option<(Class, Time, bool)> {
     if !matches!(decision, Decision::Act(_) | Decision::HandToOwner { .. }) {
         return None;
     }
@@ -111,7 +117,7 @@ fn offered_until(
         return None;
     };
     match crate::decide::before_handover(pr, class, now, config) {
-        crate::decide::BeforeHandover::Wait { until } => Some((class, until)),
+        crate::decide::BeforeHandover::Wait { until, for_push } => Some((class, until, for_push)),
         _ => None,
     }
 }
@@ -461,6 +467,20 @@ mod tests {
         // Once the grace is over it says the hand-over again.
         let out = report(&snapshot, T + 1200 + 3600, &config);
         assert!(out.contains("would hand it to a person"), "{out}");
+        // With a quiet time it waits for a push after the grace, and says so.
+        let quiet = Config {
+            handover_after_secs: Some(4 * 3600),
+            ..config.clone()
+        };
+        let out = report(&snapshot, T + 1200 + 3600, &quiet);
+        assert!(
+            out.contains(&format!(
+                "waiting for a push until {}",
+                clock(T + 1200 + 4 * 3600)
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("offered to developers"), "{out}");
         // An action lineworker cannot take here (a conflict without a model) is handed over
         // too, so it is offered first and says so as well.
         let mut conflict = pull(T);

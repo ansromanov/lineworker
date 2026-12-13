@@ -220,31 +220,43 @@ notice to the project's developers (dev sessions heard from in the last 30 minut
 to run `chappe take` owns it, and when nobody takes it within 15 minutes chappe gives it to the
 owner itself. With no developer to offer it to, chappe gives it to the owner at once (its answer
 says `route: owner`): lineworker then writes the record as `offered head=SHA class=CLASS
-to=owner` and hands the pull request over on the next pass without waiting, with the comment
+to=owner` and, once the quiet time below is over, hands the pull request over with the comment
 and the label but no second message to the owner. chappe keeps one notice per pull request,
 head and reason, whoever it went to, so an offer for a head whose author's session was told the
 same reason before is answered "told before" and reaches no developer; such an offer, and one
 chappe refuses, is recorded as `to=none` and handed over (with its `handed-over` message, a
-different reason) on the next pass without waiting. A record without `to` is an offer to the
+different reason) once the quiet time is over, without the developers' grace. A record without `to` is an offer to the
 developers.
 
 lineworker then leaves the pull request alone for `offer_secs` (an hour by default, at most a
 day), counted from the record's time. A new push (a developer who took the offer pushed a fix)
 voids the record, as a working session's would: the new head is stuck again only after the quiet
 time, and is offered again. When the grace is over with the same head still stuck in the same
-class, the hand-over below follows. Meanwhile the run report says `offered to developers until
-HH:MM UTC` for the pull request. The decision is one pure function
+class, the hand-over below follows, but not before the pull request has had no new push for
+`handover_after_secs` (four hours by default, at most a week; 0 is off), counted from the later
+of the head's commit time and the first offer of this head and class. Developer sessions often
+repair a red pull request hours after the first failure; without the quiet time an offer chappe
+gave to the owner was followed by the hand-over one pass later, a second message about a pull
+request that was being repaired. A push gives a new head, which voids the offer's records, so the
+offer and the quiet time start over. The offer's own notice and comment name the time of the
+hand-over: the later of the grace's end and the quiet time's end. Meanwhile the run report says
+`offered to developers until HH:MM UTC` for the pull request, and `waiting for a push until HH:MM
+UTC` during the rest of the quiet time. The decision is one pure function
 (`decide::before_handover`) of the pull request's records, the time and the configuration.
 
 - A repair with a model, where configured, runs first; only what it cannot fix is offered.
 - With a working session on the branch nothing changes: it is told, given `wait_secs`, and the
   pull request is handed over after that without an offer.
-- A fork's branch, the webhook and `offer_secs = 0` hand over at once, as before.
+- A fork's branch, the webhook and `offer_secs = 0` hand over at once, as before; so does a
+  working session on the branch, whatever `handover_after_secs` says.
+- `handover_after_secs = 0` hands an offered pull request over as soon as the grace is over (at
+  once for `to=owner` and `to=none`), as before.
 - The offer is sent once per head and class. A notice chappe refuses is reported and recorded as
   `to=none`, so a refusal neither blocks the hand-over nor delays it.
 - If the offer goes out but its record cannot be written, the next pass sends it again, chappe
-  answers "told before", the record becomes `to=none` and the hand-over follows at once, so the
-  owner may get both the offer (when chappe gave it to the owner) and the `handed-over` message.
+  answers "told before", the record becomes `to=none` and the hand-over follows after the quiet
+  time, so the owner may get both the offer (when chappe gave it to the owner) and the
+  `handed-over` message.
 
 ### Handing over and a red default branch (chappe)
 
@@ -1028,6 +1040,8 @@ token_file = "/etc/lineworker/chappe-token" # the steward's token, never an argu
 wait_secs = 600                        # how long a told working session gets (default 600)
 offer_secs = 3600                      # nobody on the branch: offered to the developers this long
                                        # before the hand-over (default 3600, 0 hands over at once)
+handover_after_secs = 14400            # offered: handed over only after this long with no new
+                                       # push (default 14400, 0 right after the offer)
 
 [github]
 account = "lineworker-bot"             # the account the token acts as; only needed when the
