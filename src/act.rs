@@ -414,7 +414,11 @@ fn offer(pr: &PullRequest, class: Class, why: &str, config: &Config, now: Time) 
     let Some((to, grace)) = config.notify.as_ref().zip(config.offer_secs) else {
         return vec![];
     };
-    let until = clock(now + grace);
+    // The hand-over comes after the grace and the quiet time, both counted from this offer.
+    let quiet = config
+        .handover_after_secs
+        .map_or(now, |q| pr.head_pushed_at.max(now) + q);
+    let until = clock((now + grace).max(quiet));
     vec![
         Write::Notice {
             number: pr.number,

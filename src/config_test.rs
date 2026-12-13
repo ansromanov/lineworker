@@ -340,6 +340,38 @@ fn a_chappe_section_turns_the_notifier_on() {
 }
 
 #[test]
+fn the_hand_over_waits_four_quiet_hours_with_chappe_and_is_off_with_zero() {
+    let section = "[chappe]\nurl = \"https://c.example\"\ntoken_file = \"/t\"\n";
+    let file = File::parse(section).unwrap();
+    assert_eq!(
+        file.for_repository("acme/shop").handover_after_secs,
+        Some(14_400)
+    );
+    let file = File::parse(&format!("{section}handover_after_secs = 600\n")).unwrap();
+    assert_eq!(
+        file.for_repository("acme/shop").handover_after_secs,
+        Some(600)
+    );
+    // 0 hands over right after the offer, as before.
+    let file = File::parse(&format!("{section}handover_after_secs = 0\n")).unwrap();
+    assert_eq!(file.for_repository("acme/shop").handover_after_secs, None);
+    // Without an offer there is nothing to wait after.
+    let file = File::parse(&format!("{section}offer_secs = 0\n")).unwrap();
+    assert_eq!(file.for_repository("acme/shop").handover_after_secs, None);
+    for bad in [
+        "handover_after_secs = -1\n",
+        "handover_after_secs = 604801\n",
+    ] {
+        let err = File::parse(&format!("{section}{bad}")).unwrap_err();
+        assert!(err.contains("handover_after_secs"), "{err}");
+        assert!(err.contains("604800"), "{err}");
+    }
+    assert_eq!(Config::default().handover_after_secs, None);
+    let hook = File::parse("[webhook]\nurl_file = \"/u\"\n").unwrap();
+    assert_eq!(hook.for_repository("a/b").handover_after_secs, None);
+}
+
+#[test]
 fn the_offer_to_the_developers_waits_an_hour_with_chappe_and_is_off_without() {
     let section = "[chappe]\nurl = \"https://c.example\"\ntoken_file = \"/t\"\n";
     let file = File::parse(section).unwrap();

@@ -70,13 +70,15 @@
 //!
 //! # Optional: tell the author's working session through chappe first and wait `wait_secs`
 //! # (default 600, at most a day) before acting. Where nobody works on the branch, offer it to
-//! # the project's developers for `offer_secs` (default 3600, 0 is off) before handing it over.
+//! # the project's developers for `offer_secs` (default 3600, 0 is off) and hand it over only
+//! # after `handover_after_secs` with no new push (default 14400, 0 adds no wait beyond the grace).
 //! # The token is read from `token_file`; without this section the notifier is `none`.
 //! [chappe]
 //! url = "https://chappe.example.com"
 //! token_file = "/etc/lineworker/chappe-token"
 //! wait_secs = 600
 //! offer_secs = 3600
+//! handover_after_secs = 14400
 //! ```
 
 use serde::Deserialize;
@@ -167,6 +169,9 @@ pub struct ChappeSection {
     /// How long a pull request nobody works on is offered to the project's developers before
     /// the hand-over (default 3600; 0 hands it over at once).
     pub offer_secs: Option<i64>,
+    /// How long an offered pull request has no new push before the hand-over (default 14400;
+    /// 0 adds no wait beyond the `offer_secs` grace).
+    pub handover_after_secs: Option<i64>,
 }
 
 /// The `[webhook]` section: where hand-overs are POSTed.
@@ -412,10 +417,14 @@ impl File {
             if c.token_file.trim().is_empty() {
                 return Err("the chappe section has an empty token_file".into());
             }
-            for (key, secs) in [("wait_secs", c.wait_secs), ("offer_secs", c.offer_secs)] {
-                if secs.is_some_and(|s| !(0..=86_400).contains(&s)) {
+            for (key, secs, max) in [
+                ("wait_secs", c.wait_secs, 86_400),
+                ("offer_secs", c.offer_secs, 86_400),
+                ("handover_after_secs", c.handover_after_secs, 604_800),
+            ] {
+                if secs.is_some_and(|s| !(0..=max).contains(&s)) {
                     return Err(format!(
-                        "the chappe section's {key} is from 0 to 86400 (a day), so that the \
+                        "the chappe section's {key} is from 0 to {max} seconds, so that the \
                          time a notice gives is clear"
                     ));
                 }
@@ -734,6 +743,8 @@ impl File {
                 config.author_wait_secs = secs;
             }
             config.offer_secs = Some(c.offer_secs.unwrap_or(3600)).filter(|&s| s > 0);
+            config.handover_after_secs = Some(c.handover_after_secs.unwrap_or(14_400))
+                .filter(|&s| s > 0 && config.offer_secs.is_some());
         }
         if let Some(w) = &self.webhook {
             // A webhook has no projects: the repository stands for it.

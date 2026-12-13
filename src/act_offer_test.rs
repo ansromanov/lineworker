@@ -251,3 +251,35 @@ fn an_offer_to_the_developers_is_recorded_as_such_and_waits() {
     assert!(writer.done.borrow().is_empty());
     assert_eq!(bus.sent.borrow().len(), 1);
 }
+
+fn plan_quiet(pr: &PullRequest, now: Time) -> Vec<Write> {
+    let config = Config {
+        handover_after_secs: Some(4 * 3600),
+        ..offering()
+    };
+    let decision = decide(pr, &Default::default(), now, &config);
+    plan(pr, &decision, ALL, &config, now)
+}
+
+#[test]
+fn with_a_quiet_time_the_offer_names_its_end_and_the_owner_hears_nothing_more_until_then() {
+    let pr = conflict();
+    let writes = plan_quiet(&pr, LATER);
+    let end = crate::time::clock(LATER + 4 * 3600);
+    let Write::Notice { notice, .. } = &writes[0] else {
+        panic!("{writes:?}")
+    };
+    assert!(notice.why.contains(&end), "{}", notice.why);
+    assert!(comment_of(&writes).contains(&end), "{writes:?}");
+    // chappe gave it to the owner: nothing the next passes, nor after the grace.
+    let mut pr = conflict();
+    offered_at(&mut pr, LATER);
+    pr.history.offered[0].went = crate::model::OfferWent::Owner;
+    assert_eq!(plan_quiet(&pr, LATER + 420), vec![]);
+    assert_eq!(plan_quiet(&pr, LATER + 3600), vec![]);
+    // Still no push after the quiet time: the comment and the label, no second notice.
+    let writes = plan_quiet(&pr, LATER + 4 * 3600);
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(comment_of(&writes).contains("needs a person"));
+    assert!(!writes.iter().any(|w| matches!(w, Write::Notice { .. })));
+}

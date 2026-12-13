@@ -42,6 +42,10 @@ pub struct Config {
     /// How long a pull request nobody works on is offered to the project's developers before
     /// it is handed to a person; `None` hands it over at once (no notifier that offers).
     pub offer_secs: Option<Time>,
+    /// How long an offered pull request has no new push (counted from the later of its head's
+    /// time and the offer) before it is handed to a person; `None` hands it over as soon as
+    /// the offer allows.
+    pub handover_after_secs: Option<Time>,
 }
 
 impl Default for Config {
@@ -59,6 +63,7 @@ impl Default for Config {
             queue_enabled: true,
             queue_label: None,
             offer_secs: None,
+            handover_after_secs: None,
         }
     }
 }
@@ -282,19 +287,26 @@ pub enum BeforeHandover {
     /// Nobody works on the branch and this head was not offered in this class: send the
     /// reason notice to the branch (chappe offers it to the project's developers) and record it.
     Offer,
-    /// Offered; the developers have until then (a push before it starts over).
-    Wait { until: Time },
-    /// Hand it over now: somebody works on the branch (told as before), the grace is over, or
-    /// there is no offer (no notifier that offers, a fork's branch).
+    /// Offered; nothing until then (a push before it starts over). `for_push` when the grace
+    /// is over (or the offer reached no developer) and the wait is the quiet time
+    /// (`handover_after_secs`) for a push, not the developers' grace.
+    Wait { until: Time, for_push: bool },
+    /// Hand it over now: somebody works on the branch (told as before), the grace and the
+    /// quiet time are over, or there is no offer (no notifier that offers, a fork's branch).
     HandOver,
-    /// chappe gave the offer to the owner (no developer could take it): hand it over now, with
-    /// the comment and the label but no second notice to the owner.
+    /// chappe gave the offer to the owner (no developer could take it) and the quiet time is
+    /// over: hand it over now, with the comment and the label but no second notice to the owner.
     HandOverQuietly,
 }
 
 /// Whether a pull request in `class` that lineworker would hand to a person is first offered to
 /// the project's developers. The grace counts from the offer's record of this head and class,
 /// so a new head (a developer who took the offer pushed) or another class starts over.
+///
+/// An offered pull request is handed over only once it has had no new push for
+/// `handover_after_secs`, counted from the later of its head's time and its first offer: the
+/// developers often repair it hours later. A push gives a new head, which voids the offer's
+/// records, so the offer and the quiet time start over.
 pub fn before_handover(
     pr: &PullRequest,
     class: Class,
@@ -313,16 +325,28 @@ pub fn before_handover(
             .iter()
             .filter(|o| o.head == pr.head && o.class == class.slug())
     };
-    if offers().any(|o| o.went == OfferWent::Owner) {
-        return BeforeHandover::HandOverQuietly;
-    }
-    if offers().any(|o| o.went == OfferWent::Nobody) {
-        return BeforeHandover::HandOver;
-    }
-    match offers().map(|o| o.at).min() {
-        None => BeforeHandover::Offer,
-        Some(at) if now - at < grace => BeforeHandover::Wait { until: at + grace },
-        Some(_) => BeforeHandover::HandOver,
+    let Some(first) = offers().map(|o| o.at).min() else {
+        return BeforeHandover::Offer;
+    };
+    let then = if offers().any(|o| o.went == OfferWent::Owner) {
+        BeforeHandover::HandOverQuietly
+    } else if offers().any(|o| o.went == OfferWent::Nobody) {
+        BeforeHandover::HandOver
+    } else if now - first < grace {
+        return BeforeHandover::Wait {
+            until: first + grace,
+            for_push: false,
+        };
+    } else {
+        BeforeHandover::HandOver
+    };
+    let quiet_since = pr.head_pushed_at.max(first);
+    match config.handover_after_secs {
+        Some(quiet) if now - quiet_since < quiet => BeforeHandover::Wait {
+            until: quiet_since + quiet,
+            for_push: true,
+        },
+        _ => then,
     }
 }
 
@@ -337,433 +361,5 @@ fn budget(pr: &PullRequest, now: Time, config: &Config) -> Option<HandReason> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::mainline::{RedMain, RedReason};
-    use crate::model::tests::{check, failure, pull};
-    use crate::model::{Mergeable, Offered, Repair};
-
-    const T: Time = 1_800_000_000;
-    const LATER: Time = T + 3600;
-
-    fn decide_now(pr: &PullRequest, main: &MainState, now: Time) -> Decision {
-        let mut config = Config::default();
-        config.rules.review_bots = vec!["kilo-code-bot".into()];
-        decide(pr, main, now, &config)
-    }
-
-    fn conflicting() -> PullRequest {
-        let mut pr = pull(T);
-        pr.mergeable = Mergeable::Conflict;
-        pr
-    }
-
-    fn red_main(failed: Option<&str>) -> MainState {
-        MainState {
-            red: Some(RedMain {
-                reason: RedReason::SameFailureAcrossBatches,
-                failure: failed.map(|e| failure("test", e)),
-                since: T,
-            }),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn skipped_and_moving_pull_requests_are_left_alone() {
-        let mut pr = pull(T);
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Nothing
-        );
-        pr.draft = true;
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Skip(SkipReason::Draft)
-        );
-    }
-
-    #[test]
-    fn nothing_happens_before_the_pull_request_was_stuck_long_enough() {
-        let pr = conflicting();
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), T + 300),
-            Decision::Wait {
-                class: Class::Conflict,
-                until: Some(T + 600),
-                why: WaitReason::TooRecent
-            }
-        );
-        // A comment of the author restarts the wait.
-        let mut pr = conflicting();
-        pr.last_author_comment_at = Some(LATER - 60);
-        assert!(matches!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Wait {
-                why: WaitReason::TooRecent,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn a_stuck_conflict_is_repaired() {
-        assert_eq!(
-            decide_now(&conflicting(), &MainState::default(), LATER),
-            Decision::Act(Action::RepairConflict)
-        );
-    }
-
-    #[test]
-    fn a_red_default_branch_stops_every_repair_and_says_whose_failure_it_is() {
-        assert_eq!(
-            decide_now(&conflicting(), &red_main(Some("boom")), LATER),
-            Decision::Wait {
-                class: Class::Conflict,
-                until: None,
-                why: WaitReason::MainIsRed { explained: false }
-            }
-        );
-        let mut pr = pull(T);
-        pr.queue = Queue::Removed {
-            at: T + 100,
-            head: "h1".into(),
-            reason: RemovalReason::FailedCheck,
-            failure: Some(failure("test", "boom")),
-        };
-        assert_eq!(
-            decide_now(&pr, &red_main(Some("boom")), LATER),
-            Decision::Wait {
-                class: Class::RemovedFromQueue,
-                until: None,
-                why: WaitReason::MainIsRed { explained: true }
-            }
-        );
-    }
-
-    #[test]
-    fn a_working_author_is_told_first_and_given_time() {
-        let mut pr = conflicting();
-        pr.author_session = Some("dev-2".into());
-        // The notice says what lineworker will do itself once the wait is over.
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Act(Action::NotifyAuthor {
-                class: Class::Conflict,
-                then: Box::new(Decision::Act(Action::RepairConflict)),
-            })
-        );
-        pr.history.notified_author_at = Some(LATER);
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER + 60),
-            Decision::Wait {
-                class: Class::Conflict,
-                until: Some(LATER + 600),
-                why: WaitReason::AuthorNotified
-            }
-        );
-        // The author did nothing in time: lineworker acts.
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER + 601),
-            Decision::Act(Action::RepairConflict)
-        );
-        // A session that went idle after it was told still gets the time it was promised.
-        let mut idle = pr.clone();
-        idle.author_session = None;
-        assert!(matches!(
-            decide_now(&idle, &MainState::default(), LATER + 60),
-            Decision::Wait {
-                why: WaitReason::AuthorNotified,
-                ..
-            }
-        ));
-        // An idle author is not waited for.
-        let mut pr = conflicting();
-        pr.author_session = None;
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Act(Action::RepairConflict)
-        );
-        // A hand-over is announced as one too.
-        let mut pr = pull(T);
-        pr.author_session = Some("dev-2".into());
-        pr.review_threads = vec![crate::model::ReviewThread {
-            author: "kilo-code-bot".into(),
-            resolved: false,
-            created_at: None,
-        }];
-        assert!(matches!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Act(Action::NotifyAuthor { then, .. })
-                if matches!(*then, Decision::HandToOwner { .. })
-        ));
-    }
-
-    #[test]
-    fn a_green_pull_request_that_nobody_queued_is_queued() {
-        let mut pr = pull(T);
-        pr.queue = Queue::NotQueued;
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Act(Action::Queue)
-        );
-    }
-
-    #[test]
-    fn a_head_the_queue_rejected_is_not_queued_again_unless_main_was_fixed_since() {
-        let mut pr = pull(T);
-        pr.queue = Queue::Removed {
-            at: T + 100,
-            head: "h1".into(),
-            reason: RemovalReason::FailedCheck,
-            failure: Some(failure("test", "boom")),
-        };
-        // The loop of putting the same head back is broken: it is repaired instead.
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Act(Action::RepairFailure {
-                class: Class::RemovedFromQueue
-            })
-        );
-        let fixed = MainState {
-            red_cleared_at: Some(T + 200),
-            ..Default::default()
-        };
-        assert_eq!(decide_now(&pr, &fixed, LATER), Decision::Act(Action::Queue));
-        let fixed_before = MainState {
-            red_cleared_at: Some(T + 50),
-            ..Default::default()
-        };
-        assert_eq!(
-            decide_now(&pr, &fixed_before, LATER),
-            Decision::Act(Action::RepairFailure {
-                class: Class::RemovedFromQueue
-            })
-        );
-    }
-
-    #[test]
-    fn an_infrastructure_failure_is_rerun_once_then_repaired() {
-        let mut pr = pull(T);
-        pr.queue = Queue::NotQueued;
-        let mut flaky = check("test", CheckState::Failure, Some(T + 100));
-        flaky.infrastructure = true;
-        pr.checks = vec![flaky];
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Act(Action::RerunInfrastructure {
-                checks: vec!["test".into()]
-            })
-        );
-        pr.history.reruns.push("h1".into());
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Act(Action::RepairFailure { class: Class::Red })
-        );
-        // Every failed check is rerun, not only the first.
-        let mut pr = pull(T);
-        pr.queue = Queue::NotQueued;
-        let mut lost = check("test", CheckState::Failure, Some(T + 100));
-        lost.infrastructure = true;
-        let mut also = lost.clone();
-        also.name = "build".into();
-        pr.checks = vec![lost, also];
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Act(Action::RerunInfrastructure {
-                checks: vec!["test".into(), "build".into()]
-            })
-        );
-        // Next to a failure of the change, a rerun would not help.
-        let mut pr = pull(T);
-        pr.queue = Queue::NotQueued;
-        let mut flaky = check("test", CheckState::Failure, Some(T + 100));
-        flaky.infrastructure = true;
-        pr.checks = vec![flaky, check("lint", CheckState::Failure, Some(T + 100))];
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::Act(Action::RepairFailure { class: Class::Red })
-        );
-    }
-
-    #[test]
-    fn a_failed_repair_or_a_spent_budget_goes_to_the_owner() {
-        let mut pr = conflicting();
-        pr.history.repairs.push(Repair {
-            at: T + 700,
-            from_head: "h1".into(),
-            pushed_head: None,
-            why: None,
-        });
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::HandToOwner {
-                class: Class::Conflict,
-                why: HandReason::RepairFailed
-            }
-        );
-
-        let mut pr = conflicting();
-        pr.head = "h4".into();
-        for (i, head) in ["h1", "h2", "h3"].iter().enumerate() {
-            pr.history.repairs.push(Repair {
-                at: LATER - 3000 + i as Time,
-                from_head: head.to_string(),
-                pushed_head: Some(format!("{head}+fix")),
-                why: None,
-            });
-        }
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::HandToOwner {
-                class: Class::Conflict,
-                why: HandReason::BudgetSpent
-            }
-        );
-        // A day later the budget is back.
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER + DAY),
-            Decision::Act(Action::RepairConflict)
-        );
-    }
-
-    #[test]
-    fn threads_and_a_missing_review_go_to_a_person() {
-        let mut pr = pull(T);
-        pr.review_threads = vec![crate::model::ReviewThread {
-            author: "kilo-code-bot".into(),
-            resolved: false,
-            created_at: None,
-        }];
-        assert_eq!(
-            decide_now(&pr, &MainState::default(), LATER),
-            Decision::HandToOwner {
-                class: Class::UnresolvedThreads,
-                why: HandReason::NoAutomaticFix
-            }
-        );
-    }
-
-    fn offering() -> Config {
-        Config {
-            notify: Some(NotifyTo {
-                project: "shop".into(),
-                repo: "acme/shop".into(),
-            }),
-            offer_secs: Some(3600),
-            ..Config::default()
-        }
-    }
-
-    fn offered(pr: &mut PullRequest, head: &str, class: Class, at: Time) {
-        pr.history.offered.push(Offered {
-            head: head.into(),
-            class: class.slug().into(),
-            at,
-            went: crate::model::OfferWent::Developers,
-        });
-    }
-
-    #[test]
-    fn nobody_on_the_branch_gets_the_offer_first_and_the_hand_over_only_after_the_grace() {
-        let config = offering();
-        let mut pr = conflicting();
-        let step = |pr: &PullRequest, now| before_handover(pr, Class::Conflict, now, &config);
-        assert_eq!(step(&pr, LATER), BeforeHandover::Offer);
-        // Offered once: the clock starts at the offer's record, and nothing is sent again.
-        offered(&mut pr, "h1", Class::Conflict, LATER);
-        assert_eq!(
-            step(&pr, LATER + 60),
-            BeforeHandover::Wait {
-                until: LATER + 3600
-            }
-        );
-        assert_eq!(
-            step(&pr, LATER + 3599),
-            BeforeHandover::Wait {
-                until: LATER + 3600
-            }
-        );
-        // The grace is over with the same head still stuck: hand it over.
-        assert_eq!(step(&pr, LATER + 3600), BeforeHandover::HandOver);
-    }
-
-    #[test]
-    fn a_new_head_or_another_class_starts_the_offer_over() {
-        let config = offering();
-        let mut pr = conflicting();
-        // A taken offer pushes a commit: the old head's offer does not count.
-        offered(&mut pr, "h0", Class::Conflict, T);
-        assert_eq!(
-            before_handover(&pr, Class::Conflict, LATER, &config),
-            BeforeHandover::Offer
-        );
-        offered(&mut pr, "h1", Class::Conflict, LATER);
-        assert_eq!(
-            before_handover(&pr, Class::UnresolvedThreads, LATER + 60, &config),
-            BeforeHandover::Offer
-        );
-    }
-
-    #[test]
-    fn a_session_on_the_branch_a_fork_or_no_offer_hands_over_as_before() {
-        let config = offering();
-        let mut working = conflicting();
-        working.author_session = Some("dev-2".into());
-        assert_eq!(
-            before_handover(&working, Class::Conflict, LATER, &config),
-            BeforeHandover::HandOver
-        );
-        let mut fork = conflicting();
-        fork.head_repo = Some("someone/shop".into());
-        assert_eq!(
-            before_handover(&fork, Class::Conflict, LATER, &config),
-            BeforeHandover::HandOver
-        );
-        // Without a notifier that offers (none, a webhook) or with the offer turned off.
-        let off = Config {
-            offer_secs: None,
-            ..offering()
-        };
-        assert_eq!(
-            before_handover(&conflicting(), Class::Conflict, LATER, &off),
-            BeforeHandover::HandOver
-        );
-        assert_eq!(
-            before_handover(&conflicting(), Class::Conflict, LATER, &Config::default()),
-            BeforeHandover::HandOver
-        );
-    }
-
-    #[test]
-    fn an_offer_chappe_gave_to_the_owner_is_handed_over_at_once_without_a_second_notice() {
-        let config = offering();
-        let mut pr = conflicting();
-        offered(&mut pr, "h1", Class::Conflict, LATER);
-        pr.history.offered[0].went = crate::model::OfferWent::Owner;
-        // No developer could take it: the owner has it already, so no grace and no notice.
-        assert_eq!(
-            before_handover(&pr, Class::Conflict, LATER + 1, &config),
-            BeforeHandover::HandOverQuietly
-        );
-        // Only for that head and class.
-        assert_eq!(
-            before_handover(&pr, Class::UnresolvedThreads, LATER + 1, &config),
-            BeforeHandover::Offer
-        );
-    }
-
-    #[test]
-    fn an_offer_that_reached_nobody_is_handed_over_at_once_with_its_notice() {
-        // chappe had told this head and reason before (to the author's session: the same key),
-        // or refused it: no developer got an offer, so there is nothing to wait for.
-        let config = offering();
-        let mut pr = conflicting();
-        offered(&mut pr, "h1", Class::Conflict, LATER);
-        pr.history.offered[0].went = crate::model::OfferWent::Nobody;
-        assert_eq!(
-            before_handover(&pr, Class::Conflict, LATER + 1, &config),
-            BeforeHandover::HandOver
-        );
-    }
-}
+#[path = "decide_test.rs"]
+mod tests;
