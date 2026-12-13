@@ -1041,7 +1041,7 @@ wait_secs = 600                        # how long a told working session gets (d
 offer_secs = 3600                      # nobody on the branch: offered to the developers this long
                                        # before the hand-over (default 3600, 0 hands over at once)
 handover_after_secs = 14400            # offered: handed over only after this long with no new
-                                       # push (default 14400, 0 right after the offer)
+                                       # push (default 14400, 0 no wait beyond offer_secs)
 
 [github]
 account = "lineworker-bot"             # the account the token acts as; only needed when the

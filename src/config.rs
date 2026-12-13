@@ -71,7 +71,7 @@
 //! # Optional: tell the author's working session through chappe first and wait `wait_secs`
 //! # (default 600, at most a day) before acting. Where nobody works on the branch, offer it to
 //! # the project's developers for `offer_secs` (default 3600, 0 is off) and hand it over only
-//! # after `handover_after_secs` with no new push (default 14400, 0 is right after the offer).
+//! # after `handover_after_secs` with no new push (default 14400, 0 adds no wait beyond the grace).
 //! # The token is read from `token_file`; without this section the notifier is `none`.
 //! [chappe]
 //! url = "https://chappe.example.com"
@@ -170,7 +170,7 @@ pub struct ChappeSection {
     /// the hand-over (default 3600; 0 hands it over at once).
     pub offer_secs: Option<i64>,
     /// How long an offered pull request has no new push before the hand-over (default 14400;
-    /// 0 hands it over right after the offer).
+    /// 0 adds no wait beyond the `offer_secs` grace).
     pub handover_after_secs: Option<i64>,
 }
 

@@ -229,7 +229,7 @@ While lineworker changes a branch, its claim comment uses chappe's lock form
 url = "https://chappe.example.com"
 token_file = "/etc/lineworker/chappe-token"
 # offer_secs = 3600   # how long the developers may take a stuck pull request; 0 hands over at once
-# handover_after_secs = 14400   # hand over only after this long with no new push; 0 is off
+# handover_after_secs = 14400   # hand over only after this long with no new push; 0 adds no wait beyond offer_secs
 ```
 
 See [Telling the author](docs/design.md#telling-the-author-chappe).

@@ -109,7 +109,7 @@ and `offer_secs` (how long a pull request nobody works on is offered to the proj
 before the hand-over, default 3600, at most a day; 0 hands it over at once, as before) and
 `handover_after_secs` (an offered pull request is handed over only after it has had no new push
 this long, counted from the later of its head's commit and the offer; default 14400, at most a
-week; 0 hands it over right after the offer, as before). A claim on a repository chappe knows uses chappe's lock form,
+week; 0 adds no wait beyond the `offer_secs` grace, as before). A claim on a repository chappe knows uses chappe's lock form,
 `<!-- agent-lock: claimed -->`.
 
 `[webhook]`: `url_file` (the URL, read from a file), optional `wait_secs`. Hand-overs only; see
