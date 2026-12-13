@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.14.0 (2026-12-12)
+
+### Bug fixes
+- **repair:** Bound the Job's disks, pin its image, mint its read token (#170)
+- **repair:** Scan the working copy for the model's credential in the local runner (#175)
+
+### Features
+- **repair:** Run the stages of a repair Job with lineworker repair-job (#171)
+- **repair:** Run a repository's repair in a Kubernetes Job (#173)
+- **repair:** A daily repair limit across all repositories (#176)
+
 ## v0.13.0 (2026-12-12)
 
 ### Bug fixes
