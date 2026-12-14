@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.15.0 (2026-12-14)
+
+### Features
+- **decide:** Hand over after a quiet time, not one pass after an offer (#178)
+
 ## v0.14.0 (2026-12-12)
 
 ### Bug fixes
