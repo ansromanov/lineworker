@@ -227,8 +227,14 @@ pub fn plan_with(
                     ModelDecision::Skip(ModelSkip::PullBudgetSpent | ModelSkip::DayBudgetSpent) => {
                         no_model = RepairDecision::Skip(Skip::DayBudgetSpent);
                     }
-                    // Not lineworker's to repair: as without the section.
-                    ModelDecision::Skip(_) => no_model = RepairDecision::Skip(Skip::Off),
+                    // The model did not take it: a person, told that the model is set up.
+                    ModelDecision::Skip(_) => {
+                        no_model = RepairDecision::Skip(Skip::Off);
+                        decision = Decision::HandToOwner {
+                            class: Class::Conflict,
+                            why: HandReason::ModelDeclined,
+                        };
+                    }
                 }
             }
             match no_model {
@@ -307,7 +313,12 @@ pub fn plan_with(
                         why: HandReason::BudgetSpent,
                     };
                 }
-                ModelDecision::Skip(_) => {}
+                ModelDecision::Skip(_) => {
+                    decision = Decision::HandToOwner {
+                        class: Class::Red,
+                        why: HandReason::ModelDeclined,
+                    };
+                }
             }
         }
         let writes = plan_writes(pr, &decision, can, config, now);

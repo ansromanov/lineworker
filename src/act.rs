@@ -98,7 +98,7 @@ pub trait Writer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Handoff {
     Decided(HandReason),
-    /// A repair needs a model, which this version does not run.
+    /// A repair needs a model, and the repository has none set up.
     RepairUnavailable,
     CannotQueue,
     /// The forge would merge it now; lineworker does not merge.
@@ -327,12 +327,17 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
         Handoff::Decided(HandReason::TooManyFailures) => {
             format!("{stuck}; too many failed checks to repair automatically")
         }
+        Handoff::Decided(HandReason::ModelDeclined) => {
+            format!(
+                "{stuck}; model repair is set up for this repository, but it did not take this pull request"
+            )
+        }
         Handoff::Decided(HandReason::NoAutomaticFix) => {
             format!("{stuck}; lineworker cannot fix this itself yet")
         }
         Handoff::RepairUnavailable => {
             format!(
-                "{stuck}; repairing it needs a model, which this version of lineworker does not run"
+                "{stuck}; repairing it needs a model, and model repair is not set up for this repository ([repository.repair.model])"
             )
         }
         Handoff::CannotQueue => {

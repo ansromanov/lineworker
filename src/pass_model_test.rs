@@ -480,10 +480,14 @@ fn handoff_body(exec: &Recording) -> String {
 
 #[test]
 fn a_red_check_the_model_cannot_take_is_handed_over_with_the_reason() {
-    // No red case: the hand-off says what it always said.
+    // A model without the red case: it is set up, and it did not take this one.
     let (exec, _) = red_pass(vec![red(5)], true, &red_config(false), Some(LOG));
     let body = handoff_body(&exec);
-    assert!(body.contains("needs a model"), "{body}");
+    assert!(
+        body.contains("model repair is set up for this repository, but it did not take"),
+        "{body}"
+    );
+    assert!(!body.contains("needs a model"), "{body}");
     // A model for red checks, and no log to give it.
     let (exec, _) = red_pass(vec![red(5)], true, &red_config(true), None);
     let body = handoff_body(&exec);

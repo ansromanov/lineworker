@@ -117,6 +117,8 @@ pub enum HandReason {
     LogUnreadable,
     /// Red checks with a model: more failed checks than one repair takes.
     TooManyFailures,
+    /// The repository has a model repair set up, and it did not take this pull request.
+    ModelDeclined,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
