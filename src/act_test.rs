@@ -160,7 +160,14 @@ fn what_needs_a_repair_is_handed_to_a_person_once_per_head() {
         "{body}"
     );
     assert!(body.contains("conflict for 2 h"), "{body}");
-    assert!(body.contains("needs a model"), "{body}");
+    assert!(
+        body.contains(
+            "repairing it needs a model, and model repair is not set up for this repository \
+             ([repository.repair.model])"
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("does not run"), "{body}");
     // The next run reads the marker back and writes nothing for this head.
     pr.history = crate::markers::history([(body, LATER)]);
     assert_eq!(plan_now(&pr, ALL), vec![]);
@@ -303,7 +310,8 @@ fn a_refused_label_does_not_keep_the_person_from_being_told() {
     assert!(
         out.report.contains(
             "#7: did comment \"**lineworker** needs a person here: conflict for 2 h; repairing it \
-             needs a model, which this version of lineworker does not run.\"; failed to add the \
+             needs a model, and model repair is not set up for this repository \
+             ([repository.repair.model]).\"; failed to add the \
              label \"lineworker: needs a person\": HTTP 403\n"
         ),
         "{}",
@@ -1011,6 +1019,10 @@ fn a_red_check_the_model_could_not_take_says_why_in_the_comment_and_the_notice()
         (
             HandReason::TooManyFailures,
             "too many failed checks to repair automatically",
+        ),
+        (
+            HandReason::ModelDeclined,
+            "model repair is set up for this repository, but it did not take this pull request",
         ),
     ] {
         let writes = red_handed(why);
