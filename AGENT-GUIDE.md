@@ -52,14 +52,15 @@ something cannot be tested.
   comment that names the current head:
   `gh pr comment <url> --body "<!-- code-review: done --> head $(git rev-parse HEAD): findings fixed"` (run from the branch's checkout, after the push).
   Only then turn auto-merge on: `gh pr merge --auto --squash`. If a session ends before that, the scheduled
-  `rearm` job (`dependabot-automerge.yml`, `scripts/arm-reviewed.py`) arms a pull request whose owner's marker
+  `rearm` job (`dependabot-automerge.yml`, from `ansromanov/ci-workflows`) arms a pull request whose owner's marker
   names its current head, or merges it at once when it is already mergeable; a new commit voids the marker. To hold a marked pull request, convert it to a
   draft (turning auto-merge off is not enough). Then handle the review-bot threads (`gh-pr-threads wait|list|resolve`) and follow
   `gh pr checks --watch`. Never merge by hand or with `--admin`. Small tasks of one subsystem go into one pull
   request (`Closes #A`, `Closes #B`). Dependabot's pull requests get auto-merge from
   `dependabot-automerge.yml`; the same workflow arms a marked pull request as the owner (`RELEASE_TOKEN`).
 - The review is the author's own `/code-review` and the marker comment above; there is no review-bot check in
-  CI (the Kilo bot is not installed for this owner).
+  CI (the Kilo bot is not installed for this owner). The `code-review` check
+  (`.github/workflows/code-review.yml`, from `ansromanov/ci-workflows`) is green only when the marker names the current head.
 - Commit messages and pull request titles are [Conventional Commits](https://www.conventionalcommits.org)
   (`feat:`, `fix:`, `docs:`, `refactor:`, `ci:`, `chore:`); the changelog and versions come from them.
 - Files stay at or below 800 production lines (`scripts/check-file-size.py`). Split the module; never raise

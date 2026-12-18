@@ -222,14 +222,11 @@ jobs:
     needs: [changes, rust, msrv, docker, secrets, tests-changed, issue-linked, deny, deploy]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Every job succeeded (fail closed)
-        run: python3 scripts/check-needs.py
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          EVENT_NAME: ${{ github.event_name }}
-          # These run only for pull requests, so they are skipped on a push.
-          ALLOW_SKIPPED: tests-changed,issue-linked
-          # Skipped on a pull request that does not touch their inputs (`changes` decides;
+      - uses: ansromanov/ci-workflows/check-needs@v1
+        with:
+          needs: ${{ toJSON(needs) }}
+          # Run only for pull requests, so skipped on a push; and docker/deploy, which are
+          # also skipped on a pull request that does not touch their inputs (`changes` decides;
           # if `changes` itself fails, it is in `needs` and fails this job).
-          ALLOW_SKIPPED_ALWAYS: docker,deploy
+          allow-skipped: tests-changed,issue-linked,docker,deploy
+          allow-skipped-pr: docker,deploy
