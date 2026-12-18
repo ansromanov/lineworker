@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.16.0 (2026-12-18)
+
+### Features
+- **repair:** Ask, then claim, then repair with a model (repair_coordination) (#197)
+
 ## v0.15.1 (2026-12-18)
 
 ### Bug fixes
