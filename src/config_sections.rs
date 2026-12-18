@@ -1,0 +1,59 @@
+//! The small sections of the configuration file that name an account, an app or a notifier.
+
+use serde::Deserialize;
+
+/// The `[github]` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GithubSection {
+    /// Act as a GitHub App; it wins over `GITHUB_TOKEN` when both are set.
+    pub app: Option<AppSection>,
+    /// The account the token acts as, for a token that cannot read `/user`: only its markers
+    /// are trusted. Without it and without a readable account a repository is refused.
+    pub account: Option<String>,
+}
+
+/// The `[gitea]` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GiteaSection {
+    /// The account the token acts as; see [`GithubSection::account`].
+    pub account: Option<String>,
+}
+
+/// A GitHub App installed on every owner whose repositories lineworker serves.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AppSection {
+    pub app_id: u64,
+    /// A PEM file with the app's private key, so the key never appears in an argument.
+    pub private_key_file: String,
+}
+
+/// Where chappe is and how lineworker authenticates to it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChappeSection {
+    /// The service, for example `https://chappe.example.com`.
+    pub url: String,
+    /// A file holding the token, so the token never appears in an argument or this file.
+    pub token_file: String,
+    /// How long to leave a pull request alone after telling its author's working session.
+    pub wait_secs: Option<i64>,
+    /// How long a pull request nobody works on is offered to the project's developers before
+    /// the hand-over (default 3600; 0 hands it over at once).
+    pub offer_secs: Option<i64>,
+    /// How long an offered pull request has no new push before the hand-over (default 14400;
+    /// 0 adds no wait beyond the `offer_secs` grace).
+    pub handover_after_secs: Option<i64>,
+}
+
+/// The `[webhook]` section: where hand-overs are POSTed.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookSection {
+    /// A file holding the URL (it often holds a secret, so it is not in this file).
+    pub url_file: String,
+    /// How long to leave a pull request alone after a hand-over notice.
+    pub wait_secs: Option<i64>,
+}

@@ -244,7 +244,7 @@ hand-over: the later of the grace's end and the quiet time's end. Meanwhile the 
 UTC` during the rest of the quiet time. The decision is one pure function
 (`decide::before_handover`) of the pull request's records, the time and the configuration.
 
-- A repair with a model, where configured, runs first; only what it cannot fix is offered.
+- A repair with a model, where configured, runs first (with `repair_coordination = "ask"` after its own offer, see [Coordinating a repair](#coordinating-a-repair)); only what it cannot fix is offered.
 - With a working session on the branch nothing changes: it is told, given `wait_secs`, and the
   pull request is handed over after that without an offer.
 - A fork's branch, the webhook and `offer_secs = 0` hand over at once, as before; so does a
@@ -302,6 +302,38 @@ form with the outcome and leaves (`DELETE /v1/sessions/{handle}`). If the notifi
 claim, the claim is released at once and the branch is not changed. The repair without a model
 claims the branch right before its push and releases it after; a session is registered only with
 a notifier that can hold a branch (chappe), so a webhook keeps the forge comment alone.
+
+### Coordinating a repair
+
+A repair with a model runs for minutes; a session of an agent or a person can be fixing the same
+pull request for an hour. `repair_coordination` (`off`, `ask`, `idle-only`, per repository over a
+file default; durations `repair_ask_secs`, `repair_offer_secs`, `repair_idle_secs`, see the
+[reference](src/configuration.md#coordinating-a-model-repair)) orders it: **ask, claim, repair**.
+The decision is one pure function, `repair_coord::coordinate` (pull request and its records, the
+author's session the notifier knows, the time, the configuration), and a pass applies it only to a
+model repair it has already decided on (`pass_coord::step`):
+
+- **a session works on the branch** (chappe knows it): it is told as before and the pull request is
+  never repaired while the session is alive. A session that was told and is gone gets
+  `repair_ask_secs` from the notice (counted from the notice of this head, not an older one), then
+  the repair may start;
+- **nobody works on it, chappe offers**: the ordinary notice goes to the branch (offered to the
+  project's developers) with the `offered` record, saying that lineworker repairs it with a model at
+  the time named. After `repair_offer_secs` without a take the repair starts. An offer chappe gave
+  to the owner (no developer to take it) lets the repair start at once; one chappe refused or had
+  told before falls back to the idle rule;
+- **no chappe, chappe unreachable, or `idle-only`**: only a pull request idle for
+  `repair_idle_secs` (no push, no comment of its author, no review thread) is repaired. An
+  unreadable chappe still fails the run, as before;
+- **claim**: before the model starts the repair claims the branch (the claim comment, chappe's
+  session) and releases it when the attempt ends, whatever its outcome; a refused claim means no
+  repair, and no attempt is spent;
+- **superseded**: right before the push the repair reads the pull request's head again; if it moved,
+  the result is dropped, nothing is pushed, and the outcome is `superseded`.
+
+`off` (the default) keeps the order of before: a working session is told and left alone, anything
+else is repaired once the quiet time is over, the claim comes around the push only. The head check
+before the push applies in every mode where the forge can read the head.
 
 ### Repair without a model
 
@@ -1026,6 +1058,10 @@ review_bots = ["review-bot"]           # the default of every repository below
 release_titles = ["release:"]          # title prefixes of release pull requests; replaces the built-in release-tool titles, [] = none
 release_labels = ["release-pr"]        # labels of release pull requests; replaces "autorelease: pending", [] = none
 fail_on_repository_error = true        # false: a failing repository does not fail the run
+repair_coordination = "off"            # off | ask | idle-only: who may be fixing a pull request before a model repair starts
+repair_ask_secs = 900                  # ask: a told session has this long to answer
+repair_offer_secs = 900                # ask: an offer to the developers stays open this long
+repair_idle_secs = 14400               # ask without chappe, idle-only: repair only after this long with no activity
 
 [[repository]]
 name = "acme/deploy"
@@ -1043,6 +1079,7 @@ infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 
 infrastructure_jobs = ["*setup*"]                     # check names that only prepare a runner
 infrastructure_log_patterns = ["registry unavailable"] # added to the built-in texts
 chappe_project = "deploy"              # with [chappe]; default the repository's name in lowercase
+repair_coordination = "ask"            # this repository only (also repair_*_secs); the file's is the default
 
 [chappe]                               # optional; without it the notifier is `none`
 url = "https://chappe.example.com"

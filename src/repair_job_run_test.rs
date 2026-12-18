@@ -281,6 +281,11 @@ impl Writer for Forge {
     }
 }
 
+thread_local! {
+    /// Whether the next [`task`] claims its branch before the repair starts.
+    static CLAIM_FIRST: Cell<bool> = const { Cell::new(false) };
+}
+
 fn task(case: Case) -> Task {
     let config = crate::config::File::parse(TOML)
         .unwrap()
@@ -297,6 +302,7 @@ fn task(case: Case) -> Task {
         config,
         case,
         logs: vec![],
+        claim_first: CLAIM_FIRST.get(),
     }
 }
 
@@ -833,4 +839,30 @@ fn lineworker_judges_the_model_s_answer_again_before_it_checks_the_change() {
     none.report = None;
     let r = run_with(Case::Conflict, true, |_| {}, |_| {}, &none);
     assert!(!pushed(&r));
+}
+
+#[test]
+fn a_claim_made_before_the_job_is_released_after_the_push_once() {
+    CLAIM_FIRST.set(true);
+    let r = run_with(Case::Conflict, true, |_| {}, |_| {}, &ready());
+    CLAIM_FIRST.set(false);
+    let report = r.report.unwrap();
+    assert_eq!(report.pushed.as_deref(), Some("beefcafe99"), "{:#?}", r.log);
+    let kinds: Vec<_> = r
+        .comments
+        .iter()
+        .map(|c| c.lines().next().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(kinds[0], "<!-- lineworker: claimed -->", "{kinds:?}");
+    assert_eq!(
+        kinds.iter().filter(|k| k.contains("claimed")).count(),
+        1,
+        "{kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|k| k.contains("released")).count(),
+        1,
+        "{kinds:?}"
+    );
+    assert!(kinds.last().unwrap().contains("model-repair"), "{kinds:?}");
 }

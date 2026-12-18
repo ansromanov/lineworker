@@ -536,9 +536,36 @@ pub fn model_repair(
             record: None,
         });
     }
+    let held = match crate::repair::claim_before(writer, notifier, task, agent, now) {
+        Ok(held) => held,
+        Err(why) => {
+            return Ok(Report {
+                pushed: None,
+                line: format!(
+                    "left out the repair with a model: the claim was refused ({}); nothing was \
+                     changed",
+                    crate::repair::scrub(&crate::repair::last_lines(&why, 1))
+                ),
+                spent: false,
+                record: None,
+            });
+        }
+    };
     let d = attempt(
         jobs, workspaces, writer, notifier, remote, task, agent, now, true,
-    )?;
+    );
+    // Whatever the attempt came to, the claim made before it is given back.
+    let said = match &d {
+        Ok(d) => match &d.end {
+            End::Pushed(commit) => format!("pushed {}", crate::repair::short(commit)),
+            _ => "nothing was pushed".into(),
+        },
+        Err(_) => "the repair did not finish".into(),
+    };
+    let mut late = None;
+    crate::repair::release_after(writer, notifier, held, &said, now, &mut late);
+    let mut d = d?;
+    d.unreleased = d.unreleased.or(late);
     let outcome = match d.end {
         End::Pushed(commit) => ModelOutcome::Pushed { commit },
         End::Unfit(files) => ModelOutcome::Failed {

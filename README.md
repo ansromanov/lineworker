@@ -234,6 +234,21 @@ token_file = "/etc/lineworker/chappe-token"
 
 See [Telling the author](docs/design.md#telling-the-author-chappe).
 
+A repair with a model can race a session that is already fixing the pull request. Set
+`repair_coordination = "ask"` (globally or per repository) and lineworker first asks: a session on
+the branch is never repaired over, a pull request nobody works on is offered to the developers and
+repaired after `repair_offer_secs` if nobody takes it, and without chappe only a pull request idle
+for `repair_idle_secs` is repaired; the branch is claimed before the repair and the result is
+dropped (`superseded`) if the head moved. `off` is the default. Every duration is a key; see
+[Coordinating a model repair](docs/src/configuration.md#coordinating-a-model-repair).
+
+```toml
+repair_coordination = "ask"   # off (default) | ask | idle-only
+# repair_ask_secs = 900       # a told session has this long to answer
+# repair_offer_secs = 900     # an offer to the developers stays open this long
+# repair_idle_secs = 14400    # no chappe: repair only after this long with no activity
+```
+
 ## Run on a schedule
 
 A run is one stateless pass (state lives in marked pull request comments), so a timer is all it

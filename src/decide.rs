@@ -46,6 +46,9 @@ pub struct Config {
     /// time and the offer) before it is handed to a person; `None` hands it over as soon as
     /// the offer allows.
     pub handover_after_secs: Option<Time>,
+    /// Who may be working on a pull request before a model repair starts it, and how long each
+    /// step waits (`repair_coordination` and its durations).
+    pub coordination: crate::repair_coord::Coordination,
 }
 
 impl Default for Config {
@@ -64,6 +67,7 @@ impl Default for Config {
             queue_label: None,
             offer_secs: None,
             handover_after_secs: None,
+            coordination: crate::repair_coord::Coordination::default(),
         }
     }
 }

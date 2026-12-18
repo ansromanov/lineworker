@@ -212,6 +212,7 @@ fn task(case: Case) -> Task {
         } else {
             vec![]
         },
+        claim_first: false,
     }
 }
 
