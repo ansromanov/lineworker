@@ -50,10 +50,14 @@ labels. Counters count from the process start (they restart at zero with every r
 | `lineworker_model_runs_total` | counter | `step`, `outcome` | model runs (`step` is `repair`); `outcome` is `pushed`, `unresolved`, `usage_limit` or `failed` |
 | `lineworker_model_tokens_total` | counter | `step`, `kind` | tokens of model runs as they reported them; `kind` is `input`, `output`, `cache_read` or `cache_write` |
 | `lineworker_model_cost_usd_total` | counter | `step` | the list-price equivalent of model runs in US dollars, as Claude Code reported it (also for a subscription) |
+| `lineworker_repairs_total` | counter | `repository`, `case`, `outcome`, `model` | model repair attempts; `case` is `conflict` or `red`; `outcome` is `pushed`, `check_failed`, `no_change`, `refused` (paths it may not change), `timed_out`, `unresolved`, `superseded` (the pull request's head moved while the repair ran; nothing was pushed), `usage_limit`, `unauthenticated`, `not_started` (failed before the model ran) or `failed` |
+| `lineworker_repair_tokens_total` | counter | `repository`, `model`, `kind` | tokens of model repairs as they reported them; `kind` is `input`, `output`, `cache_read` or `cache_write` |
+| `lineworker_repair_cost_usd_total` | counter | `repository`, `model` | the list-price equivalent of model repairs in US dollars, as Claude Code reported it |
+| `lineworker_repair_duration_seconds` | histogram | | how long a model repair attempt took, Job and checks included (10 s to 1 h) |
 | `lineworker_rate_limit_remaining` | gauge | `forge`, `owner` | requests left, as the forge last said (`owner` is `-` when the request is not for an owner) |
 | `lineworker_rate_limit_waits_total` | counter | `forge`, `outcome` | waits for a rate limit: `waited`, or `gave_up` |
 
-A model run is also one row of the stats page's recent actions (`repair the conflict with a model`, with its outcome); its usage line is in the pull request's comment, and the totals are the metrics above.
+A model run is also one row of the stats page's recent actions (`repair the conflict with a model`, with its outcome) and of its repairs section; its usage line is in the pull request's comment, and the totals are the metrics above. With `[model] store_file`, every attempt is also logged beside the store, in `<store_file>.repairs.jsonl` (one JSON object a line, the latest 500), so the stats page keeps them across restarts.
 
 The classes of `lineworker_pull_requests` are `healthy`, `skipped`, `conflict`, `removed`, `red`,
 `not-queued`, `threads` and `not-reviewed`, and every class is present (with `0`) for a repository
@@ -108,13 +112,17 @@ may vanish.
 - **Recent actions**: the last 200 things lineworker would do or did (`would` on a dry run, `did`,
   `failed`, `skipped`), with a link to the pull request, who was told and, for a failure, the
   error the forge or the notifier gave.
+- **Repairs with a model**: the last 20 attempts (when, repository, a link to the pull request,
+  case, model, outcome, tokens by kind, cost and how long it took), and the totals of the last 24
+  hours and 7 days (attempts, how many started the model against `[model] repairs_per_day`,
+  pushed, tokens, cost). With `store_file` it starts from the attempts logged before the process.
 - **API requests** and **rate limits**: the same numbers as the metrics, and the forbidden and
   not-found requests by endpoint, which name the request behind a count of `403`s.
 - **Configuration**: the effective settings. A token, a key or a webhook URL is shown as the name
   of the file it is read from; the contents are never read for the page.
 
-It keeps its memory in the process: a restart empties it, and the metrics and the repositories'
-own comments remain the record.
+It keeps its memory in the process: a restart empties it (except the repairs logged beside
+`store_file`), and the metrics and the repositories' own comments remain the record.
 
 ## Grafana
 

@@ -49,6 +49,20 @@ pub fn allowed_env() -> &'static [&'static str] {
     ALLOWED_ENV
 }
 
+/// `pairs` as git's command-scope configuration in the environment (`GIT_CONFIG_COUNT`,
+/// `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`): trusted like `git -c`, and in no argument.
+pub fn config_env(pairs: &[(String, String)]) -> Vec<(String, String)> {
+    if pairs.is_empty() {
+        return vec![];
+    }
+    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), pairs.len().to_string())];
+    for (i, (key, value)) in pairs.iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{i}"), key.clone()));
+        env.push((format!("GIT_CONFIG_VALUE_{i}"), value.clone()));
+    }
+    env
+}
+
 /// Where a repository's git remote is and the token that may push to it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Remote {
@@ -68,20 +82,17 @@ impl Remote {
     /// The environment that authenticates git to this remote (empty without a token): an
     /// `Authorization` header for this URL only, so the token is in no argument and no URL.
     pub fn auth_env(&self) -> Vec<(String, String)> {
-        let Some(basic) = self.basic() else {
-            return vec![];
-        };
-        vec![
-            ("GIT_CONFIG_COUNT".into(), "1".into()),
+        config_env(&self.auth_config().into_iter().collect::<Vec<_>>())
+    }
+
+    /// The git configuration of [`Remote::auth_env`]: `None` without a token.
+    fn auth_config(&self) -> Option<(String, String)> {
+        self.basic().map(|basic| {
             (
-                "GIT_CONFIG_KEY_0".into(),
                 format!("http.{}.extraHeader", self.url),
-            ),
-            (
-                "GIT_CONFIG_VALUE_0".into(),
                 format!("Authorization: Basic {basic}"),
-            ),
-        ]
+            )
+        })
     }
 
     /// The token, for searching a change for it; never to be printed.
@@ -303,6 +314,20 @@ impl LocalGit {
             .map_or_else(|| text.to_string(), |r| r.redact(text))
     }
 
+    /// The git configuration of every git command here: the working copy is a safe directory
+    /// (in a Job its volume belongs to another user, and git would refuse it as of "dubious
+    /// ownership"); with `auth`, the remote's credentials too.
+    fn git_env(&self, auth: bool) -> Vec<(String, String)> {
+        let mut pairs = vec![(
+            "safe.directory".to_string(),
+            self.dir.to_string_lossy().into_owned(),
+        )];
+        if auth {
+            pairs.extend(self.remote.as_ref().and_then(Remote::auth_config));
+        }
+        config_env(&pairs)
+    }
+
     /// Runs git with `args`; with `auth` the remote's credentials are in its environment.
     fn git(&self, args: &[&str], auth: bool) -> Result<Ran, String> {
         let mut cmd = Command::new("git");
@@ -323,10 +348,8 @@ impl LocalGit {
             .env("GIT_AUTHOR_NAME", NAME)
             .env("GIT_AUTHOR_EMAIL", EMAIL)
             .env("GIT_COMMITTER_NAME", NAME)
-            .env("GIT_COMMITTER_EMAIL", EMAIL);
-        if auth && let Some(remote) = &self.remote {
-            cmd.envs(remote.auth_env());
-        }
+            .env("GIT_COMMITTER_EMAIL", EMAIL)
+            .envs(self.git_env(auth));
         let mut ran = spawn(cmd, &self.dir, GIT_TIMEOUT)?;
         ran.output = self.redact(&ran.output);
         Ok(ran)
@@ -554,7 +577,8 @@ impl Workspace for LocalGit {
         clean_env(&mut cmd);
         cmd.env("HOME", &self.home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .envs(self.git_env(false));
         let raw = spawn_raw(cmd, &self.dir, GIT_TIMEOUT, None)?;
         Ok(self.redact(&String::from_utf8_lossy(&raw.stdout)))
     }

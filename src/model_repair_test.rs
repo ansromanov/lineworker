@@ -150,9 +150,14 @@ impl ModelRunner for Runner {
     }
 }
 
-struct Forge(Log, RefCell<Vec<String>>);
+/// The log, the comment bodies, and the head the pull request has now (`None`: the forge cannot
+/// say).
+struct Forge(Log, RefCell<Vec<String>>, Option<String>);
 
 impl Writer for Forge {
+    fn pull_head(&self, _repo: &str, _number: u64) -> Option<Result<String, String>> {
+        self.2.clone().map(Ok)
+    }
     fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
         Some(Ok("main".into()))
     }
@@ -189,6 +194,7 @@ fn task() -> Task {
         config,
         case: Case::Conflict,
         logs: vec![],
+        claim_first: false,
     }
 }
 
@@ -235,7 +241,7 @@ fn attempt_scanning(
     let log: Log = Rc::default();
     let mut fake = Fake::new(&log);
     change(&mut fake);
-    let forge = Forge(log.clone(), RefCell::default());
+    let forge = Forge(log.clone(), RefCell::default(), None);
     let runner = Runner {
         log: log.clone(),
         answer,
@@ -508,7 +514,7 @@ impl ModelRunner for Limited {
 #[test]
 fn after_a_usage_limit_the_next_planned_repair_does_not_run_the_model() {
     let log: Log = Rc::default();
-    let forge = Forge(log.clone(), RefCell::default());
+    let forge = Forge(log.clone(), RefCell::default(), None);
     let runner = Limited(RefCell::new(0));
     let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
     let gate = crate::model_repair_decide::Gate::default();
@@ -548,7 +554,7 @@ fn a_failed_login_is_a_configuration_problem_with_no_comment_and_no_push() {
         crate::model_usage::parse_report(include_str!("testdata/claude_result_auth_error.json"))
             .unwrap();
     let log: Log = Rc::default();
-    let forge = Forge(log.clone(), RefCell::default());
+    let forge = Forge(log.clone(), RefCell::default(), None);
     let runner = Runner {
         log: log.clone(),
         answer: Ok(failed),
@@ -704,4 +710,182 @@ fn the_dry_run_of_red_checks_names_the_failed_checks_and_the_log_cap() {
         assert!(d.contains(part), "{part}: {d}");
     }
     assert!(!d.contains("merge commit") && !d.contains("E0599"), "{d}");
+}
+
+#[test]
+fn only_a_failure_before_the_model_ran_spends_no_model_run() {
+    let failed = |stage: &'static str| ModelOutcome::Failed {
+        stage,
+        why: "x".into(),
+    };
+    let ran = Some(report("LINEWORKER: RESOLVED"));
+    let cases = [
+        (failed("checkout"), None, false),
+        (failed("merge"), None, false),
+        (failed("fetch"), None, false),
+        // In a Job, lineworker checks out again after the model ran.
+        (failed("checkout"), ran.clone(), true),
+        (failed("model"), None, true),
+        (failed("fast check"), None, true),
+        (failed("paths"), ran.clone(), true),
+        (failed("job"), None, true),
+        (
+            ModelOutcome::Unresolved { why: "no".into() },
+            ran.clone(),
+            true,
+        ),
+        (ModelOutcome::Pushed { commit: "c".into() }, ran, true),
+    ];
+    for (outcome, report, want) in cases {
+        let a = ModelAttempt {
+            outcome: outcome.clone(),
+            files: vec![],
+            check: None,
+            report,
+        };
+        assert_eq!(spent(&a), want, "{outcome:?}");
+    }
+}
+
+/// [`attempt_on`] with the pull request's head now `head`, no notifier.
+fn attempt_head(task: &Task, head: &str) -> (Report, Vec<String>, Vec<String>) {
+    let log: Log = Rc::default();
+    let forge = Forge(log.clone(), RefCell::default(), Some(head.into()));
+    let runner = Runner {
+        log: log.clone(),
+        answer: Ok(report("fixed\nLINEWORKER: RESOLVED")),
+        scan: Ok(None),
+    };
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let r = run(
+        &Open(Fake::new(&log)),
+        &runner,
+        &forge,
+        None,
+        &remote,
+        task,
+        "lineworker@test",
+        T,
+        &crate::model_repair_decide::Gate::default(),
+    )
+    .unwrap();
+    let (log, comments) = (log.borrow().clone(), forge.1.borrow().clone());
+    (r, log, comments)
+}
+
+#[test]
+fn a_head_that_moved_during_the_repair_is_dropped_as_superseded_and_never_pushed() {
+    let (r, log, comments) = attempt_head(&task(), "h2");
+    assert_eq!(r.pushed, None);
+    assert!(!log.iter().any(|l| l.starts_with("push ")), "{log:?}");
+    // The claim made around the push is released at once.
+    assert_eq!(
+        &log[log.len() - 3..],
+        [
+            "comment <!-- lineworker: claimed -->",
+            "comment <!-- lineworker: released -->",
+            "comment <!-- lineworker: model-repair from=h1 pushed=none -->"
+        ]
+    );
+    assert_eq!(r.record.unwrap().outcome, "superseded");
+    assert!(comments.last().unwrap().contains("moved"), "{comments:?}");
+    assert!(
+        r.line.contains("superseded") || r.line.contains("moved"),
+        "{}",
+        r.line
+    );
+}
+
+#[test]
+fn a_head_that_did_not_move_is_pushed_as_before() {
+    let (r, log, _) = attempt_head(&task(), "h1");
+    assert_eq!(r.pushed.as_deref(), Some("beefcafe99"));
+    assert!(log.iter().any(|l| l == "push fix/login"));
+}
+
+#[test]
+fn a_claim_made_before_the_repair_holds_the_branch_through_the_model_run_and_is_released() {
+    let mut t = task();
+    t.claim_first = true;
+    let (r, log, _) = attempt_head(&t, "h1");
+    assert_eq!(r.pushed.as_deref(), Some("beefcafe99"));
+    let at = |what: &str| log.iter().position(|l| l.contains(what)).unwrap();
+    assert!(at("claimed") < at("checkout"), "{log:?}");
+    assert!(
+        at("model ") < at("push ") && at("push ") < at("released"),
+        "{log:?}"
+    );
+    // One claim and one release, not a second pair around the push.
+    assert_eq!(log.iter().filter(|l| l.contains("claimed")).count(), 1);
+    assert_eq!(log.iter().filter(|l| l.contains("released")).count(), 1);
+}
+
+#[test]
+fn a_claim_made_before_the_repair_is_released_when_the_head_moved() {
+    let mut t = task();
+    t.claim_first = true;
+    let (r, log, _) = attempt_head(&t, "h2");
+    assert_eq!(r.record.unwrap().outcome, "superseded");
+    assert!(!log.iter().any(|l| l.starts_with("push ")));
+    assert_eq!(
+        log.iter().filter(|l| l.contains("released")).count(),
+        1,
+        "{log:?}"
+    );
+}
+
+struct Refuses;
+
+impl crate::notify::Notifier for Refuses {
+    fn working_session(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn notice(&self, _: &crate::notify::Notice) -> Result<crate::notify::Sent, String> {
+        Ok(crate::notify::Sent::Nobody)
+    }
+    fn can_hold(&self) -> bool {
+        true
+    }
+    fn hold(&self, _: &str, _: &str, _: &str, _: &str) -> Result<String, String> {
+        Err("somebody holds it".into())
+    }
+}
+
+#[test]
+fn a_claim_the_notifier_refuses_keeps_the_model_from_running_at_all() {
+    let mut t = task();
+    t.claim_first = true;
+    t.project = Some("shop".into());
+    let log: Log = Rc::default();
+    let forge = Forge(log.clone(), RefCell::default(), Some("h1".into()));
+    let runner = Runner {
+        log: log.clone(),
+        answer: Ok(report("LINEWORKER: RESOLVED")),
+        scan: Ok(None),
+    };
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let r = run(
+        &Open(Fake::new(&log)),
+        &runner,
+        &forge,
+        Some(&Refuses),
+        &remote,
+        &t,
+        "lineworker@test",
+        T,
+        &crate::model_repair_decide::Gate::default(),
+    )
+    .unwrap();
+    assert!(r.record.is_none() && !r.spent && r.pushed.is_none());
+    assert!(
+        r.line.starts_with("left out the repair with a model"),
+        "{}",
+        r.line
+    );
+    let log = log.borrow();
+    assert!(
+        !log.iter()
+            .any(|l| l.starts_with("checkout") || l.starts_with("model ")),
+        "{log:?}"
+    );
 }

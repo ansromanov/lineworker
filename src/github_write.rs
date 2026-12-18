@@ -156,6 +156,18 @@ impl Writer for GitHub {
         }))
     }
 
+    fn pull_head(&self, repo: &str, number: u64) -> Option<Result<String, String>> {
+        Some(
+            self.get(&format!("/repos/{repo}/pulls/{number}"))
+                .and_then(|pull| {
+                    pull["head"]["sha"]
+                        .as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| "the pull request has no head commit".to_string())
+                }),
+        )
+    }
+
     fn git_remote(&self, repo: &str) -> Option<crate::workspace::Remote> {
         Some(crate::workspace::Remote::new(
             format!("{}/{repo}.git", web_of(&self.api)),

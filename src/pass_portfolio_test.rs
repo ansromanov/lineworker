@@ -57,6 +57,8 @@ struct Recording {
     model_repairs: RefCell<Vec<(String, u64)>>,
     /// The runner is not ready: every repair is left out without starting.
     left_out: bool,
+    /// Every repair fails before the model runs (at the checkout).
+    before_model: bool,
     /// The executor's clock: [`LATER`] when the pass starts, and every model run takes
     /// [`RUN_SECS`].
     clock: Cell<Time>,
@@ -70,6 +72,7 @@ impl Default for Recording {
             writes: RefCell::default(),
             model_repairs: RefCell::default(),
             left_out: false,
+            before_model: false,
             clock: Cell::new(LATER),
         }
     }
@@ -97,6 +100,16 @@ impl Executor for Recording {
             return Ok(Report {
                 pushed: None,
                 line: "left out the repair (a configuration problem reported before)".into(),
+                spent: false,
+                record: None,
+            });
+        }
+        if self.before_model {
+            return Ok(Report {
+                pushed: None,
+                line: "tried to repair the conflict with a model: the checkout failed".into(),
+                spent: false,
+                record: None,
             });
         }
         self.model_repairs
@@ -107,6 +120,8 @@ impl Executor for Recording {
         Ok(Report {
             pushed: None,
             line: "tried to repair the conflict with a model: the check failed".into(),
+            spent: true,
+            record: None,
         })
     }
 }
@@ -278,6 +293,18 @@ fn a_run_is_counted_once_it_started_and_never_in_a_dry_run() {
         true,
     );
     assert_eq!(store.used(PORTFOLIO_KEY, 0), Ok(1));
+}
+
+#[test]
+fn a_run_that_failed_before_the_model_spends_nothing() {
+    let store = MemoryStore::default();
+    let exec = Recording {
+        before_model: true,
+        ..Default::default()
+    };
+    let out = pass(&exec, &store, "acme/shop", vec![conflict(5)], Some(1), true);
+    assert!(out.report.contains("the checkout failed"), "{}", out.report);
+    assert_eq!(store.used(PORTFOLIO_KEY, 0), Ok(0));
 }
 
 /// A store that cannot be read or written.

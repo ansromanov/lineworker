@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # `labeled`: adding `ci:full` runs the macOS and Windows legs on the pull request.
+    types: [opened, synchronize, reopened, labeled]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -17,13 +19,48 @@ permissions:
   contents: read
 
 jobs:
+  # Decides which path-gated jobs a pull request needs. A push to main, or a pull request
+  # labelled `ci:full`, runs them all.
+  changes:
+    name: which optional jobs run
+    runs-on: ubuntu-latest
+    outputs:
+      docker: ${{ steps.paths.outputs.docker }}
+      deploy: ${{ steps.paths.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Match the changed files against what each job exercises
+        id: paths
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != pull_request ] || [ "$FULL" = true ]; then
+            echo "docker=true" >> "$GITHUB_OUTPUT"
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(git diff --name-only "origin/$BASE_REF...HEAD")"
+          echo "$files"
+          # The workflow itself is an input: a change to the job must run it.
+          docker='^(Dockerfile|\.dockerignore|Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.github/workflows/ci\.yml)$'
+          deploy='^(deploy/|Cargo\.toml$|Cargo\.lock$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yml$)'
+          echo "docker=$(grep -Eq "$docker" <<< "$files" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "deploy=$(grep -Eq "$deploy" <<< "$files" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+
   rust:
     name: fmt, clippy, tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # A pull request: Linux only (the `ci:full` label adds macOS and Windows).
+        # A push to main: all three.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full') && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -60,6 +97,8 @@ jobs:
 
   docker:
     name: image builds and runs
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -71,8 +110,8 @@ jobs:
           load: true
           push: false
           tags: lineworker:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=lineworker
+          cache-to: type=gha,mode=max,scope=lineworker
       - name: Smoke test
         run: |
           set -euo pipefail
@@ -131,6 +170,8 @@ jobs:
   # One check for branch protection to require.
   deploy:
     name: deployment examples
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -142,10 +183,20 @@ jobs:
           mkdir -p "$HOME/.config/lineworker"
           touch "$HOME/.config/lineworker/env" "$HOME/.config/lineworker/lineworker.toml"
           systemd-analyze verify --user deploy/systemd/lineworker.service deploy/systemd/lineworker.timer
-      - name: Repair Job image builds and runs as in the Job
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build the repair Job image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: deploy/repair-job/Dockerfile
+          load: true
+          push: false
+          tags: repair-job:ci
+          cache-from: type=gha,scope=repair-job
+          cache-to: type=gha,mode=max,scope=repair-job
+      - name: Repair Job image runs as in the Job
         run: |
           set -euo pipefail
-          docker build -f deploy/repair-job/Dockerfile -t repair-job:ci .
           user="$(docker image inspect repair-job:ci --format '{{.Config.User}}')"
           [ "$user" = "65532:65532" ] || { echo "::error::the repair image runs as '$user', not 65532"; exit 1; }
           # As the Job runs it: non-root, read-only root file system, a writable scratch only.
@@ -168,14 +219,14 @@ jobs:
   ok:
     name: CI passed
     if: always()
-    needs: [rust, msrv, docker, secrets, tests-changed, issue-linked, deny, deploy]
+    needs: [changes, rust, msrv, docker, secrets, tests-changed, issue-linked, deny, deploy]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Every job succeeded (fail closed)
-        run: python3 scripts/check-needs.py
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          EVENT_NAME: ${{ github.event_name }}
-          # These run only for pull requests, so they are skipped on a push.
-          ALLOW_SKIPPED: tests-changed,issue-linked
+      - uses: ansromanov/ci-workflows/check-needs@v1
+        with:
+          needs: ${{ toJSON(needs) }}
+          # Run only for pull requests, so skipped on a push; and docker/deploy, which are
+          # also skipped on a pull request that does not touch their inputs (`changes` decides;
+          # if `changes` itself fails, it is in `needs` and fails this job).
+          allow-skipped: tests-changed,issue-linked,docker,deploy
+          allow-skipped-pr: docker,deploy

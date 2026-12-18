@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.16.0 (2026-12-18)
+
+### Features
+- **repair:** Ask, then claim, then repair with a model (repair_coordination) (#197)
+
+## v0.15.1 (2026-12-18)
+
+### Bug fixes
+- **act:** Name the real reason a repair is handed over (#181)
+
+### Documentation
+- Распределить инструкции по подсистемам (#187)
+- Write agent instructions in English (#189)
+
 ## v0.15.0 (2026-12-14)
 
 ### Features

@@ -1,5 +1,7 @@
 # Example configuration; see docs/design.md#configuration. Edit the repositories.
 label = "lineworker: needs a person"
+# Before a model repair starts: "off" (default), "ask" or "idle-only"; see docs/src/configuration.md.
+# repair_coordination = "ask"
 
 [[repository]]
 name = "acme/shop"

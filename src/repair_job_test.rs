@@ -212,6 +212,7 @@ fn task(case: Case) -> Task {
         } else {
             vec![]
         },
+        claim_first: false,
     }
 }
 
@@ -421,6 +422,35 @@ fn the_job_receives_no_credential_and_only_the_allowed_environment() {
             }
             assert!(c.get("envFrom").is_none());
             assert!(c.get("args").is_none());
+        }
+    }
+}
+
+#[test]
+fn every_container_trusts_the_work_path_in_git() {
+    // The volume is not owned by the stage's user: git refuses it as "dubious ownership"
+    // unless the work path is a safe directory, given in git's command-scope configuration.
+    for case in [Case::Conflict, Case::RedChecks] {
+        let j = job(case);
+        for c in containers(&j) {
+            let value = |name: &str| {
+                c["env"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|e| e["name"] == name)
+                    .and_then(|e| e["value"].as_str())
+                    .map(str::to_string)
+            };
+            assert_eq!(
+                value("GIT_CONFIG_COUNT").as_deref(),
+                Some("1"),
+                "{}",
+                c["name"]
+            );
+            assert_eq!(value("GIT_CONFIG_KEY_0").as_deref(), Some("safe.directory"));
+            assert_eq!(value("GIT_CONFIG_VALUE_0").as_deref(), Some("/work"));
+            assert_eq!(c["workingDir"], "/work");
         }
     }
 }

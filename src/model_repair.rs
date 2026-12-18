@@ -31,7 +31,8 @@ use crate::model_usage::{
 };
 use crate::notify::Notifier;
 use crate::repair::{
-    Report, Task, last_lines, may_change, push_with_claim, ran_ok, scrub, short, shown,
+    Report, Task, claim_before, last_lines, may_change, push_with_claim, ran_ok, release_after,
+    scrub, short, shown,
 };
 use crate::workspace::{Remote, Workspace, Workspaces};
 
@@ -218,8 +219,25 @@ pub fn run(
                 "left out the repair with a model: the model's usage limit holds until {}",
                 crate::time::utc(until)
             ),
+            spent: false,
+            record: None,
         });
     }
+    let held = match claim_before(writer, notifier, task, agent, now) {
+        Ok(held) => held,
+        Err(why) => {
+            return Ok(Report {
+                pushed: None,
+                line: format!(
+                    "left out the repair with a model: the claim was refused ({}); nothing was \
+                     changed",
+                    scrub(&last_lines(&why, 1))
+                ),
+                spent: false,
+                record: None,
+            });
+        }
+    };
     let mut unreleased = None;
     let a = attempt(
         workspaces,
@@ -232,7 +250,25 @@ pub fn run(
         now,
         &mut unreleased,
     );
+    let outcome = match &a.outcome {
+        ModelOutcome::Pushed { commit } => format!("pushed {}", short(commit)),
+        _ => "nothing was pushed".into(),
+    };
+    release_after(writer, notifier, held, &outcome, now, &mut unreleased);
     record(writer, task, gate, &a, unreleased)
+}
+
+/// Whether attempt `a` ran the model: not when it failed fetching, checking out or merging and
+/// no model reported (in a Job, lineworker checks out again after the model ran).
+pub(crate) fn spent(a: &ModelAttempt) -> bool {
+    !(a.report.is_none()
+        && matches!(
+            a.outcome,
+            ModelOutcome::Failed {
+                stage: "fetch" | "checkout" | "merge",
+                ..
+            }
+        ))
 }
 
 /// Notes a usage limit in `gate`, counts the run, and writes the result comment of `a` and makes
@@ -296,7 +332,12 @@ pub(crate) fn record(
         Some(e) => format!("{line}; releasing the claim failed: {e}"),
         None => line,
     };
-    Ok(Report { pushed, line })
+    Ok(Report {
+        pushed,
+        line,
+        spent: spent(a),
+        record: Some(crate::repair_log::record_of(task, a)),
+    })
 }
 
 /// The `outcome` label of the metrics.
@@ -306,6 +347,10 @@ fn outcome_label(o: &ModelOutcome) -> &'static str {
         ModelOutcome::Unresolved { .. } => "unresolved",
         ModelOutcome::UsageLimit { .. } => "usage_limit",
         ModelOutcome::Unauthenticated { .. } => "unauthenticated",
+        ModelOutcome::Failed {
+            stage: "superseded",
+            ..
+        } => "superseded",
         ModelOutcome::Failed { .. } => "failed",
     }
 }

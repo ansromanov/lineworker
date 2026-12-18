@@ -92,6 +92,11 @@ pub trait Writer {
     fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
         None
     }
+    /// The head commit of pull request `number`, read now, right before a repair's push; `None`
+    /// where the writer cannot read it (the push then rests on git refusing a branch that moved).
+    fn pull_head(&self, _repo: &str, _number: u64) -> Option<Result<String, String>> {
+        None
+    }
 }
 
 /// Why lineworker gives a pull request to a person.
@@ -424,6 +429,39 @@ fn offer(pr: &PullRequest, class: Class, why: &str, config: &Config, now: Time) 
         .handover_after_secs
         .map_or(now, |q| pr.head_pushed_at.max(now) + q);
     let until = clock((now + grace).max(quiet));
+    offer_writes(pr, class, why, to, "hands it to a person", &until)
+}
+
+/// The offer of a stuck pull request that lineworker repairs with a model at `until` unless
+/// somebody takes it (`repair_coordination = "ask"`): the same notice and `offered` record as
+/// before a hand-over, so chappe's answer is recorded the same way.
+pub(crate) fn offer_repair(
+    pr: &PullRequest,
+    class: Class,
+    config: &Config,
+    to: &NotifyTo,
+    until: Time,
+    now: Time,
+) -> Vec<Write> {
+    let (class, why) = stuck(pr, class, config, now);
+    offer_writes(
+        pr,
+        class,
+        &why,
+        to,
+        "repairs it with a model",
+        &clock(until),
+    )
+}
+
+fn offer_writes(
+    pr: &PullRequest,
+    class: Class,
+    why: &str,
+    to: &NotifyTo,
+    doing: &str,
+    until: &str,
+) -> Vec<Write> {
     vec![
         Write::Notice {
             number: pr.number,
@@ -435,8 +473,8 @@ fn offer(pr: &PullRequest, class: Class, why: &str, config: &Config, now: Time) 
                 reason: Reason::of(class),
                 what: format!("pull request #{} {:?}: {why}", pr.number, title_of(pr)),
                 why: format!(
-                    "nobody works on its branch `{}`; lineworker hands it to a person at {until} \
-                     unless a new push comes first",
+                    "nobody works on its branch `{}`; lineworker {doing} at {until} unless a \
+                     new push comes first",
                     pr.head_branch
                 ),
                 link: (!pr.url.is_empty()).then(|| pr.url.clone()),
@@ -447,8 +485,8 @@ fn offer(pr: &PullRequest, class: Class, why: &str, config: &Config, now: Time) 
             number: pr.number,
             body: format!(
                 "{}\n**lineworker** offered this pull request to the project's developers, since \
-                 nobody works on its branch ({why}). It hands it to a person at {until} unless a \
-                 new push comes first.",
+                 nobody works on its branch ({why}). It {doing} at {until} unless a new push \
+                 comes first.",
                 marker("offered", &[("head", &pr.head), ("class", class.slug())]),
             ),
         },

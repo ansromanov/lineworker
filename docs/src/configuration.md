@@ -17,6 +17,7 @@ are in the [design](design.md#configuration).
 | `review_bots` | none | Logins of review bots whose unresolved threads block a pull request, for every repository that does not name its own. |
 | `release_titles` | `chore(release)`, `chore: release`, `chore(main): release`, `chore(master): release` | Title prefixes (compared without case) of release pull requests, which lineworker never touches. A list replaces the default; `[]` means none. Used by every repository that does not name its own. |
 | `release_labels` | `autorelease: pending` | Labels of release pull requests, same rules as `release_titles`. |
+| `repair_coordination`, `repair_ask_secs`, `repair_offer_secs`, `repair_idle_secs` | `off`, `900`, `900`, `14400` | The default of every repository for [coordinating a model repair](#coordinating-a-model-repair). |
 
 ## `[[repository]]`
 
@@ -39,6 +40,7 @@ are in the [design](design.md#configuration).
 | `infrastructure_jobs` | none | Check names (`*` is any text) that only prepare a runner. |
 | `infrastructure_log_patterns` | built-in | Texts, added to the built-in ones, that mark an infrastructure failure in a log. |
 | `chappe_project` | the name in lowercase | The chappe project, with `[chappe]`. |
+| `repair_coordination`, `repair_ask_secs`, `repair_offer_secs`, `repair_idle_secs` | the top level | Override that key of the top level for this repository ([below](#coordinating-a-model-repair)). |
 | `repair` | off | A `[repository.repair]` table: repair a conflict in regenerable files without a model (below). |
 
 ### `[repository.repair]`
@@ -81,6 +83,28 @@ check runs the pull request's code, and the model reads it.
 | `per_day` | `5` | Runs in the repository within 24 hours, counted on its **open** pull requests (no installation-wide limit yet, [#153](https://github.com/ansromanov/lineworker/issues/153)). |
 | `allowed_paths` | any | Paths the change may touch. A pattern ending in `/` is a directory; one starting with `**/` matches at any depth; otherwise the whole path, `*` being any text. Case does not count, nor a leading `./`; a symlink or submodule in the change is always refused. |
 | `deny_paths` | `[".github/", "**/*.pem", "**/.env*"]` | Paths it may never touch; a list replaces the default. |
+
+### Coordinating a model repair
+
+A repair with a model can start while a session of a person or an agent is already fixing the same
+pull request. `repair_coordination` makes the order **ask, claim, repair**; every duration is a
+key, none is fixed in the code, and a repository overrides each key on its own (the top level is
+the default; a key set in neither takes the built-in default).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `repair_coordination` | `off` | `off`: today's behaviour, a model repair starts as soon as the pull request is quiet (`quiet_secs`) and no session works on its branch. `ask`: a session that works on the branch is told and the pull request is never repaired while it is alive; where nobody works on it, it is offered to the project's developers first (`[chappe]`) and repaired only when nobody takes the offer. `idle-only`: never ask, repair only a pull request that has been idle. |
+| `repair_ask_secs` | `900` | `ask`: how long a session that was told about this head has to answer before the repair may start (once it is gone). |
+| `repair_offer_secs` | `900` | `ask`: how long an offer to the developers stays open before the repair starts. Separate from `[chappe] offer_secs` (the grace before a hand-over). |
+| `repair_idle_secs` | `14400` | `ask` and `idle-only`: with no chappe, chappe unreachable, or an offer chappe could not give to anybody, repair only a pull request with no push, no comment of its author and no new review thread for this long. |
+
+Each duration is from 0 to 604800 seconds (a week). With `ask` or `idle-only` the repair also claims
+the pull request **before** it starts (the claim comment, and chappe's session where chappe holds
+branches) and releases it when it ends, pushed or not; and right before the push it reads the
+pull request's head again and drops the result, recording the outcome `superseded`, if the head
+moved. A claim chappe or the forge refuses means the repair does not start. When chappe cannot be
+read, `off` leaves the pull request alone as before (and the run fails); `ask` and `idle-only` let
+a repair start only when the pull request is idle. See [Coordinating a repair](design.md#coordinating-a-repair).
 
 ## `[[forge]]`
 

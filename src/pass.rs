@@ -13,11 +13,13 @@ use crate::forge::Forge;
 use crate::mainline::assess;
 use crate::model::{PullRequest, Time};
 use crate::model_repair_decide::{
-    Case, FailedLog, ModelDecision, ModelFacts, ModelSkip, Portfolio, failed_logs,
-    model_repair_decision,
+    Case, ModelDecision, ModelSkip, Portfolio, failed_logs, model_repair_decision,
 };
 use crate::notify::{Notice, Notifier};
-use crate::repair::Task;
+use crate::pass_coord::{
+    Step, claiming, model_facts, repair_class, spend, step, task_of, wants_model,
+};
+use crate::repair::{Report, Task};
 use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
 use crate::scan;
 use crate::store::Store;
@@ -101,6 +103,25 @@ fn portfolio_of(repair: Option<&RepairConfig>, store: &dyn Store, now: Time) -> 
     crate::model_repair_decide::portfolio(limit, used)
 }
 
+/// Logs the model repair attempt of `report` (which began at `began` and returned at `end`),
+/// counts it and keeps it for the page; what to add to the report line when the store could not
+/// log it.
+fn log_repair(store: &dyn Store, report: &Report, url: &str, began: Time, end: Time) -> String {
+    let Some(r) = &report.record else {
+        return String::new();
+    };
+    let r = crate::repair_log::RepairRecord {
+        at: end,
+        seconds: end.saturating_sub(began).max(0) as u64,
+        url: url.to_string(),
+        ..r.clone()
+    };
+    match crate::repair_log::note(store, &r) {
+        Ok(()) => String::new(),
+        Err(e) => format!("; the repair log could not keep it: {e}"),
+    }
+}
+
 /// Whether a decision is about a conflict that a repair may take over: one to repair, or one
 /// handed over for a repair budget that a repository's own limits may still allow.
 fn conflict_repair_due(decision: &Decision) -> bool {
@@ -160,6 +181,7 @@ pub fn plan_with(
         *classes.entry(decision.class_label()).or_insert(0) += 1;
         stuck.extend(stuck_row(pr, &decision, config));
         let mut told = None;
+        let mut down = None;
         // Asked only about a pull request lineworker would write about by itself.
         if let (Some(n), Some(to)) = (notifier, &config.notify)
             && !plan_writes(pr, &decision, can, config, now).is_empty()
@@ -175,8 +197,10 @@ pub fn plan_with(
                     });
                     decision = decide(pr, &main, now, config);
                 }
+                // Never act on a branch somebody may be working on; only a model repair that
+                // `repair_coordination` allows once the pull request has been idle goes on.
+                Err(e) if wants_model(repair, &decision, config) => down = Some(e),
                 Err(e) => {
-                    // Never act on a branch somebody may be working on.
                     items.push(Item::Skipped {
                         number: pr.number,
                         why: format!("who works on its branch is not known ({e})"),
@@ -186,6 +210,18 @@ pub fn plan_with(
             }
         }
         let pr = told.as_ref().unwrap_or(pr);
+        let unknown = |e: &str| Item::Skipped {
+            number: pr.number,
+            why: format!(
+                "who works on its branch is not known ({e}); a repair waits until it is idle"
+            ),
+        };
+        if let (Some(e), Some(class)) = (&down, repair_class(&decision))
+            && step(pr, class, config, true, now) != Step::Go
+        {
+            items.push(unknown(e));
+            continue;
+        }
         if let Some(rc) = repair
             && conflict_repair_due(&decision)
         {
@@ -206,11 +242,22 @@ pub fn plan_with(
                 let facts = model_facts(&snapshot, rc, model_runs, blocked, portfolio);
                 match model_repair_decision(pr, mc, Case::Conflict, live, now, &facts) {
                     ModelDecision::Repair => {
+                        match step(pr, Class::Conflict, config, down.is_some(), now) {
+                            Step::Hold => continue,
+                            Step::Offer(writes) => {
+                                items.push(Item::Pull {
+                                    pr: Box::new(pr.clone()),
+                                    writes,
+                                });
+                                continue;
+                            }
+                            Step::Go => {}
+                        }
                         model_runs += 1;
                         spend(&mut portfolio);
                         items.push(Item::ModelRepair {
                             pr: Box::new(pr.clone()),
-                            task: task(),
+                            task: claiming(task(), config),
                         });
                         continue;
                     }
@@ -276,13 +323,27 @@ pub fn plan_with(
                 // The logs are read only for a head the model may repair; without them it
                 // goes to a person, told why.
                 ModelDecision::Repair => {
+                    match step(pr, Class::Red, config, down.is_some(), now) {
+                        Step::Hold => continue,
+                        Step::Offer(writes) => {
+                            items.push(Item::Pull {
+                                pr: Box::new(pr.clone()),
+                                writes,
+                            });
+                            continue;
+                        }
+                        Step::Go => {}
+                    }
                     match failed_logs(pr, |c| forge.check_log(&snapshot.repo, c)) {
                         Ok(logs) => {
                             model_runs += 1;
                             spend(&mut portfolio);
                             items.push(Item::ModelRepair {
                                 pr: Box::new(pr.clone()),
-                                task: task_of(&snapshot, pr, config, rc, Case::RedChecks, logs),
+                                task: claiming(
+                                    task_of(&snapshot, pr, config, rc, Case::RedChecks, logs),
+                                    config,
+                                ),
                             });
                             continue;
                         }
@@ -321,6 +382,11 @@ pub fn plan_with(
                 }
             }
         }
+        // Something other than the repair is left to write: not without knowing the branch.
+        if let Some(e) = &down {
+            items.push(unknown(e));
+            continue;
+        }
         let writes = plan_writes(pr, &decision, can, config, now);
         if !writes.is_empty() {
             items.push(Item::Pull {
@@ -336,54 +402,6 @@ pub fn plan_with(
         report,
         items,
     })
-}
-
-/// The repair of `case` of `pr`.
-fn task_of(
-    snapshot: &crate::forge::Snapshot,
-    pr: &PullRequest,
-    config: &Config,
-    rc: &RepairConfig,
-    case: Case,
-    logs: Vec<FailedLog>,
-) -> Box<Task> {
-    Box::new(Task {
-        repo: snapshot.repo.clone(),
-        number: pr.number,
-        head: pr.head.clone(),
-        branch: pr.head_branch.clone(),
-        base: pr.base_branch.clone(),
-        default_branch: snapshot.default_branch.clone(),
-        project: config.notify.as_ref().map(|n| n.project.clone()),
-        config: rc.clone(),
-        case,
-        logs,
-    })
-}
-
-/// What the decision of a model repair knows about the repository.
-fn model_facts<'a>(
-    snapshot: &'a crate::forge::Snapshot,
-    rc: &RepairConfig,
-    runs_today: usize,
-    blocked_until: Option<Time>,
-    portfolio: Portfolio,
-) -> ModelFacts<'a> {
-    ModelFacts {
-        name: &snapshot.repo,
-        default_branch: &snapshot.default_branch,
-        runs_today,
-        blocked_until,
-        gitea_unverified: rc.on_gitea && !rc.allow_gitea,
-        portfolio,
-    }
-}
-
-/// One model run planned: one less left of the limit across repositories.
-fn spend(portfolio: &mut Portfolio) {
-    if let Portfolio::Left(n) = portfolio {
-        *n = n.saturating_sub(1);
-    }
 }
 
 /// The row of the stats page for a pull request that is stuck (not healthy, not skipped).
@@ -581,16 +599,17 @@ pub fn run_with(
                      earlier run"
                         .into()
                 } else {
+                    let began = executor.clock();
                     let result = if model {
                         executor.model_repair(&planned.repo, task, now)
                     } else {
                         executor.repair(&planned.repo, task, now)
                     };
                     // A model run that started is spent, failed or not; one left out for a
-                    // configuration problem never started.
+                    // configuration problem, or that failed before the model ran, spent nothing.
                     let started = model
                         && match &result {
-                            Ok(r) => !r.line.starts_with("left out "),
+                            Ok(r) => r.spent,
                             Err(e) => !e.starts_with(crate::act::CONFIG),
                         };
                     let unrecorded = started
@@ -605,6 +624,10 @@ pub fn run_with(
                     let unrecorded = unrecorded
                         .map(|e| format!("; the state store could not record it: {e}"))
                         .unwrap_or_default();
+                    let unlogged = match &result {
+                        Ok(r) => log_repair(store, r, &pr.url, began, executor.clock()),
+                        Err(_) => String::new(),
+                    };
                     match result {
                         Ok(report) => {
                             let outcome = if report.pushed.is_some() {
@@ -616,7 +639,7 @@ pub fn run_with(
                             };
                             crate::metrics::action(action, outcome, 1);
                             let _ = store.record(&key(&planned.repo, pr.number, action), now);
-                            format!("{}{unrecorded}", report.line)
+                            format!("{}{unrecorded}{unlogged}", report.line)
                         }
                         Err(e) => {
                             crate::metrics::action(action, "failed", 1);

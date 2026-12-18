@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use crate::act::{Write, Writer};
-use crate::claim::{Target, claim, release};
+use crate::claim::{Held, Target, claim, release};
 use crate::markers::marker;
 use crate::model::Time;
 use crate::notify::Notifier;
@@ -43,6 +43,9 @@ pub struct Task {
     pub case: crate::model_repair_decide::Case,
     /// With [`crate::model_repair_decide::Case::RedChecks`]: the failed checks' logs.
     pub logs: Vec<crate::model_repair_decide::FailedLog>,
+    /// The branch is claimed before the repair starts and released after it (a model repair
+    /// under `repair_coordination`), not only around the push.
+    pub claim_first: bool,
 }
 
 /// How an attempt ended.
@@ -67,11 +70,17 @@ pub struct Attempt {
 }
 
 /// What [`run`] reports.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub pushed: Option<String>,
     /// One line for the report: `did …` or `tried … and …`.
     pub line: String,
+    /// Whether a model ran (a failure before it spent nothing): it counts against
+    /// `[model] repairs_per_day`. Never for a repair without a model.
+    pub spent: bool,
+    /// A model repair's attempt, for the repair log and the metrics: `None` without a model
+    /// or when it was left out.
+    pub record: Option<crate::repair_log::RepairRecord>,
 }
 
 /// `argv` as a reader would type it.
@@ -339,7 +348,12 @@ pub(crate) fn record(
         Some(e) => format!("{line}; releasing the claim failed: {e}"),
         None => line,
     };
-    Ok(Report { pushed, line })
+    Ok(Report {
+        pushed,
+        line,
+        spent: false,
+        record: None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -430,13 +444,7 @@ pub(crate) fn push_with_claim(
     unreleased: &mut Option<String>,
 ) -> Result<String, (&'static str, String)> {
     let commit = ws.commit(message).map_err(|why| ("commit", why))?;
-    let target = Target {
-        repo: task.repo.clone(),
-        number: task.number,
-        branch: task.branch.clone(),
-        agent: agent.to_string(),
-        project: task.project.clone(),
-    };
+    let target = target_of(task, agent);
     // The default branch may have changed since the plan read it: read it again, and push
     // nothing when it cannot be read (by any writer, so fail closed) or is this branch now.
     match writer.default_branch(&task.repo) {
@@ -460,16 +468,92 @@ pub(crate) fn push_with_claim(
             ));
         }
     }
-    // Only a notifier that holds branches registers a session for the claim.
+    // Only a notifier that holds branches registers a session for the claim. A repair that
+    // claimed the branch before it started holds it already.
     let holder = notifier.filter(|n| n.can_hold());
-    let held = claim(writer, holder, target, now).map_err(|why| ("claim", why))?;
-    let pushed = ws.push(&task.branch);
+    let held = if task.claim_first {
+        None
+    } else {
+        Some(claim(writer, holder, target, now).map_err(|why| ("claim", why))?)
+    };
+    // Right before the push: the head the repair started from must still be the pull request's.
+    let pushed = match head_unmoved(writer, task) {
+        Ok(()) => ws.push(&task.branch).map_err(|why| ("push", why)),
+        Err(e) => Err(e),
+    };
     let outcome = match &pushed {
         Ok(()) => format!("pushed {}", short(&commit)),
+        Err(("superseded", _)) => "the head moved; nothing was changed".to_string(),
         Err(_) => "the push failed; nothing was changed".to_string(),
     };
-    *unreleased = release(writer, holder, held, &outcome, now).err();
-    pushed.map(|()| commit).map_err(|why| ("push", why))
+    if let Some(held) = held {
+        *unreleased = release(writer, holder, held, &outcome, now).err();
+    }
+    pushed.map(|()| commit)
+}
+
+/// Claims the branch before a repair that asks for it (`claim_first`) starts, so that nobody
+/// else starts one on it; `Ok(None)` for a repair that claims around its push only. A refusal
+/// means nothing may be changed.
+pub(crate) fn claim_before(
+    writer: &dyn Writer,
+    notifier: Option<&dyn Notifier>,
+    task: &Task,
+    agent: &str,
+    now: Time,
+) -> Result<Option<Held>, String> {
+    if !task.claim_first {
+        return Ok(None);
+    }
+    let holder = notifier.filter(|n| n.can_hold());
+    claim(writer, holder, target_of(task, agent), now).map(Some)
+}
+
+/// Releases a claim [`claim_before`] made, saying `outcome`; a release that fails is left in
+/// `unreleased`.
+pub(crate) fn release_after(
+    writer: &dyn Writer,
+    notifier: Option<&dyn Notifier>,
+    held: Option<Held>,
+    outcome: &str,
+    now: Time,
+    unreleased: &mut Option<String>,
+) {
+    if let Some(held) = held {
+        let holder = notifier.filter(|n| n.can_hold());
+        *unreleased = release(writer, holder, held, outcome, now).err();
+    }
+}
+
+/// Whether the pull request still has the head `task` was decided for: `superseded` when it
+/// moved (somebody pushed meanwhile; the repair's result is dropped), a failed read fails closed.
+fn head_unmoved(writer: &dyn Writer, task: &Task) -> Result<(), (&'static str, String)> {
+    match writer.pull_head(&task.repo, task.number) {
+        Some(Ok(h)) if h != task.head => Err((
+            "superseded",
+            format!(
+                "the pull request's head moved from {} to {} while the repair ran",
+                short(&task.head),
+                short(&h)
+            ),
+        )),
+        Some(Err(e)) => Err((
+            "claim",
+            format!("cannot read the pull request's head again: {e}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The branch of `task` to claim.
+pub(crate) fn target_of(task: &Task, agent: &str) -> Target {
+    Target {
+        repo: task.repo.clone(),
+        number: task.number,
+        branch: task.branch.clone(),
+        agent: agent.to_string(),
+        project: task.project.clone(),
+    }
 }
 
 pub(crate) fn short(sha: &str) -> &str {

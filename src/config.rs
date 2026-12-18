@@ -9,6 +9,12 @@
 //! # A repository that fails (a 404, a refused connection) fails the run (default true); with
 //! # false the failures are printed with a summary line and the run succeeds.
 //! fail_on_repository_error = false
+//! # Optional: before a model repair starts, ask who may be fixing the pull request
+//! # ("off" is today's behaviour; "ask" or "idle-only"); a repository overrides each key.
+//! # repair_coordination = "ask"
+//! # repair_ask_secs = 900      # a told session has this long to answer
+//! # repair_offer_secs = 900    # an offer to the developers stays open this long
+//! # repair_idle_secs = 14400   # no chappe: repair only after this long with no activity
 //!
 //! [[repository]]
 //! name = "acme/deploy"
@@ -87,6 +93,10 @@ use crate::classify::{OWN, Rules};
 use crate::decide::{Config, NotifyTo};
 use crate::mainline::DirectPushRules;
 
+pub use crate::config_sections::{
+    AppSection, ChappeSection, GiteaSection, GithubSection, WebhookSection,
+};
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct File {
@@ -126,62 +136,12 @@ pub struct File {
     pub gitea: Option<GiteaSection>,
     /// How a model step is paid for and whose pull requests may use it.
     pub model: Option<crate::model_access::ModelSection>,
-}
-
-/// The `[github]` section.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GithubSection {
-    /// Act as a GitHub App; it wins over `GITHUB_TOKEN` when both are set.
-    pub app: Option<AppSection>,
-    /// The account the token acts as, for a token that cannot read `/user`: only its markers
-    /// are trusted. Without it and without a readable account a repository is refused.
-    pub account: Option<String>,
-}
-
-/// The `[gitea]` section.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GiteaSection {
-    /// The account the token acts as; see [`GithubSection::account`].
-    pub account: Option<String>,
-}
-
-/// A GitHub App installed on every owner whose repositories lineworker serves.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AppSection {
-    pub app_id: u64,
-    /// A PEM file with the app's private key, so the key never appears in an argument.
-    pub private_key_file: String,
-}
-
-/// Where chappe is and how lineworker authenticates to it.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ChappeSection {
-    /// The service, for example `https://chappe.example.com`.
-    pub url: String,
-    /// A file holding the token, so the token never appears in an argument or this file.
-    pub token_file: String,
-    /// How long to leave a pull request alone after telling its author's working session.
-    pub wait_secs: Option<i64>,
-    /// How long a pull request nobody works on is offered to the project's developers before
-    /// the hand-over (default 3600; 0 hands it over at once).
-    pub offer_secs: Option<i64>,
-    /// How long an offered pull request has no new push before the hand-over (default 14400;
-    /// 0 adds no wait beyond the `offer_secs` grace).
-    pub handover_after_secs: Option<i64>,
-}
-
-/// The `[webhook]` section: where hand-overs are POSTed.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct WebhookSection {
-    /// A file holding the URL (it often holds a secret, so it is not in this file).
-    pub url_file: String,
-    /// How long to leave a pull request alone after a hand-over notice.
-    pub wait_secs: Option<i64>,
+    /// The default coordination of a model repair (`repair_coordination` and the three
+    /// durations); a repository overrides each key. See [`crate::repair_coord`].
+    pub repair_coordination: Option<crate::repair_coord::Mode>,
+    pub repair_ask_secs: Option<i64>,
+    pub repair_offer_secs: Option<i64>,
+    pub repair_idle_secs: Option<i64>,
 }
 
 fn default_forge() -> String {
@@ -316,6 +276,11 @@ pub struct Repository {
     pub chappe_project: Option<String>,
     /// Repairing a conflict in regenerable files without a model; off without it.
     pub repair: Option<crate::repair_decide::RepairSection>,
+    /// Override the top level's `repair_coordination` and durations for this repository.
+    pub repair_coordination: Option<crate::repair_coord::Mode>,
+    pub repair_ask_secs: Option<i64>,
+    pub repair_offer_secs: Option<i64>,
+    pub repair_idle_secs: Option<i64>,
 }
 
 /// Whether chappe would take `name` as a project: lowercase letters, digits and `-`, at most
@@ -362,6 +327,7 @@ impl File {
             );
         }
         file.check_forges()?;
+        file.check_coordination()?;
         match file.state.as_deref() {
             None | Some("comments") => {}
             Some("checks") => {
@@ -650,7 +616,7 @@ impl File {
 
     /// What the file says about `repo`: the entry of that name, else the first entry whose name
     /// is a pattern (`*`) matching it.
-    fn repository(&self, repo: &str) -> Option<&Repository> {
+    pub(crate) fn repository(&self, repo: &str) -> Option<&Repository> {
         self.repositories
             .iter()
             .find(|r| r.name.trim().eq_ignore_ascii_case(repo))
@@ -730,6 +696,7 @@ impl File {
             &defaults.skip_labels[OWN..],
         );
         config.rules.set_release(&titles, &labels);
+        config.coordination = self.coordination_for(repo);
         if let Some(c) = &self.chappe {
             let project = project_of(repo, named.and_then(|r| r.chappe_project.as_deref()));
             config.notify = valid_project(&project).then(|| NotifyTo {
