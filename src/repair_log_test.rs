@@ -26,6 +26,7 @@ fn task(case: Case) -> Task {
         config,
         case,
         logs: vec![],
+        claim_first: false,
     }
 }
 

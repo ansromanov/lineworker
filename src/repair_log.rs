@@ -48,6 +48,7 @@ pub fn outcome(o: &ModelOutcome) -> &'static str {
         ModelOutcome::UsageLimit { .. } => "usage_limit",
         ModelOutcome::Unauthenticated { .. } => "unauthenticated",
         ModelOutcome::Failed { stage, why } => match *stage {
+            "superseded" => "superseded",
             "fetch" | "checkout" | "merge" => "not_started",
             "fast check" => "check_failed",
             "paths" if why.contains("changed nothing") => "no_change",
