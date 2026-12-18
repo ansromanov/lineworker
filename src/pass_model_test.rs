@@ -84,6 +84,7 @@ impl Executor for Recording {
         Ok(Report {
             pushed: None,
             line: "tried".into(),
+            spent: true,
         })
     }
     fn model_repair(&self, _repo: &str, task: &Task, _now: Time) -> Result<Report, String> {
@@ -91,6 +92,7 @@ impl Executor for Recording {
         Ok(Report {
             pushed: Some("beef".into()),
             line: "did repair the conflict with a model: pushed beef".into(),
+            spent: true,
         })
     }
 }

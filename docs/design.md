@@ -465,7 +465,10 @@ store_file = "/var/lib/lineworker/store.tsv"  # required with repairs_per_day
   pushed, a failed and an unresolved run all count, and so does one that stopped at a usage
   limit. A run left out for a configuration problem (a credential that cannot be read, a Job
   runner outside a cluster) never started and is not counted; recording before the start would
-  let such a problem, retried every pass, spend the installation's budget. It is recorded at
+  let such a problem, retried every pass, spend the installation's budget. Nor is an attempt
+  that failed fetching, checking out or merging before the model ran (no model report): it
+  spent no model time. Its `model-repair` marker is still written, so `attempts_per_head`,
+  `per_pull_per_day` and `per_day` still bound a failure that repeats. It is recorded at
   the time the run returned (the executor's clock), so a long run does not age out of the
   window early. The price: a run cut off with lineworker's process, while the model works or
   between the run's return and its record, is not recorded, and the next run may spend again.
@@ -773,8 +776,14 @@ fields it does not read are empty): `fetch` the remote, the refs, `regenerable` 
 model), `fast_check` and `timeout_secs`; `finish` the head and the base. The pull request's code
 runs as the same user as every stage and can read its own container's environment, so it sees no
 log, nothing of the model's prompt and no remote. Every stage gets exactly
-`LINEWORKER_TASK`, `HOME` and `TMPDIR`; `enableServiceLinks` is off, so the namespace's service
-variables are not added either. A stage refuses a task of another version.
+`LINEWORKER_TASK`, `HOME` and `TMPDIR`, and `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=safe.directory`,
+`GIT_CONFIG_VALUE_0=/work`; `enableServiceLinks` is off, so the namespace's service
+variables are not added either. The work volume is not owned by the stage's user (an emptyDir
+belongs to root, with `fsGroup` as its group), and git refuses such a working copy as of
+"dubious ownership" unless it is a safe directory. lineworker's own git commands do not inherit
+the environment, so they set `safe.directory` to their working copy themselves, in git's
+command-scope configuration, which git counts as protected; the repository's commands get
+no `GIT_CONFIG_*`. A stage refuses a task of another version.
 
 **The pod**: no service-account token (`automountServiceAccountToken: false`), `runAsNonRoot`
 with `uid` as its user, group and `fsGroup`, the runtime's default seccomp profile, every

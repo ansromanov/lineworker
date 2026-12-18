@@ -705,3 +705,38 @@ fn the_dry_run_of_red_checks_names_the_failed_checks_and_the_log_cap() {
     }
     assert!(!d.contains("merge commit") && !d.contains("E0599"), "{d}");
 }
+
+#[test]
+fn only_a_failure_before_the_model_ran_spends_no_model_run() {
+    let failed = |stage: &'static str| ModelOutcome::Failed {
+        stage,
+        why: "x".into(),
+    };
+    let ran = Some(report("LINEWORKER: RESOLVED"));
+    let cases = [
+        (failed("checkout"), None, false),
+        (failed("merge"), None, false),
+        (failed("fetch"), None, false),
+        // In a Job, lineworker checks out again after the model ran.
+        (failed("checkout"), ran.clone(), true),
+        (failed("model"), None, true),
+        (failed("fast check"), None, true),
+        (failed("paths"), ran.clone(), true),
+        (failed("job"), None, true),
+        (
+            ModelOutcome::Unresolved { why: "no".into() },
+            ran.clone(),
+            true,
+        ),
+        (ModelOutcome::Pushed { commit: "c".into() }, ran, true),
+    ];
+    for (outcome, report, want) in cases {
+        let a = ModelAttempt {
+            outcome: outcome.clone(),
+            files: vec![],
+            check: None,
+            report,
+        };
+        assert_eq!(spent(&a), want, "{outcome:?}");
+    }
+}

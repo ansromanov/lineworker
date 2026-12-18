@@ -218,6 +218,7 @@ pub fn run(
                 "left out the repair with a model: the model's usage limit holds until {}",
                 crate::time::utc(until)
             ),
+            spent: false,
         });
     }
     let mut unreleased = None;
@@ -233,6 +234,19 @@ pub fn run(
         &mut unreleased,
     );
     record(writer, task, gate, &a, unreleased)
+}
+
+/// Whether attempt `a` ran the model: not when it failed fetching, checking out or merging and
+/// no model reported (in a Job, lineworker checks out again after the model ran).
+pub(crate) fn spent(a: &ModelAttempt) -> bool {
+    !(a.report.is_none()
+        && matches!(
+            a.outcome,
+            ModelOutcome::Failed {
+                stage: "fetch" | "checkout" | "merge",
+                ..
+            }
+        ))
 }
 
 /// Notes a usage limit in `gate`, counts the run, and writes the result comment of `a` and makes
@@ -296,7 +310,11 @@ pub(crate) fn record(
         Some(e) => format!("{line}; releasing the claim failed: {e}"),
         None => line,
     };
-    Ok(Report { pushed, line })
+    Ok(Report {
+        pushed,
+        line,
+        spent: spent(a),
+    })
 }
 
 /// The `outcome` label of the metrics.

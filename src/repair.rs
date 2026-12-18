@@ -72,6 +72,9 @@ pub struct Report {
     pub pushed: Option<String>,
     /// One line for the report: `did …` or `tried … and …`.
     pub line: String,
+    /// Whether a model ran (a failure before it spent nothing): it counts against
+    /// `[model] repairs_per_day`. Never for a repair without a model.
+    pub spent: bool,
 }
 
 /// `argv` as a reader would type it.
@@ -339,7 +342,11 @@ pub(crate) fn record(
         Some(e) => format!("{line}; releasing the claim failed: {e}"),
         None => line,
     };
-    Ok(Report { pushed, line })
+    Ok(Report {
+        pushed,
+        line,
+        spent: false,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

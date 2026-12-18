@@ -587,10 +587,10 @@ pub fn run_with(
                         executor.repair(&planned.repo, task, now)
                     };
                     // A model run that started is spent, failed or not; one left out for a
-                    // configuration problem never started.
+                    // configuration problem, or that failed before the model ran, spent nothing.
                     let started = model
                         && match &result {
-                            Ok(r) => !r.line.starts_with("left out "),
+                            Ok(r) => r.spent,
                             Err(e) => !e.starts_with(crate::act::CONFIG),
                         };
                     let unrecorded = started

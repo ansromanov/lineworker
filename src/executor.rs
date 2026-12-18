@@ -196,6 +196,7 @@ impl<'a> InProcess<'a> {
         Ok(Report {
             pushed: None,
             line: "left out the repair (a configuration problem reported before)".into(),
+            spent: false,
         })
     }
 }

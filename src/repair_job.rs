@@ -37,8 +37,17 @@ pub const TASK_VERSION: u32 = 1;
 pub const MAX_TASK_BYTES: usize = 120 * 1024;
 
 /// The variables every stage gets, and nothing else: the task, a home and a temporary directory
-/// in the stage's own scratch volume. Credentials are files in a mounted Secret, never variables.
-pub const ENV: &[&str] = &["LINEWORKER_TASK", "HOME", "TMPDIR"];
+/// in the stage's own scratch volume, and git's trust in `/work` (`safe.directory`: the volume
+/// is not owned by the stage's user). Credentials are files in a mounted Secret, never
+/// variables. lineworker's own git commands set the same trust themselves.
+pub const ENV: &[&str] = &[
+    "LINEWORKER_TASK",
+    "HOME",
+    "TMPDIR",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_KEY_0",
+    "GIT_CONFIG_VALUE_0",
+];
 
 /// Where the stages find the credentials of their Secrets (the key `token` of each).
 pub const FETCH_CREDENTIAL_DIR: &str = "/var/run/lineworker/fetch";
@@ -646,6 +655,9 @@ pub fn manifest(name: &str, config: &JobConfig, task: &JobTask) -> Result<Value,
                 {"name": ENV[0], "value": tasks[stage]},
                 {"name": ENV[1], "value": "/scratch"},
                 {"name": ENV[2], "value": "/scratch"},
+                {"name": ENV[3], "value": "1"},
+                {"name": ENV[4], "value": "safe.directory"},
+                {"name": ENV[5], "value": "/work"},
             ],
             "workingDir": "/work",
             "volumeMounts": mounts,
