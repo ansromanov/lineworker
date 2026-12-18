@@ -5,8 +5,10 @@ name: Dependabot auto-merge
 #
 # GitHub can switch auto-merge off by itself at the moment it tries to merge (seen
 # when other pull requests landed on main just before), and nothing turns it on
-# again. So the same job also runs on a schedule and by hand: it finds the open
-# Dependabot pull requests without an auto-merge request and arms them again.
+# again. So the same job also runs after every push to main (the moment that happens),
+# when the owner's review marker is commented, by hand and once an hour as a fallback:
+# it finds the open Dependabot pull requests without an auto-merge request and arms
+# them again.
 #
 # The scheduled job also arms other pull requests whose review is done: the owner's
 # comment `<!-- code-review: done -->` names the current head SHA (scripts/arm-reviewed.py
@@ -17,8 +19,12 @@ name: Dependabot auto-merge
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+  issue_comment:
+    types: [created]
   schedule:
-    - cron: "17,47 * * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -37,8 +43,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   rearm:
-    if: github.event_name != 'pull_request'
+    # A comment only counts when it is on a pull request and carries the review marker.
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'issue_comment' ||
+       (github.event.issue.pull_request && contains(github.event.comment.body, 'code-review: done')))
     runs-on: ubuntu-latest
+    concurrency:
+      group: dependabot-rearm
+      cancel-in-progress: false
     steps:
       - name: Re-enable auto-merge on open Dependabot pull requests
         run: |

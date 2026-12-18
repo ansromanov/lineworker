@@ -5,16 +5,19 @@ A job listed in ALLOW_SKIPPED may also be `skipped` (it runs only for some event
 Anything else - failure, cancelled, skipped, an empty or unknown result - fails.
 
 Environment: NEEDS (the `toJSON(needs)` of the workflow), ALLOW_SKIPPED (comma list),
-EVENT_NAME (on `pull_request` nothing may be skipped).
+EVENT_NAME (on `pull_request` nothing in ALLOW_SKIPPED may be skipped),
+ALLOW_SKIPPED_ALWAYS (comma list: jobs a `changes` job may skip in any event, e.g. on a
+pull request that does not touch their inputs).
 """
 import json
 import os
 import sys
 
 
-def bad_jobs(needs, allow_skipped, event=""):
+def bad_jobs(needs, allow_skipped, event="", always_skippable=()):
     if event == "pull_request":
         allow_skipped = ()  # the pull-request-only jobs must have run
+    allow_skipped = set(allow_skipped) | set(always_skippable)
     if not needs:
         return ["(no needed jobs)"]
     bad = []
@@ -37,7 +40,8 @@ def main():
     allow = {n.strip() for n in os.environ.get("ALLOW_SKIPPED", "").split(",") if n.strip()}
     for name, job in needs.items():
         print(f"{name}: {job.get('result')!r}")
-    bad = bad_jobs(needs, allow, os.environ.get("EVENT_NAME", ""))
+    always = {n.strip() for n in os.environ.get("ALLOW_SKIPPED_ALWAYS", "").split(",") if n.strip()}
+    bad = bad_jobs(needs, allow, os.environ.get("EVENT_NAME", ""), always)
     if bad:
         print("not successful: " + ", ".join(bad), file=sys.stderr)
         return 1

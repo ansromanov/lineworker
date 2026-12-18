@@ -44,6 +44,16 @@ class CheckNeedsTests(unittest.TestCase):
         )
         self.assertEqual(bad(needs(**{"tests-changed": "skipped"}), SKIPPABLE, "push"), [])
 
+    def test_always_skippable_job_may_skip_even_on_a_pull_request(self):
+        n = needs(docker="skipped", rust="success")
+        self.assertEqual(bad(n, SKIPPABLE, "pull_request", {"docker"}), [])
+        self.assertEqual(bad(n, SKIPPABLE, "push", {"docker"}), [])
+
+    def test_always_skippable_is_not_a_blanket_allowance(self):
+        n = needs(docker="skipped", rust="skipped")
+        self.assertEqual(bad(n, SKIPPABLE, "pull_request", {"docker"}), ["rust"])
+        self.assertEqual(bad(needs(docker="failure"), SKIPPABLE, "push", {"docker"}), ["docker"])
+
     def test_main_rejects_a_needs_that_is_not_an_object(self):
         import os
         from unittest import mock
