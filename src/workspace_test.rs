@@ -45,6 +45,82 @@ fn the_token_goes_only_into_the_environment_of_git_and_is_redacted() {
 }
 
 #[test]
+fn git_configuration_in_the_environment_counts_every_pair() {
+    let pairs = [
+        ("safe.directory".to_string(), "/work".to_string()),
+        ("http.u.extraHeader".to_string(), "A: b".to_string()),
+    ];
+    assert_eq!(
+        config_env(&pairs),
+        [
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "safe.directory"),
+            ("GIT_CONFIG_VALUE_0", "/work"),
+            ("GIT_CONFIG_KEY_1", "http.u.extraHeader"),
+            ("GIT_CONFIG_VALUE_1", "A: b"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+    );
+    assert!(config_env(&[]).is_empty());
+}
+
+#[test]
+fn git_trusts_the_working_copy_with_or_without_the_remote_s_credentials() {
+    let remote = Remote::new("https://forge.example.com/a/b.git", Some("t0k".into()));
+    // Not created: only the environment is looked at.
+    let ws = LocalGit {
+        root: None,
+        dir: "/work".into(),
+        home: "/home-of-commands".into(),
+        remote: Some(remote),
+    };
+    for auth in [false, true] {
+        let env = ws.git_env(auth);
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("GIT_CONFIG_KEY_0"), Some("safe.directory"));
+        assert_eq!(get("GIT_CONFIG_VALUE_0"), Some("/work"));
+        let count = if auth { "2" } else { "1" };
+        assert_eq!(get("GIT_CONFIG_COUNT"), Some(count), "{auth}");
+        assert_eq!(get("GIT_CONFIG_KEY_1").is_some(), auth);
+    }
+}
+
+/// A working copy that git takes as another user's (git's own test switch): refused without the
+/// safe directory, read with the environment lineworker gives git.
+#[test]
+fn a_working_copy_owned_by_another_user_is_still_read() {
+    let ws = LocalGit::new().unwrap();
+    ws.git_ok(&["init", "--quiet"], false).unwrap();
+    let dir = ws.dir().canonicalize().unwrap();
+    let status = |env: Vec<(String, String)>| {
+        Command::new("git")
+            .args(["status", "--short"])
+            .current_dir(&dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+            .envs(env)
+            .output()
+            .unwrap()
+    };
+    let refused = status(vec![]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("dubious ownership"));
+    let trusted = LocalGit {
+        root: None,
+        dir: dir.clone(),
+        home: ws.home.clone(),
+        remote: None,
+    };
+    let read = status(trusted.git_env(false));
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+}
+
+#[test]
 fn a_command_runs_with_a_timeout_and_without_lineworker_s_secrets() {
     let mut ws = LocalGit::new().unwrap();
     let dir = ws.dir().to_path_buf();

@@ -532,6 +532,7 @@ pub fn model_repair(
                 "left out the repair with a model: the model's usage limit holds until {}",
                 crate::time::utc(until)
             ),
+            spent: false,
         });
     }
     let d = attempt(

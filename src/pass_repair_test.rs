@@ -82,6 +82,7 @@ impl Executor for Recording {
         Ok(Report {
             pushed: Some("c0ffee".into()),
             line: "did repair the conflict: pushed c0ffee (Cargo.lock)".into(),
+            spent: false,
         })
     }
 }
