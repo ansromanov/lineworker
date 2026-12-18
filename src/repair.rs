@@ -67,7 +67,7 @@ pub struct Attempt {
 }
 
 /// What [`run`] reports.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub pushed: Option<String>,
     /// One line for the report: `did …` or `tried … and …`.
@@ -75,6 +75,9 @@ pub struct Report {
     /// Whether a model ran (a failure before it spent nothing): it counts against
     /// `[model] repairs_per_day`. Never for a repair without a model.
     pub spent: bool,
+    /// A model repair's attempt, for the repair log and the metrics: `None` without a model
+    /// or when it was left out.
+    pub record: Option<crate::repair_log::RepairRecord>,
 }
 
 /// `argv` as a reader would type it.
@@ -346,6 +349,7 @@ pub(crate) fn record(
         pushed,
         line,
         spent: false,
+        record: None,
     })
 }
 

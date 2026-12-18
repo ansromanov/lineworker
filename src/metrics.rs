@@ -516,6 +516,59 @@ pub fn model_run(step: &str, outcome: &str, report: Option<&crate::model_usage::
     );
 }
 
+/// The buckets of a model repair's duration, in seconds (a run of the model takes minutes).
+pub const REPAIR_BUCKETS: [f64; 9] = [10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0];
+
+/// Counts a model repair attempt: by repository, case, outcome and model; its tokens by kind;
+/// its reported cost; its duration.
+pub fn repair(r: &crate::repair_log::RepairRecord) {
+    let model = if r.model.is_empty() {
+        "unknown"
+    } else {
+        &r.model
+    };
+    let (repo, case, outcome) = (r.repo.as_str(), r.case.as_str(), r.outcome.as_str());
+    let mut g = global();
+    g.add(
+        "lineworker_repairs_total",
+        "Model repair attempts by repository, case, outcome and model",
+        &[
+            ("repository", repo),
+            ("case", case),
+            ("outcome", outcome),
+            ("model", model),
+        ],
+        1.0,
+    );
+    let u = &r.usage;
+    for (kind, n) in [
+        ("input", u.input),
+        ("output", u.output),
+        ("cache_read", u.cache_read),
+        ("cache_write", u.cache_write),
+    ] {
+        g.add(
+            "lineworker_repair_tokens_total",
+            "Tokens of model repairs by repository, model and kind, as the runs reported them",
+            &[("repository", repo), ("model", model), ("kind", kind)],
+            n as f64,
+        );
+    }
+    g.add(
+        "lineworker_repair_cost_usd_total",
+        "The list-price equivalent of model repairs in US dollars, as the runs reported it",
+        &[("repository", repo), ("model", model)],
+        r.cost_usd.unwrap_or(0.0),
+    );
+    g.observe(
+        "lineworker_repair_duration_seconds",
+        "How long a model repair attempt took, Job and checks included",
+        &REPAIR_BUCKETS,
+        &[],
+        r.seconds as f64,
+    );
+}
+
 /// Counts a notice delivery to `notifier` (chappe or webhook) with its outcome.
 pub fn notification(notifier: &str, outcome: &str) {
     add(

@@ -533,6 +533,7 @@ pub fn model_repair(
                 crate::time::utc(until)
             ),
             spent: false,
+            record: None,
         });
     }
     let d = attempt(

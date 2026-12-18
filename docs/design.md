@@ -1323,7 +1323,15 @@ as metrics. Built for the repair with a model: the model is the one that wrote t
 (Claude Code may use a small model in the background), the tokens are summed over the models of
 the run, and the price is `total_cost_usd` as Claude Code reports it. The metrics are
 `lineworker_model_runs_total{step,outcome}`, `lineworker_model_tokens_total{step,kind}` and
-`lineworker_model_cost_usd_total{step}`.
+`lineworker_model_cost_usd_total{step}`. Every repair attempt is also one record (repository,
+pull request, head, case, model, outcome, duration, tokens by kind, cost when the model reported
+it), carried back by both runners in the report (`src/repair_log.rs`): the pass logs it beside the
+state store (`<store_file>.repairs.jsonl`, the latest 500), counts it in
+`lineworker_repairs_total{repository,case,outcome,model}`,
+`lineworker_repair_tokens_total{repository,model,kind}`,
+`lineworker_repair_cost_usd_total{repository,model}` and `lineworker_repair_duration_seconds`, and
+shows it in the stats page's repairs section with the day's and the week's totals against
+`repairs_per_day`.
 
 ## Trust
 

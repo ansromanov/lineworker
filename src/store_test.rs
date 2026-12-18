@@ -234,3 +234,38 @@ fn after_a_failed_record_a_latched_store_is_not_ready_for_the_rest_of_the_pass()
     assert_eq!(ok.used("k", 0), Ok(1));
     assert_eq!(ok.ready(), Ok(()));
 }
+
+#[test]
+fn the_repair_log_sits_beside_the_store_survives_a_restart_and_keeps_the_latest() {
+    let (dir, file) = place("repairs");
+    assert_eq!(FileStore::new(&file).repairs(), Ok(vec![]));
+    for i in 0..MAX_REPAIRS + 2 {
+        FileStore::new(&file)
+            .log_repair(&format!("{{\"n\":{i}}}"))
+            .unwrap();
+    }
+    let lines = FileStore::new(&file).repairs().unwrap();
+    assert_eq!(lines.len(), MAX_REPAIRS);
+    assert_eq!(lines[0], "{\"n\":2}");
+    assert_eq!(
+        lines.last().unwrap(),
+        &format!("{{\"n\":{}}}", MAX_REPAIRS + 1)
+    );
+    assert!(dir.join("store.tsv.repairs.jsonl").exists());
+    // The counters are a file of their own: the log does not count as a use.
+    assert_eq!(FileStore::new(&file).used("model_repair", 0), Ok(0));
+    assert!(FileStore::new(&file).log_repair("two\nlines").is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_store_in_memory_keeps_its_repairs_and_none_keeps_nothing() {
+    let m = MemoryStore::default();
+    m.log_repair("a").unwrap();
+    assert_eq!(m.repairs(), Ok(vec!["a".to_string()]));
+    let l = Latched::new(MemoryStore::default());
+    l.log_repair("b").unwrap();
+    assert_eq!(l.repairs(), Ok(vec!["b".to_string()]));
+    NoStore.log_repair("c").unwrap();
+    assert_eq!(NoStore.repairs(), Ok(vec![]));
+}

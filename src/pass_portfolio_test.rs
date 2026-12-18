@@ -101,6 +101,7 @@ impl Executor for Recording {
                 pushed: None,
                 line: "left out the repair (a configuration problem reported before)".into(),
                 spent: false,
+                record: None,
             });
         }
         if self.before_model {
@@ -108,6 +109,7 @@ impl Executor for Recording {
                 pushed: None,
                 line: "tried to repair the conflict with a model: the checkout failed".into(),
                 spent: false,
+                record: None,
             });
         }
         self.model_repairs
@@ -119,6 +121,7 @@ impl Executor for Recording {
             pushed: None,
             line: "tried to repair the conflict with a model: the check failed".into(),
             spent: true,
+            record: None,
         })
     }
 }
