@@ -17,7 +17,7 @@ use crate::model_repair_decide::{
     model_repair_decision,
 };
 use crate::notify::{Notice, Notifier};
-use crate::repair::Task;
+use crate::repair::{Report, Task};
 use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
 use crate::scan;
 use crate::store::Store;
@@ -99,6 +99,25 @@ fn portfolio_of(repair: Option<&RepairConfig>, store: &dyn Store, now: Time) -> 
         None => Ok(0),
     };
     crate::model_repair_decide::portfolio(limit, used)
+}
+
+/// Logs the model repair attempt of `report` (which began at `began` and returned at `end`),
+/// counts it and keeps it for the page; what to add to the report line when the store could not
+/// log it.
+fn log_repair(store: &dyn Store, report: &Report, url: &str, began: Time, end: Time) -> String {
+    let Some(r) = &report.record else {
+        return String::new();
+    };
+    let r = crate::repair_log::RepairRecord {
+        at: end,
+        seconds: end.saturating_sub(began).max(0) as u64,
+        url: url.to_string(),
+        ..r.clone()
+    };
+    match crate::repair_log::note(store, &r) {
+        Ok(()) => String::new(),
+        Err(e) => format!("; the repair log could not keep it: {e}"),
+    }
 }
 
 /// Whether a decision is about a conflict that a repair may take over: one to repair, or one
@@ -581,6 +600,7 @@ pub fn run_with(
                      earlier run"
                         .into()
                 } else {
+                    let began = executor.clock();
                     let result = if model {
                         executor.model_repair(&planned.repo, task, now)
                     } else {
@@ -605,6 +625,10 @@ pub fn run_with(
                     let unrecorded = unrecorded
                         .map(|e| format!("; the state store could not record it: {e}"))
                         .unwrap_or_default();
+                    let unlogged = match &result {
+                        Ok(r) => log_repair(store, r, &pr.url, began, executor.clock()),
+                        Err(_) => String::new(),
+                    };
                     match result {
                         Ok(report) => {
                             let outcome = if report.pushed.is_some() {
@@ -616,7 +640,7 @@ pub fn run_with(
                             };
                             crate::metrics::action(action, outcome, 1);
                             let _ = store.record(&key(&planned.repo, pr.number, action), now);
-                            format!("{}{unrecorded}", report.line)
+                            format!("{}{unrecorded}{unlogged}", report.line)
                         }
                         Err(e) => {
                             crate::metrics::action(action, "failed", 1);

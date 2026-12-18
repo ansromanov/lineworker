@@ -219,6 +219,7 @@ pub fn run(
                 crate::time::utc(until)
             ),
             spent: false,
+            record: None,
         });
     }
     let mut unreleased = None;
@@ -314,6 +315,7 @@ pub(crate) fn record(
         pushed,
         line,
         spent: spent(a),
+        record: Some(crate::repair_log::record_of(task, a)),
     })
 }
 

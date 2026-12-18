@@ -316,3 +316,42 @@ fn the_page_puts_what_is_stuck_and_each_problem_once_above_the_passes() {
     // The forbidden requests by endpoint.
     assert!(html.contains("GET /repos/{r}/branch_protections/{branch}"));
 }
+
+#[test]
+fn the_repairs_section_lists_the_attempts_and_the_totals_against_the_daily_limit() {
+    let mut s = Stats::new();
+    let r = |at: Time, outcome: &str| crate::repair_log::RepairRecord {
+        at,
+        repo: "acme/shop".into(),
+        number: 7,
+        url: "https://forge.example.com/acme/shop/pull/7".into(),
+        case: "red".into(),
+        model: "claude-haiku-5-5".into(),
+        outcome: outcome.into(),
+        seconds: 240,
+        usage: crate::model_usage::Usage {
+            input: 1500,
+            ..Default::default()
+        },
+        cost_usd: Some(0.125),
+        ..Default::default()
+    };
+    // Logged before this process, then one of this process; the store is read once.
+    s.repair(r(1000, "check_failed"));
+    s.load_repairs(vec![r(900, "pushed")], Some(20));
+    s.load_repairs(vec![r(900, "pushed")], Some(20));
+    assert_eq!(
+        s.repairs().iter().map(|x| x.at).collect::<Vec<_>>(),
+        [900, 1000]
+    );
+    let html = render(&s, &api(), "serve", 1100);
+    assert!(html.contains("Repairs with a model"));
+    assert!(html.contains("href=\"https://forge.example.com/acme/shop/pull/7\""));
+    assert!(html.contains("check_failed") && html.contains("$0.1250"));
+    assert!(
+        html.contains(
+            "Last 24 hours: 2 attempts (2 started the model, of 20), 1 pushed, 3000 tokens, $0.2500"
+        ),
+        "{html}"
+    );
+}

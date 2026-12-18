@@ -84,15 +84,34 @@ impl Executor for Recording {
         Ok(Report {
             pushed: None,
             line: "tried".into(),
-            spent: true,
+            spent: false,
+            record: None,
         })
     }
-    fn model_repair(&self, _repo: &str, task: &Task, _now: Time) -> Result<Report, String> {
+    fn model_repair(&self, repo: &str, task: &Task, _now: Time) -> Result<Report, String> {
         self.model_repairs.borrow_mut().push(task.clone());
+        // What the runner tells of the attempt; the pass adds when, how long and the address.
+        let record = crate::repair_log::RepairRecord {
+            repo: repo.into(),
+            number: task.number,
+            head: task.head.clone(),
+            case: "conflict".into(),
+            model: "claude-haiku-5-5".into(),
+            outcome: "pushed".into(),
+            usage: crate::model_usage::Usage {
+                input: 2000,
+                output: 1000,
+                cache_read: 120_000,
+                cache_write: 7000,
+            },
+            cost_usd: Some(0.04),
+            ..Default::default()
+        };
         Ok(Report {
             pushed: Some("beef".into()),
             line: "did repair the conflict with a model: pushed beef".into(),
             spent: true,
+            record: Some(record),
         })
     }
 }
@@ -588,4 +607,82 @@ fn the_model_repair_runs_before_the_offer_and_the_offer_before_the_hand_over() {
         writes[0]
     );
     assert!(!writes[0].iter().any(|w| matches!(w, Write::Label { .. })));
+}
+
+#[test]
+fn a_model_repair_is_logged_in_the_store_counted_in_the_metrics_and_shown_on_the_page() {
+    let repo = "metrics-test/repairs";
+    let mut c = RepairSection {
+        fast_check: vec!["cargo".into(), "check".into()],
+        model: Some(ModelRepairSection::default()),
+        ..RepairSection::default()
+    }
+    .config(repo)
+    .unwrap();
+    c.on_gitea = false;
+    let mut pr = conflict(5);
+    pr.head_repo = Some(repo.into());
+    pr.url = "https://forge.example.com/metrics-test/repairs/pull/5".into();
+    let snapshot = Snapshot {
+        repo: repo.into(),
+        default_branch: "main".into(),
+        pulls: vec![pr],
+        main: MainInput::default(),
+        can_queue: true,
+        warnings: vec![],
+    };
+    let tokens = |kind: &str| {
+        crate::metrics::global_sum(
+            "lineworker_repair_tokens_total",
+            &[("repository", repo), ("kind", kind)],
+        )
+    };
+    let runs = || {
+        crate::metrics::global_sum(
+            "lineworker_repairs_total",
+            &[
+                ("repository", repo),
+                ("case", "conflict"),
+                ("outcome", "pushed"),
+                ("model", "claude-haiku-5-5"),
+            ],
+        )
+    };
+    let cost =
+        || crate::metrics::global_sum("lineworker_repair_cost_usd_total", &[("repository", repo)]);
+    let (runs0, input0, cache0, cost0) = (runs(), tokens("input"), tokens("cache_read"), cost());
+    let store = MemoryStore::default();
+    let exec = Recording::default();
+    let out = run_with(
+        &Repo(snapshot),
+        &exec,
+        None,
+        &store,
+        true,
+        repo,
+        LATER,
+        &Config::default(),
+        Some(&c),
+    )
+    .unwrap();
+    assert_eq!(exec.model_repairs.borrow().len(), 1, "{}", out.report);
+    let logged = crate::repair_log::parse_lines(&store.repairs().unwrap());
+    assert_eq!(logged.len(), 1, "{}", out.report);
+    let r = &logged[0];
+    // When it returned, by the executor's clock (this one's is the real one).
+    assert!(r.number == 5 && r.at > 0);
+    assert_eq!(
+        r.url,
+        "https://forge.example.com/metrics-test/repairs/pull/5"
+    );
+    assert_eq!(runs() - runs0, 1.0);
+    assert_eq!(tokens("input") - input0, 2000.0);
+    assert_eq!(tokens("cache_read") - cache0, 120_000.0);
+    assert!((cost() - cost0 - 0.04).abs() < 1e-9);
+    assert!(
+        crate::stats::global()
+            .repairs()
+            .iter()
+            .any(|x| x.repo == repo && x.number == 5)
+    );
 }

@@ -14,6 +14,9 @@ use crate::model::Time;
 
 const DAY: Time = 24 * 3600;
 
+/// How many model repair attempts the log keeps (the latest).
+pub const MAX_REPAIRS: usize = 500;
+
 pub trait Store {
     /// Records one use of `key` at `at`.
     fn record(&self, key: &str, at: Time) -> Result<(), String>;
@@ -24,6 +27,15 @@ pub trait Store {
     /// starts, so that a wrong or read-only place fails closed before anything is spent.
     fn ready(&self) -> Result<(), String> {
         Ok(())
+    }
+    /// Logs one model repair attempt, a line of JSON ([`crate::repair_log`]); only the latest
+    /// [`MAX_REPAIRS`] are kept.
+    fn log_repair(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// The logged attempts, oldest first.
+    fn repairs(&self) -> Result<Vec<String>, String> {
+        Ok(vec![])
     }
 }
 
@@ -41,7 +53,7 @@ impl Store for NoStore {
 
 /// A store in memory, for tests and for one process.
 #[derive(Default)]
-pub struct MemoryStore(RefCell<Vec<(String, Time)>>);
+pub struct MemoryStore(RefCell<Vec<(String, Time)>>, RefCell<Vec<String>>);
 
 impl Store for MemoryStore {
     fn record(&self, key: &str, at: Time) -> Result<(), String> {
@@ -50,6 +62,16 @@ impl Store for MemoryStore {
     }
     fn used(&self, key: &str, since: Time) -> Result<usize, String> {
         Ok(count(&self.0.borrow(), key, since))
+    }
+    fn log_repair(&self, line: &str) -> Result<(), String> {
+        let mut lines = self.1.borrow_mut();
+        lines.push(line.to_string());
+        let extra = lines.len().saturating_sub(MAX_REPAIRS);
+        lines.drain(..extra);
+        Ok(())
+    }
+    fn repairs(&self) -> Result<Vec<String>, String> {
+        Ok(self.1.borrow().clone())
     }
 }
 
@@ -65,7 +87,8 @@ fn count(uses: &[(String, Time)], key: &str, since: Time) -> usize {
 /// A missing file in an existing directory is an empty store; a missing directory, a symbolic
 /// link as the file, or a file that cannot be read is an error, so a limit fails closed. A line
 /// that cannot be read (a torn or edited one) is left out. One process per file: two
-/// lineworkers writing it at once can lose a use.
+/// lineworkers writing it at once can lose a use. The repair log is a file beside it
+/// (`<store_file>.repairs.jsonl`), written the same way.
 pub struct FileStore {
     path: PathBuf,
 }
@@ -117,6 +140,48 @@ impl FileStore {
             .collect();
         Ok((path, uses))
     }
+
+    /// The repair log beside the store, and its lines.
+    fn load_repairs(&self) -> Result<(PathBuf, Vec<String>), String> {
+        let store = self.place()?;
+        let mut name = store.file_name().unwrap_or_default().to_os_string();
+        name.push(".repairs.jsonl");
+        let path = store.with_file_name(name);
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(format!(
+                "the repair log {} is a symbolic link",
+                path.display()
+            ));
+        }
+        match std::fs::read(&path) {
+            Ok(b) => {
+                let lines = String::from_utf8_lossy(&b)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(str::to_string)
+                    .collect();
+                Ok((path, lines))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((path, vec![])),
+            Err(e) => Err(format!(
+                "cannot read the repair log {}: {e}",
+                path.display()
+            )),
+        }
+    }
+}
+
+/// Replaces `path` with `text` through a new private file beside it.
+fn replace(path: &std::path::Path, text: &str, what: &str) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("cannot write the {what} {}: {e}", path.display());
+    let tmp = write_private(path, text.as_bytes()).map_err(fail)?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        fail(e)
+    })
 }
 
 impl Store for FileStore {
@@ -130,12 +195,7 @@ impl Store for FileStore {
         uses.retain(|(_, t)| at - *t < DAY);
         uses.push((key.to_string(), at));
         let text: String = uses.iter().map(|(k, t)| format!("{k}\t{t}\n")).collect();
-        let fail = |e: std::io::Error| format!("cannot write the store {}: {e}", path.display());
-        let tmp = write_private(&path, text.as_bytes()).map_err(fail)?;
-        std::fs::rename(&tmp, &path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            fail(e)
-        })
+        replace(&path, &text, "store")
     }
     fn used(&self, key: &str, since: Time) -> Result<usize, String> {
         Ok(count(&self.load()?.1, key, since))
@@ -146,6 +206,19 @@ impl Store for FileStore {
             .map_err(|e| format!("cannot write the store {}: {e}", path.display()))?;
         std::fs::remove_file(&tmp)
             .map_err(|e| format!("cannot write the store {}: {e}", path.display()))
+    }
+    fn log_repair(&self, line: &str) -> Result<(), String> {
+        if line.contains(['\n', '\r']) {
+            return Err("a repair log line may not hold a newline".into());
+        }
+        let (path, mut lines) = self.load_repairs()?;
+        lines.push(line.to_string());
+        let extra = lines.len().saturating_sub(MAX_REPAIRS);
+        let text: String = lines[extra..].iter().map(|l| format!("{l}\n")).collect();
+        replace(&path, &text, "repair log")
+    }
+    fn repairs(&self) -> Result<Vec<String>, String> {
+        Ok(self.load_repairs()?.1)
     }
 }
 
@@ -243,6 +316,12 @@ impl<S: Store> Store for Latched<S> {
     fn ready(&self) -> Result<(), String> {
         self.check()?;
         self.inner.ready()
+    }
+    fn log_repair(&self, line: &str) -> Result<(), String> {
+        self.inner.log_repair(line)
+    }
+    fn repairs(&self) -> Result<Vec<String>, String> {
+        self.inner.repairs()
     }
 }
 

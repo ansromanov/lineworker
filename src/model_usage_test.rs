@@ -300,3 +300,67 @@ fn an_authentication_failure_needs_a_run_that_reached_no_model() {
         assert!(auth_failure(&no_tokens), "{text}");
     }
 }
+
+#[test]
+fn usage_and_cost_are_read_when_present_and_zero_when_missing_or_malformed() {
+    let base = |extra: serde_json::Value| {
+        let mut v = serde_json::json!({"type": "result", "is_error": false, "result": "ok"});
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v.to_string()
+    };
+    let full = Usage {
+        input: 1,
+        output: 2,
+        cache_read: 3,
+        cache_write: 4,
+    };
+    let cases = [
+        (
+            "usage and cost present",
+            base(serde_json::json!({
+                "total_cost_usd": 0.5,
+                "usage": {"input_tokens": 1, "output_tokens": 2,
+                          "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4}
+            })),
+            full.clone(),
+            0.5,
+        ),
+        (
+            "usage missing",
+            base(serde_json::json!({"total_cost_usd": 0.5})),
+            Usage::default(),
+            0.5,
+        ),
+        (
+            "usage malformed",
+            base(serde_json::json!({
+                "total_cost_usd": 0.5,
+                "usage": {"input_tokens": "many", "output_tokens": -2}
+            })),
+            Usage::default(),
+            0.5,
+        ),
+        (
+            "usage not an object",
+            base(serde_json::json!({"usage": "none", "modelUsage": []})),
+            Usage::default(),
+            0.0,
+        ),
+        (
+            "cost missing",
+            base(serde_json::json!({
+                "usage": {"input_tokens": 1, "output_tokens": 2,
+                          "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4}
+            })),
+            full,
+            0.0,
+        ),
+    ];
+    for (name, text, usage, cost) in cases {
+        let r = parse_report(&text).unwrap();
+        assert_eq!(r.usage, usage, "{name}");
+        assert!((r.cost_usd - cost).abs() < 1e-9, "{name}");
+    }
+}

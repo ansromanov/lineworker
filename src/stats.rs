@@ -19,6 +19,9 @@ const MAX_PASSES: usize = 50;
 const MAX_ACTIONS: usize = 200;
 const MAX_ERRORS: usize = 20;
 const MAX_PROBLEMS: usize = 100;
+/// The model repairs kept for the page's totals (a week's worth at most is summed) and table.
+const MAX_REPAIRS: usize = crate::store::MAX_REPAIRS;
+const SHOWN_REPAIRS: usize = 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PassRecord {
@@ -75,6 +78,11 @@ pub struct Stats {
     actions: VecDeque<ActionRecord>,
     problems: BTreeMap<String, Problem>,
     config: Vec<(String, String)>,
+    repairs: VecDeque<crate::repair_log::RepairRecord>,
+    /// Whether the repairs of the store were read (once per process).
+    repairs_loaded: bool,
+    /// `[model] repairs_per_day`, for the page.
+    repair_limit: Option<usize>,
 }
 
 fn push<T>(q: &mut VecDeque<T>, item: T, max: usize) {
@@ -93,6 +101,9 @@ impl Stats {
             actions: VecDeque::new(),
             problems: BTreeMap::new(),
             config: Vec::new(),
+            repairs: VecDeque::new(),
+            repairs_loaded: false,
+            repair_limit: None,
         }
     }
 
@@ -141,6 +152,32 @@ impl Stats {
 
     pub fn set_config(&mut self, rows: Vec<(String, String)>) {
         self.config = rows;
+    }
+
+    /// A model repair attempt that just returned.
+    pub fn repair(&mut self, record: crate::repair_log::RepairRecord) {
+        push(&mut self.repairs, record, MAX_REPAIRS);
+    }
+
+    /// The attempts the store logged before this process, read once; `limit` is
+    /// `[model] repairs_per_day`.
+    pub fn load_repairs(
+        &mut self,
+        logged: Vec<crate::repair_log::RepairRecord>,
+        limit: Option<usize>,
+    ) {
+        self.repair_limit = limit;
+        if std::mem::replace(&mut self.repairs_loaded, true) {
+            return;
+        }
+        let new = std::mem::take(&mut self.repairs);
+        for r in logged.into_iter().chain(new) {
+            push(&mut self.repairs, r, MAX_REPAIRS);
+        }
+    }
+
+    pub fn repairs(&self) -> Vec<crate::repair_log::RepairRecord> {
+        self.repairs.iter().cloned().collect()
     }
 
     pub fn passes(&self) -> &VecDeque<PassRecord> {
@@ -446,6 +483,30 @@ pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
             "why it failed",
         ],
         &rows,
+    );
+
+    let repairs: Vec<_> = stats.repairs.iter().cloned().collect();
+    table(
+        &mut out,
+        "Repairs with a model",
+        &[
+            "when",
+            "repository",
+            "pull request",
+            "case",
+            "model",
+            "outcome",
+            "tokens",
+            "cost",
+            "took",
+        ],
+        &crate::repair_log::rows(&repairs, SHOWN_REPAIRS),
+    );
+    let totals = crate::repair_log::totals(&repairs, now);
+    let _ = write!(
+        out,
+        "<p>{}</p>",
+        esc(&crate::repair_log::summary(&totals, stats.repair_limit))
     );
 
     let rows: Vec<Vec<String>> = api
