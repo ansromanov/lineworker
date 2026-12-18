@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.15.1 (2026-12-18)
+
+### Bug fixes
+- **act:** Name the real reason a repair is handed over (#181)
+
+### Documentation
+- Распределить инструкции по подсистемам (#187)
+- Write agent instructions in English (#189)
+
 ## v0.15.0 (2026-12-14)
 
 ### Features
