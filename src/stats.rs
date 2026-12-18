@@ -159,14 +159,19 @@ impl Stats {
         push(&mut self.repairs, record, MAX_REPAIRS);
     }
 
-    /// The attempts the store logged before this process, read once; `limit` is
-    /// `[model] repairs_per_day`.
-    pub fn load_repairs(
-        &mut self,
-        logged: Vec<crate::repair_log::RepairRecord>,
-        limit: Option<usize>,
-    ) {
+    /// Whether the attempts the store logged before this process were read.
+    pub fn repairs_loaded(&self) -> bool {
+        self.repairs_loaded
+    }
+
+    /// `[model] repairs_per_day`, for the page.
+    pub fn set_repair_limit(&mut self, limit: Option<usize>) {
         self.repair_limit = limit;
+    }
+
+    /// The attempts the store logged before this process, taken once, before those of this
+    /// process.
+    pub fn load_repairs(&mut self, logged: Vec<crate::repair_log::RepairRecord>) {
         if std::mem::replace(&mut self.repairs_loaded, true) {
             return;
         }

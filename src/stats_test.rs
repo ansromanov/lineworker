@@ -338,8 +338,10 @@ fn the_repairs_section_lists_the_attempts_and_the_totals_against_the_daily_limit
     };
     // Logged before this process, then one of this process; the store is read once.
     s.repair(r(1000, "check_failed"));
-    s.load_repairs(vec![r(900, "pushed")], Some(20));
-    s.load_repairs(vec![r(900, "pushed")], Some(20));
+    assert!(!s.repairs_loaded());
+    s.load_repairs(vec![r(900, "pushed")]);
+    s.load_repairs(vec![r(900, "pushed")]);
+    s.set_repair_limit(Some(20));
     assert_eq!(
         s.repairs().iter().map(|x| x.at).collect::<Vec<_>>(),
         [900, 1000]

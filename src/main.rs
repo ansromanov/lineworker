@@ -460,10 +460,11 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         None => Box::new(lineworker::store::NoStore),
     };
     // The model repairs logged before this process, for the stats page (read once).
-    lineworker::stats::global().load_repairs(
-        lineworker::repair_log::parse_lines(&store.repairs().unwrap_or_default()),
-        model.and_then(|m| m.repairs_per_day),
-    );
+    if !lineworker::stats::global().repairs_loaded() {
+        let logged = lineworker::repair_log::parse_lines(&store.repairs().unwrap_or_default());
+        lineworker::stats::global().load_repairs(logged);
+    }
+    lineworker::stats::global().set_repair_limit(model.and_then(|m| m.repairs_per_day));
     // A store that cannot be read or written holds every model repair: said once per pass.
     if model.is_some_and(|m| m.repairs_per_day.is_some())
         && let Err(e) = store.ready()
