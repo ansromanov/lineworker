@@ -266,6 +266,7 @@ fn fetch_for_a_model_stages_the_conflicts_as_they_are_or_merges_nothing_for_red_
 struct Answers {
     answer: &'static str,
     prompts: RefCell<Vec<String>>,
+    tools: RefCell<Vec<Vec<String>>>,
     ready: Result<(), String>,
 }
 
@@ -278,6 +279,9 @@ impl crate::model_run::ModelRunner for Answers {
     }
     fn run(&self, run: &crate::model_run::ModelRun<'_>) -> Result<ModelReport, String> {
         self.prompts.borrow_mut().push(run.prompt.to_string());
+        self.tools
+            .borrow_mut()
+            .push(run.tools.iter().map(|t| t.to_string()).collect());
         assert_eq!(run.dir, std::path::Path::new("/work"));
         Ok(ModelReport {
             model: "claude-haiku-5-5".into(),
@@ -298,6 +302,7 @@ fn answers(answer: &'static str) -> Answers {
     Answers {
         answer,
         prompts: RefCell::default(),
+        tools: RefCell::default(),
         ready: Ok(()),
     }
 }
@@ -346,6 +351,41 @@ fn the_model_stage_runs_the_model_on_the_fetched_conflict_and_judges_its_answer(
     let state = model(&Fake::new(&log), &runner, &t, ended, T, &clean);
     assert!(runner.prompts.borrow().is_empty());
     assert!(matches!(state.outcome, Some(JobOutcome::Failed { .. })));
+}
+
+#[test]
+fn a_review_runs_lineworker_s_prompt_with_read_only_tools_and_returns_the_answer_without_commands()
+{
+    let mut t = task(Case::RedChecks, true);
+    (t.review, t.prompt) = (true, "review it: the data block".into());
+    let log: Log = Rc::default();
+    let fetched = fetch(&mut Fake::new(&log), None, &t);
+    let runner = answers("LINEWORKER: FINDING high a.rs:1 Bad.\nLINEWORKER: RESOLVED");
+    let state = model(&Fake::new(&log), &runner, &t, fetched, T, &clean);
+    assert_eq!(*runner.prompts.borrow(), ["review it: the data block"]);
+    assert_eq!(*runner.tools.borrow(), [["Read", "Glob", "Grep"]]);
+    assert_eq!(state.outcome, Some(JobOutcome::Answered));
+    // Nothing runs after it: no marker for the commands, and `finish` commits and bundles
+    // nothing, whatever the working copy holds.
+    assert!(!ready(&state, &t));
+    let r = finish(&mut Fake::new(&log), &t, &state, &CommandsResult::default());
+    assert_eq!(r.outcome, JobOutcome::Answered);
+    assert!(r.bundle.is_none() && r.files.is_empty());
+    assert!(r.report.unwrap().result.contains("FINDING"));
+    let line = result_line(&finish(
+        &mut Fake::new(&log),
+        &t,
+        &state,
+        &CommandsResult::default(),
+    ));
+    assert_eq!(
+        parse_result(&line, MAX_RESULT_BYTES).unwrap().outcome,
+        JobOutcome::Answered
+    );
+    // A model stage that gave no answer is no review.
+    let none = StageState::default();
+    let r = finish(&mut Fake::new(&log), &t, &none, &CommandsResult::default());
+    assert!(matches!(r.outcome, JobOutcome::Failed { .. }));
 }
 
 #[test]

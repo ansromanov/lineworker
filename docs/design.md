@@ -16,7 +16,7 @@ deployment examples, the repair of a conflict in regenerable files without a mod
 per repository), and the repair of other conflicts and of failed required checks with Claude
 Code headless (opt-in per repository and per case; not yet run against a real model). Review
 (opt-in per repository): built as a vertical slice, see [Review](#review-optional).
-Not built: a review of a fork, and the review in a Kubernetes Job.
+Not built: a review of a fork. The review in a Kubernetes Job is built (not run in a cluster).
 [Known gaps](#known-gaps) lists what a public tool still lacks.
 
 The core depends on no particular merge queue, notifier or review bot. It asks three small
@@ -1066,9 +1066,35 @@ the head, so the head is reviewed after the reset); the isolation of the child, 
 environment and the search of the working copy for the credential (a copy that holds it discards
 the review). The circuit breaker of the repository (`disable_after_failures`) holds reviews, and
 reviews do not count in its streak, so a failing review never switches repair off. A configuration
-that cannot review (`review = true` without `[repository.repair.model]` or `[model]`; a repair on a
-Job runner, since the review runs only in lineworker's process) is refused at start or reported
-every pass as a configuration problem.
+that cannot review (`review = true` without `[repository.repair.model]` or `[model]`; a Job runner
+where lineworker cannot reach the Kubernetes API) is refused at start or reported every pass as a
+configuration problem.
+
+In a Kubernetes Job (`[repository.repair.runner] kind = "kubernetes-job"`; `src/review_job.rs`).
+The review of a repository whose repair names that runner runs in the Job of
+[An isolated runner](#an-isolated-runner-kubernetes-job), read-only:
+
+- lineworker takes the diff in its own workspace (as for a review in its process: nothing of the
+  repository runs there, the files of `deny_paths` are cut out of it), builds the prompt, and the
+  Job gets that prompt and the branch at its head. Its `fetch` stage checks the branch out with the
+  read token (a GitHub App token for this repository, `contents: read`, as for a repair; `fetch_token
+  = true`); its `model` stage runs `claude` with `Read`, `Glob`, `Grep` and the model's Secret, and
+  searches the working copy for the credential. There is no `commands` stage (nothing of the pull
+  request runs), no commit and no bundle: `finish` prints the model's report as the result
+  (`outcome` `answered`).
+- The Job never gets a token that writes, and lineworker never gives it the push token (the
+  remote's address in its task has no credentials). lineworker reads the answer, judges it again as
+  for a repair (a usage limit, a refused credential, another model, `UNRESOLVED`), discards an
+  answer that holds a token it read or pushes with, and writes the one comment itself.
+- The isolation, the limits (`deadline_secs`, resources, `max_turns`, `timeout_secs`, the size of
+  the task) and the label of the Job are those of a repair; stale Jobs are cleaned the same way.
+  The result's answer is bounded as a repair's (its last 4000 bytes, secrets scrubbed), so the
+  findings that do not fit are lost, the most important first.
+- A Job that cannot be created or started is not the pull request's problem: no comment, the next
+  pass tries again. A Job that ran and failed is the head's note, as in lineworker's process.
+- Outside a cluster a review that names a Job runner fails as a configuration problem; nothing of
+  it runs in lineworker's process. Not run in a real cluster; tested with fakes of the API and the
+  workspace.
 
 Decisions made where the issue left room, each the smallest safe choice:
 

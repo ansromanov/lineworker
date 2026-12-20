@@ -135,6 +135,8 @@ pub enum JobOutcome {
     Ready { commit: String },
     /// A conflict is outside the regenerable files.
     Unfit { files: Vec<String> },
+    /// A review is made: it is in the report's answer (nothing is committed).
+    Answered,
     /// The model said it could not repair it.
     Unresolved { why: String },
     /// The model's usage limit.
@@ -156,7 +158,7 @@ impl From<ModelOutcome> for JobOutcome {
     fn from(o: ModelOutcome) -> JobOutcome {
         match o {
             ModelOutcome::Pushed { commit } => JobOutcome::Ready { commit },
-            ModelOutcome::Answered => failed("model", "an unexpected verdict"),
+            ModelOutcome::Answered => JobOutcome::Answered,
             ModelOutcome::Unresolved { why } => JobOutcome::Unresolved { why },
             ModelOutcome::UsageLimit { until, read } => JobOutcome::UsageLimit { until, read },
             ModelOutcome::Unauthenticated { why } => JobOutcome::Unauthenticated { why },
@@ -297,23 +299,31 @@ pub fn model(
         state.outcome = Some(failed("model", "the workspace has no directory"));
         return state;
     };
-    let text = prompt(&PromptInput {
-        base: &task.base,
-        branch: &task.branch,
-        case: task.case,
-        conflicts: &state.conflicts,
-        logs: &task.logs,
-        threads: &[],
-        diff: &state.diff,
-        max_diff_bytes: m.max_diff_bytes,
-        fast_check: &task.fast_check,
-        deny: &m.deny_paths,
-    });
+    let text = if task.review {
+        task.prompt.clone()
+    } else {
+        prompt(&PromptInput {
+            base: &task.base,
+            branch: &task.branch,
+            case: task.case,
+            conflicts: &state.conflicts,
+            logs: &task.logs,
+            threads: &[],
+            diff: &state.diff,
+            max_diff_bytes: m.max_diff_bytes,
+            fast_check: &task.fast_check,
+            deny: &m.deny_paths,
+        })
+    };
     let report = match runner.run(&ModelRun {
         dir: &dir,
         prompt: &text,
         model: &m.model,
-        tools: TOOLS,
+        tools: if task.review {
+            crate::review::TOOLS
+        } else {
+            TOOLS
+        },
         max_turns: m.max_turns,
         timeout: Duration::from_secs(m.timeout_secs),
     }) {
@@ -324,6 +334,9 @@ pub fn model(
         }
     };
     state.outcome = judge_scanned(scan(&dir), &m.model, &report, now).map(JobOutcome::from);
+    if task.review && state.outcome.is_none() {
+        state.outcome = Some(JobOutcome::Answered);
+    }
     state.report = Some(report);
     state
 }
@@ -372,6 +385,10 @@ pub fn finish(
     };
     if let Some(o) = &state.outcome {
         r.outcome = o.clone();
+        return r;
+    }
+    if task.review {
+        r.outcome = failed("model", "the model gave no answer");
         return r;
     }
     let Some(seal) = state.seal.as_ref().filter(|_| out.ran) else {

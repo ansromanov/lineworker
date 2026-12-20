@@ -32,7 +32,7 @@ are in the [design](design.md#configuration).
 | `review_bots` | the top level | Replaces the default review bots. |
 | `review_marker` | off | A comment of the author that marks the pull request as reviewed. |
 | `review_inline` | false | With `review`, on GitHub: post the review as a pull request review (event `COMMENT`, never an approval) whose findings on a line of the diff are inline comments; the rest stay in its text. If GitHub refuses it, the ordinary comment is written. |
-| `review` | false | A model reviews each head once, in one advisory comment (needs `[model]` and `[repository.repair.model]`, whose model and limits it uses). |
+| `review` | false | A model reviews each head once, in one advisory comment (needs `[model]` and `[repository.repair.model]`, whose model and limits it uses). Runs in lineworker's process, or, when the repository's repair runner is a Kubernetes Job, in a read-only Job of that runner (`Read`, `Glob`, `Grep`; no write token). |
 | `release_titles` | the top level | Replaces the release title prefixes for this repository (`[]` means none). |
 | `release_labels` | the top level | Replaces the release labels for this repository (`[]` means none). |
 | `skip_title_prefixes` | none | Added to `WIP:`, `Draft:` and the release titles. |

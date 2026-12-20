@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::model_repair_decide::{Case, FailedLog};
 use crate::repair::Task;
+pub use crate::repair_job_name::{fetch_secret_name, job_name};
 use crate::workspace::Remote;
 
 /// The version of [`JobTask`]: a stage refuses a task of another version.
@@ -425,6 +426,36 @@ pub struct JobModel {
     pub credential_var: String,
 }
 
+impl JobModel {
+    /// The model stage of `m`.
+    pub fn of(m: &crate::model_repair_decide::ModelRepairConfig) -> JobModel {
+        JobModel {
+            model: m.model.clone(),
+            max_turns: m.max_turns,
+            timeout_secs: m.timeout_secs,
+            max_diff_bytes: m.max_diff_bytes,
+            allowed_paths: m.allowed_paths.clone(),
+            deny_paths: m.deny_paths.clone(),
+            credential_var: match m.access.auth {
+                crate::model_access::Auth::ApiKey => "ANTHROPIC_API_KEY",
+                crate::model_access::Auth::Subscription => "CLAUDE_CODE_OAUTH_TOKEN",
+            }
+            .into(),
+        }
+    }
+}
+
+/// Refuses a remote's address with credentials in it: a Job is never given them.
+pub fn credential_free(url: &str) -> Result<(), String> {
+    let authority = url
+        .split_once("://")
+        .map_or("", |(_, rest)| rest.split('/').next().unwrap_or(""));
+    if authority.contains('@') {
+        return Err("the remote's address holds credentials; a Job is never given them".into());
+    }
+    Ok(())
+}
+
 /// The task a Job is given (in `LINEWORKER_TASK`): the pull request, the repository's commands
 /// and limits. It holds no credential: the remote's address only, and the model's credential
 /// by the variable it goes in.
@@ -446,6 +477,13 @@ pub struct JobTask {
     pub model: Option<JobModel>,
     /// The failed checks' logs, for red checks.
     pub logs: Vec<FailedLog>,
+    /// A review (read-only): no command of the pull request runs, nothing is committed, and the
+    /// answer of the model is the result.
+    #[serde(default)]
+    pub review: bool,
+    /// The prompt of a review, built by lineworker (the diff is in it).
+    #[serde(default)]
+    pub prompt: String,
 }
 
 /// The task of a Job for `task`, pulled from `remote`: a repair with a model when `with_model`
@@ -453,28 +491,10 @@ pub struct JobTask {
 /// regeneration and the fast check). Only the remote's address is taken; one with credentials in
 /// it is refused.
 pub fn job_task(task: &Task, remote: &Remote, with_model: bool) -> Result<JobTask, String> {
-    let authority = remote
-        .url
-        .split_once("://")
-        .map_or("", |(_, rest)| rest.split('/').next().unwrap_or(""));
-    if authority.contains('@') {
-        return Err("the remote's address holds credentials; a Job is never given them".into());
-    }
+    credential_free(&remote.url)?;
     let c = &task.config;
     // A repair without a model in a repository that also repairs with one carries no model.
-    let model = c.model.as_ref().filter(|_| with_model).map(|m| JobModel {
-        model: m.model.clone(),
-        max_turns: m.max_turns,
-        timeout_secs: m.timeout_secs,
-        max_diff_bytes: m.max_diff_bytes,
-        allowed_paths: m.allowed_paths.clone(),
-        deny_paths: m.deny_paths.clone(),
-        credential_var: match m.access.auth {
-            crate::model_access::Auth::ApiKey => "ANTHROPIC_API_KEY",
-            crate::model_access::Auth::Subscription => "CLAUDE_CODE_OAUTH_TOKEN",
-        }
-        .into(),
-    });
+    let model = c.model.as_ref().filter(|_| with_model).map(JobModel::of);
     Ok(JobTask {
         version: TASK_VERSION,
         repo: task.repo.clone(),
@@ -490,6 +510,8 @@ pub fn job_task(task: &Task, remote: &Remote, with_model: bool) -> Result<JobTas
         timeout_secs: c.timeout_secs,
         model,
         logs: task.logs.clone(),
+        review: false,
+        prompt: String::new(),
     })
 }
 
@@ -517,6 +539,8 @@ pub fn stage_task(task: &JobTask, stage: &str) -> JobTask {
         timeout_secs: 0,
         model: None,
         logs: vec![],
+        review: task.review,
+        prompt: String::new(),
     };
     match stage {
         "fetch" => {
@@ -529,6 +553,7 @@ pub fn stage_task(task: &JobTask, stage: &str) -> JobTask {
             (t.branch, t.base) = (task.branch.clone(), task.base.clone());
             (t.logs, t.fast_check) = (task.logs.clone(), task.fast_check.clone());
             t.model = task.model.clone();
+            t.prompt = task.prompt.clone();
         }
         "commands" => {
             if task.model.is_none() {
@@ -539,49 +564,6 @@ pub fn stage_task(task: &JobTask, stage: &str) -> JobTask {
         _ => (t.head, t.base) = (task.head.clone(), task.base.clone()),
     }
     t
-}
-
-/// FNV-1a (64 bits) of `text`: a stable tag of a repository's name in a Job's name.
-fn tag(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
-}
-
-/// `n` in base 36, lower case: at most 13 characters for a `u64`.
-fn base36(mut n: u64) -> String {
-    let mut digits = Vec::new();
-    loop {
-        digits.push(char::from_digit((n % 36) as u32, 36).expect("a digit below 36"));
-        n /= 36;
-        if n == 0 {
-            break;
-        }
-    }
-    digits.iter().rev().collect()
-}
-
-/// The name of the Job of one attempt: `lw-repair-<repository tag>-<number>-<time>`, each in base
-/// 36 (the tag a 64-bit hash of the repository's name in lower case, the time in seconds). Two
-/// attempts of one repository and pull request in different seconds differ; two repositories get
-/// the same name only if their tags collide (a 64-bit hash) and the number and the second are the
-/// same too. At most 51 characters, so that the Secret of its read token
-/// ([`fetch_secret_name`]) is a DNS label too. The Job's annotations name them for people.
-pub fn job_name(repo: &str, number: u64, now: crate::model::Time) -> String {
-    format!(
-        "lw-repair-{}-{}-{}",
-        base36(tag(&repo.to_ascii_lowercase())),
-        base36(number),
-        base36(now.max(0).unsigned_abs())
-    )
-}
-
-/// The Secret of an attempt's read credential: lineworker creates it after the Job `job`, owned
-/// by that Job (so Kubernetes deletes it with the Job), and deletes it after the attempt. The pod
-/// cannot start before it exists: a Secret volume that is not optional holds the pod until it
-/// can be mounted.
-pub fn fetch_secret_name(job: &str) -> String {
-    format!("{job}-fetch")
 }
 
 /// The forge rules of a Job runner, checked at start: never on Gitea, whose tokens cannot yet be
@@ -694,9 +676,13 @@ pub fn manifest(name: &str, config: &JobConfig, task: &JobTask) -> Result<Value,
         ));
         stages.push("model");
     }
-    // The pull request's code runs here: no credential, and not the earlier stages' state.
-    init.push(container("commands", vec![work.clone(), out.clone()]));
-    stages.extend(["commands", "finish"]);
+    // The pull request's code runs here: no credential, and not the earlier stages' state. A
+    // review runs none of it.
+    if !task.review {
+        init.push(container("commands", vec![work.clone(), out.clone()]));
+        stages.push("commands");
+    }
+    stages.push("finish");
     let finish = container(
         "finish",
         vec![
