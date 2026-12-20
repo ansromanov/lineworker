@@ -14,4 +14,4 @@ Closes #
 - [ ] Title is a Conventional Commit (`feat:`, `fix:`, `docs:` …); it goes into the changelog
 - [ ] The gate in AGENTS.md passes (`just check`)
 - [ ] Tests added or updated; docs updated if behaviour changed
-- [ ] No file grows past 800 lines; no new entry in `scripts/file-size-baseline.txt`
+- [ ] Changed files meet the configured size limit; an existing over-limit file does not grow
