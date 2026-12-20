@@ -491,4 +491,22 @@ fn the_digest_groups_what_is_stuck_by_repository_and_says_what_was_done() {
     assert!(text.contains("#2 title 2 - conflict"), "{text}");
     assert!(text.contains("1 done, 0 failed"), "{text}");
     assert!(digest_text(&[], &VecDeque::new(), &BTreeMap::new(), 0).contains("Nothing is stuck."));
+    // Open problems are listed; a lone server error is not one yet.
+    let mut problems = BTreeMap::new();
+    track(
+        &mut problems,
+        &pass(10, &["acme/x: GET /repos/acme/x: HTTP 404 Not Found"]),
+        100,
+    );
+    track(
+        &mut problems,
+        &pass(10, &["acme/y: GET /repos/acme/y: HTTP 503 down"]),
+        100,
+    );
+    let text = digest_text(&[], &VecDeque::new(), &problems, 20);
+    assert!(
+        text.contains("1 open problem(s)") && text.contains("404"),
+        "{text}"
+    );
+    assert!(!text.contains("503"), "{text}");
 }
