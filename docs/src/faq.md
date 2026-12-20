@@ -16,10 +16,11 @@ across repositories, not correctness.
 **Can someone stop it by posting a marker?** No: only markers written by lineworker's own account
 count. If the account cannot be determined, the repository is refused (`[github] account`).
 
-**Why did it not act on my pull request?** It acts only after the pull request has stayed in one
-class for `quiet_secs` (10 minutes by default) with no new commit or comment from its author, and
-it skips drafts, `WIP:` titles, release pull requests and a person's open "request changes". The
-dry run says why.
+**Why did it not act on my pull request?** Repairs and hand-overs wait until `quiet_secs` (10
+minutes by default) passes with no new commit or comment from its author. A green pull request
+nobody queued and an eligible one-time infrastructure rerun act on the next pass, unless
+`not_queued_secs` sets a longer queueing wait. It skips drafts, `WIP:` titles, release pull
+requests and a person's open "request changes". The dry run says why.
 
 **Does it work with GitHub Enterprise or several Gitea servers?** Yes: `GITHUB_API_URL`, or
 `[[forge]]` sections ([Forge servers](design.md#forge-servers)).

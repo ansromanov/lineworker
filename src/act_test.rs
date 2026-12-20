@@ -187,7 +187,14 @@ fn moving_skipped_and_waiting_pull_requests_get_nothing() {
     }
     let fresh = not_queued();
     let decision = decide(&fresh, &Default::default(), T + 60, &config);
-    assert_eq!(plan(&fresh, &decision, ALL, &config, T + 60), vec![]);
+    assert_eq!(
+        plan(&fresh, &decision, ALL, &config, T + 60),
+        vec![Write::Queue {
+            number: 7,
+            head: "h1".into(),
+            method: "squash".into()
+        }]
+    );
     let notify = Decision::Act(Action::NotifyAuthor {
         class: Class::Conflict,
         then: Box::new(Decision::Act(Action::RepairConflict)),

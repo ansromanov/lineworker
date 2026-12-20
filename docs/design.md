@@ -77,9 +77,11 @@ checks of a red pull request and the number of open threads, and the failed chec
 newest commit of the default branch (reported only: one failed push run is no reason to stop).
 
 Drafts, titles starting with `WIP:` or `Draft:`, and pull requests with a person's current
-"request changes" are skipped. A pull request is acted on after it has been in one class for a
-configured time (`quiet_secs` per repository, 10 minutes by default) with no new commit and no comment from its author. A red check beside required checks still queued or
-running is not acted on until they finish, for at most 6 hours after the push.
+"request changes" are skipped. A pull request waits `quiet_secs` per repository (10 minutes by
+default) before a repair or hand-over, with no new commit and no comment from its author. A green
+pull request nobody queued and an eligible one-time infrastructure rerun act on the next pass; a
+configured `not_queued_secs` can make queueing wait longer. A red check beside required checks
+still queued or running is not acted on until they finish, for at most 6 hours after the push.
 
 An owner whose repository a forge answers with HTTP 401 has its other repositories skipped in the
 same pass, with one problem line for the owner instead of one error per repository.
@@ -1224,8 +1226,8 @@ review_bots = ["review-bot"]           # whose unresolved threads block; none by
 review_marker = "<!-- code-review: done -->" # an author's comment once reviewed; off by default
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
-quiet_secs = 600                       # how long a pull request rests before lineworker acts
-not_queued_secs = 3600                 # a green pull request nobody queued waits this long (at least quiet_secs)
+quiet_secs = 600                       # wait before repairs and hand-overs
+not_queued_secs = 3600                 # optional longer wait before queueing a green pull request
 infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 is off
 infrastructure_jobs = ["*setup*"]                     # check names that only prepare a runner
 infrastructure_log_patterns = ["registry unavailable"] # added to the built-in texts

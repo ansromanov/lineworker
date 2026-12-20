@@ -28,7 +28,8 @@ are in the [design](design.md#configuration).
 | `merge_queue` | GitHub `forge`, Gitea `none` | `none`, `forge` (GitHub auto-merge or merge queue), `gitea-mq` (Gitea only) or `label` (any forge; see `queue_label`). A queue of the wrong forge is an error. |
 | `queue_label` | none | With `merge_queue = "label"` (required there, an error elsewhere): the label that puts a pull request into the queue. lineworker adds it to a green pull request nobody queued; one carrying it counts as queued. A head whose label the queue took off is not labelled again ([A label queue](design.md#a-label-queue)). |
 | `merge_method` | the top level | Overrides it for this repository. |
-| `quiet_secs` | `600` | How long a pull request stays in one class, with no push or comment of its author, before lineworker acts. |
+| `quiet_secs` | `600` | How long to wait before a repair or hand-over, with no push or comment of its author. Eligible queue actions and one-time infrastructure reruns act on the next pass. |
+| `not_queued_secs` | none | Optional longer wait before queueing a green pull request nobody queued. |
 | `review_bots` | the top level | Replaces the default review bots. |
 | `review_marker` | off | A comment of the author that marks the pull request as reviewed. |
 | `review_inline` | false | With `review`, on GitHub: post the review as a pull request review (event `COMMENT`, never an approval) whose findings on a line of the diff are inline comments; the rest stay in its text. If GitHub refuses it, the ordinary comment is written. |
