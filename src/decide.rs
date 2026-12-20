@@ -198,7 +198,10 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
         .max(pr.head_pushed_at)
         .max(pr.last_author_comment_at.unwrap_or(Time::MIN));
     let wait = match class {
-        Class::NotQueued => config.not_queued_after_secs.unwrap_or(0),
+        Class::NotQueued => config
+            .not_queued_after_secs
+            .map(|wait| wait.max(config.act_after_secs))
+            .unwrap_or(0),
         Class::Red | Class::RemovedFromQueue if infrastructure_rerun_checks(pr).is_some() => 0,
         _ => config.act_after_secs,
     };

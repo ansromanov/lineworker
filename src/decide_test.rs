@@ -726,6 +726,24 @@ fn a_red_check_beside_running_checks_waits_until_they_finish_but_not_forever() {
 }
 
 #[test]
+fn an_explicit_short_not_queued_wait_keeps_the_global_minimum() {
+    let mut pr = pull(T);
+    pr.queue = Queue::NotQueued;
+    let config = Config {
+        not_queued_after_secs: Some(300),
+        ..Config::default()
+    };
+    assert_eq!(
+        decide(&pr, &MainState::default(), T + 600, &config),
+        Decision::Wait {
+            class: Class::NotQueued,
+            until: Some(T + 660),
+            why: WaitReason::TooRecent
+        }
+    );
+}
+
+#[test]
 fn a_green_pull_request_nobody_queued_waits_for_not_queued_secs() {
     let mut pr = pull(T);
     pr.queue = Queue::NotQueued;
