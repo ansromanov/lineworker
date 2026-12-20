@@ -289,14 +289,13 @@ hand-over only, and the report says so ("failed to tell ...").
 
 For conflicts and red checks, the handover decision orders a live branch session first, then a
 model repair after the session notice wait, then an `OwnerDigest` target after repair attempts
-are spent. The pass collects owner-stage pull requests across repositories and sends one owner
-digest per interval. Each entry names the repository, pull request, class, session outcome, repair
-outcome and link. `digest_secs` defaults to 3600 seconds. Entries are deduplicated by repository
-and pull request, and remain in process memory until delivery succeeds; a restart loses them.
-Chappe accepts one digest per bot every 20 hours, so its transport cannot deliver the hourly
-default. Chappe's notice fields hold 300 and 200 characters; an owner digest that exceeds their
-combined limit is rejected before a request, and all queued entries stay pending for retry. The
-webhook accepts the full plain-text digest.
+are spent. A pull request handed to a person gets the label `needs-owner`; the label follows the
+forge facts each pass (added while it is handed over at its head, removed when it is not), with no
+stored state. Only with `[owner_digest] enabled = true` does the pass also collect owner-stage
+pull requests and send one digest per `digest_secs` (3600 for a webhook, 72000 for chappe; chappe
+takes one per 20 hours and 500 characters, so entries that do not fit stay pending). Entries are
+deduplicated and remain in process memory. The pinned-issue transport (`owner_digest.issue`) and
+`owner_digest.notify` are reserved.
 
 A red default branch is one message, not one per pull request: a notice with the reason
 `main-red` about the merge it went red after (the commit the default branch was at when it

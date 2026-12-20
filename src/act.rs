@@ -47,6 +47,11 @@ pub enum Write {
         number: u64,
         label: String,
     },
+    /// Take `label` off the pull request (nothing happens when it is not there).
+    Unlabel {
+        number: u64,
+        label: String,
+    },
     Comment {
         number: u64,
         body: String,
@@ -400,7 +405,7 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
     let digest_entry = config
         .notify
         .as_ref()
-        .filter(|to| !quiet && !pr.from_fork(&to.repo))
+        .filter(|to| config.owner_digest && !quiet && !pr.from_fork(&to.repo))
         .map(|to| {
             let session = if pr.author_session.is_some() {
                 "branch session wait expired"
@@ -531,6 +536,7 @@ pub fn after_refusal(
         Write::Queue { .. } => Class::NotQueued,
         Write::Rerun { .. } => Class::Red,
         Write::Label { .. }
+        | Write::Unlabel { .. }
         | Write::Comment { .. }
         | Write::Review { .. }
         | Write::ResolveThread { .. }
@@ -547,6 +553,23 @@ pub fn after_refusal(
 }
 
 /// Whether lineworker already handed this head to a person while it was in `class`.
+/// Whether the pull request is with a person: stuck in a class it was handed over in at this head.
+fn with_owner(pr: &PullRequest, config: &Config) -> bool {
+    matches!(classify(pr, &config.rules), State::Stuck { class, .. } if handed_in(pr, class))
+}
+
+/// The write that brings the owner label in line with what the forge shows: added when the pull
+/// request is with a person and lacks it, removed when it has it and is not. No state is kept.
+pub fn owner_label_write(pr: &PullRequest, config: &Config) -> Option<Write> {
+    let has = pr.labels.contains(&config.label);
+    let (number, label) = (pr.number, config.label.clone());
+    match (with_owner(pr, config), has) {
+        (true, false) => Some(Write::Label { number, label }),
+        (false, true) => Some(Write::Unlabel { number, label }),
+        _ => None,
+    }
+}
+
 fn handed_in(pr: &PullRequest, class: Class) -> bool {
     pr.history
         .handed
@@ -683,6 +706,7 @@ pub fn describe(write: &Write) -> String {
                 .join(", ")
         ),
         Write::Label { label, .. } => format!("add the label {label:?}"),
+        Write::Unlabel { label, .. } => format!("remove the label {label:?}"),
         Write::ResolveThread { .. } => "reply to and resolve a review thread".into(),
         Write::Review { comments, .. } => {
             format!("post a review with {} inline comment(s)", comments.len())

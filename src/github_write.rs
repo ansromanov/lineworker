@@ -22,6 +22,14 @@ pub fn rest_requests(repo: &str, write: &Write) -> Vec<Request> {
         | Write::ResolveThread { .. }
         | Write::Notice { .. }
         | Write::OwnerDigest(_) => vec![],
+        Write::Unlabel { number, label } => vec![(
+            "DELETE",
+            format!(
+                "{r}/issues/{number}/labels/{}",
+                crate::chappe::encode(label)
+            ),
+            json!({}),
+        )],
         Write::Label { number, label } => vec![(
             "POST",
             format!("{r}/issues/{number}/labels"),
@@ -242,6 +250,18 @@ pub fn web_of(api: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unlabel_deletes_the_label_by_its_encoded_name() {
+        let write = Write::Unlabel {
+            number: 4,
+            label: "needs owner".into(),
+        };
+        let requests = super::rest_requests("o/r", &write);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "DELETE");
+        assert_eq!(requests[0].1, "/repos/o/r/issues/4/labels/needs%20owner");
+    }
+
     use super::*;
 
     #[test]
@@ -303,14 +323,14 @@ mod tests {
         );
         let label = Write::Label {
             number: 7,
-            label: "lineworker: needs a person".into(),
+            label: "needs-owner".into(),
         };
         assert_eq!(
             rest_requests("acme/shop", &label),
             vec![(
                 "POST",
                 "/repos/acme/shop/issues/7/labels".to_string(),
-                json!({"labels": ["lineworker: needs a person"]})
+                json!({"labels": ["needs-owner"]})
             )]
         );
         let comment = Write::Comment {

@@ -36,6 +36,8 @@ pub struct Config {
     pub max_repairs_per_day: usize,
     /// The label of a pull request handed to a person.
     pub label: String,
+    /// Whether owner-stage work is collected into the owner digest (`[owner_digest] enabled`).
+    pub owner_digest: bool,
     /// How the merge queue merges a pull request lineworker queues: `squash`, `merge` or
     /// `rebase`.
     pub merge_method: String,
@@ -68,7 +70,8 @@ impl Default for Config {
             author_wait_secs: 10 * 60,
             notify: None,
             max_repairs_per_day: 3,
-            label: "lineworker: needs a person".into(),
+            label: "needs-owner".into(),
+            owner_digest: false,
             merge_method: "squash".into(),
             queue_enabled: true,
             queue_label: None,

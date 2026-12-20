@@ -6,6 +6,19 @@ pub fn period(configured: Option<i64>, default: i64) -> i64 {
     configured.unwrap_or(default)
 }
 
+/// How often the owner digest goes out: never unless `[owner_digest] enabled`, then by the
+/// notifier's `digest_secs` (chappe, or the webhook).
+pub fn every(file: &crate::config::File) -> Option<i64> {
+    if file.owner_digest.as_ref()?.enabled != Some(true) {
+        return None;
+    }
+    match (&file.chappe, &file.webhook) {
+        (Some(c), _) => Some(period(c.digest_secs, CHAPPE_PERIOD)),
+        (_, Some(w)) => Some(period(w.digest_secs, 3_600)),
+        _ => None,
+    }
+}
+
 /// The default digest interval for chappe: it takes one digest per bot per 20 hours.
 pub const CHAPPE_PERIOD: i64 = 72_000;
 

@@ -355,6 +355,14 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
             return Err(());
         }
     };
+    if file
+        .owner_digest
+        .as_ref()
+        .is_some_and(|o| o.issue.is_some())
+    {
+        static WARN: std::sync::Once = std::sync::Once::new();
+        WARN.call_once(|| eprintln!("lineworker: owner_digest.issue is reserved: ignored"));
+    }
     if file.repositories.is_empty()
         && !file
             .forges
@@ -627,13 +635,7 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         eprintln!("lineworker: {e}");
     }
     use lineworker::owner_digest as od;
-    let digest_every = match (&file.chappe, &file.webhook) {
-        (Some(c), _) => Some(od::period(c.digest_secs, od::CHAPPE_PERIOD)),
-        (_, Some(w)) => Some(od::period(w.digest_secs, 3_600)),
-        _ => None,
-    };
-    if let Some(every) = digest_every {
-        // First digest a period after the start; a failed post is retried next pass.
+    if let Some(every) = od::every(&file) {
         static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
         let at = now();
         let last = LAST.load(std::sync::atomic::Ordering::Relaxed);

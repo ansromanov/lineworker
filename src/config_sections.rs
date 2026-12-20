@@ -64,9 +64,27 @@ pub struct WebhookSection {
     pub digest_secs: Option<i64>,
 }
 
+/// The `[owner_digest]` section. Without it nothing is collected or sent to the owner: a pull
+/// request that needs a person only gets the label.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerDigestSection {
+    /// Collect owner-stage pull requests and send the digest through the notifier (default off).
+    pub enabled: Option<bool>,
+    /// Reserved for the pinned-issue transport, a later slice; ignored with a warning.
+    pub issue: Option<u64>,
+    /// An extra push channel to the owner (default off); reserved, nothing uses it yet.
+    pub notify: Option<bool>,
+}
+
 /// Whether `secs` is a digest period: an hour to a week.
-pub(crate) fn digest_period_ok(secs: Option<i64>) -> bool {
-    secs.is_none_or(|s| (3_600..=604_800).contains(&s))
+pub(crate) fn digest_period_check(section: &str, secs: Option<i64>) -> Result<(), String> {
+    if secs.is_none_or(|s| (3_600..=604_800).contains(&s)) {
+        return Ok(());
+    }
+    Err(format!(
+        "the {section} section's digest_secs is from 3600 (an hour) to 604800 (a week)"
+    ))
 }
 
 /// The chappe project the digest comes from: that of the first repository named without a `*`.

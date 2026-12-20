@@ -237,6 +237,7 @@ fn a_pass_collects_multiple_owner_stage_pulls_without_per_pull_notices() {
             project: "shop".into(),
             repo: "acme/shop".into(),
         }),
+        owner_digest: true,
         ..Config::default()
     };
 

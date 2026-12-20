@@ -112,7 +112,7 @@ fn act_mode_settings_apply_to_every_repository() {
     assert!(File::parse("[[repository]]\nname = \"a/b\"\nreview_marker = \" \"\n").is_err());
     let forges: Vec<_> = file.repositories.iter().map(|r| file.kind_of(r)).collect();
     assert_eq!(forges, vec![ForgeKind::Gitea, ForgeKind::GitHub]);
-    assert_eq!(Config::default().label, "lineworker: needs a person");
+    assert_eq!(Config::default().label, "needs-owner");
     assert!(File::parse("merge_method = \"fast\"\n").is_err());
     assert!(File::parse("[[repository]]\nname = \"a/b\"\nmerge_method = \"x\"\n").is_err());
     assert!(File::parse("label = \" \"\n").is_err());
@@ -676,7 +676,8 @@ fn a_label_queue_without_its_label_or_a_label_without_the_queue_is_an_error() {
 
 #[test]
 fn a_queue_label_cannot_be_the_label_of_a_hand_off() {
-    let default = "[[repository]]\nname = \"a/b\"\nmerge_queue = \"label\"\nqueue_label = \"LineWorker: needs a person\"\n";
+    let default =
+        "[[repository]]\nname = \"a/b\"\nmerge_queue = \"label\"\nqueue_label = \"Needs-Owner\"\n";
     assert!(File::parse(default).unwrap_err().contains("queue_label"));
     let own = "label = \"help\"\n[[repository]]\nname = \"a/b\"\nmerge_queue = \"label\"\nqueue_label = \"help\"\n";
     assert!(File::parse(own).unwrap_err().contains("queue_label"));
@@ -802,4 +803,16 @@ fn review_is_off_by_default_and_needs_the_model_repair_section_and_the_model() {
     assert!(File::parse(&no_section).unwrap_err().contains("review"));
     let no_model = base.replace("        [model]\n", "");
     assert!(File::parse(&no_model).unwrap_err().contains("[model]"));
+}
+
+#[test]
+fn the_owner_digest_is_off_unless_the_section_enables_it() {
+    let off = File::parse("[[repository]]\nname = \"a/b\"\n").unwrap();
+    assert!(!off.for_repository("a/b").owner_digest);
+    let on =
+        File::parse("[owner_digest]\nenabled = true\nissue = 5\n[[repository]]\nname = \"a/b\"\n")
+            .unwrap();
+    assert!(on.for_repository("a/b").owner_digest);
+    assert_eq!(on.owner_digest.as_ref().unwrap().issue, Some(5));
+    assert!(File::parse("[owner_digest]\nbogus = 1\n[[repository]]\nname = \"a/b\"\n").is_err());
 }

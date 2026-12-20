@@ -72,7 +72,7 @@ fn where_queueing_is_not_safe_or_not_needed_a_person_is_told_instead() {
         writes[1],
         Write::Label {
             number: 7,
-            label: "lineworker: needs a person".into()
+            label: "needs-owner".into()
         }
     );
     assert!(comment_of(&writes).contains("cannot put it into a merge queue"));
@@ -297,8 +297,7 @@ fn with_apply_the_plan_is_written() {
         out.report
     );
     assert!(
-        out.report
-            .contains("; did add the label \"lineworker: needs a person\"\n"),
+        out.report.contains("; did add the label \"needs-owner\"\n"),
         "{}",
         out.report
     );
@@ -319,7 +318,7 @@ fn a_refused_label_does_not_keep_the_person_from_being_told() {
             "#7: did comment \"**lineworker** needs a person here: conflict for 2 h; repairing it \
              needs a model, and model repair is not set up for this repository \
              ([repository.repair.model]).\"; failed to add the \
-             label \"lineworker: needs a person\": HTTP 403\n"
+             label \"needs-owner\": HTTP 403\n"
         ),
         "{}",
         out.report
@@ -401,15 +400,15 @@ fn a_label_the_configuration_lacks_is_reported_once_per_repository() {
     assert_eq!(failed, 1, "{first:?}");
     assert_eq!(
         first[1],
-        "failed to add the label \"lineworker: needs a person\": config: acme/shop has no label \
-         \"lineworker: needs a person\" and the token may not create it"
+        "failed to add the label \"needs-owner\": config: acme/shop has no label \
+         \"needs-owner\" and the token may not create it"
     );
     // The next pass, or the next pull request: said, not failed again.
     let (again, failed) = execute(&writer, None, &reported, "acme/shop", &writes).unwrap();
     assert_eq!(failed, 0, "{again:?}");
     assert_eq!(
         again[1],
-        "left out the label \"lineworker: needs a person\" (a configuration problem reported before)"
+        "left out the label \"needs-owner\" (a configuration problem reported before)"
     );
     // Another repository is another configuration.
     let (_, failed) = execute(&writer, None, &reported, "acme/other", &writes).unwrap();
@@ -475,6 +474,7 @@ fn notifying() -> Config {
             project: "shop".into(),
             repo: "acme/shop".into(),
         }),
+        owner_digest: true,
         ..Config::default()
     }
 }
@@ -719,7 +719,9 @@ fn a_pull_request_with_nothing_left_to_do_is_neither_asked_about_nor_told() {
     let writer = Fake::default();
     let out = run_told(&writer, &bus, true, vec![pr.clone()]);
     assert!(bus.asked.borrow().is_empty(), "{}", out.report);
-    assert!(bus.sent.borrow().is_empty() && writer.done.borrow().is_empty());
+    // Only the owner label follows the forge facts: the record is there, the label is not.
+    assert!(bus.sent.borrow().is_empty());
+    assert!(matches!(&writer.done.borrow()[..], [Write::Label { .. }]));
     // Nor does a plan with a working session tell it about nothing.
     pr.author_session = Some("dev-2".into());
     let config = notifying();
@@ -1042,3 +1044,59 @@ fn a_red_check_the_model_could_not_take_says_why_in_the_comment_and_digest() {
 
 #[path = "act_offer_test.rs"]
 mod offer;
+
+#[test]
+fn a_disabled_owner_digest_leaves_only_the_comment_and_the_label() {
+    let mut config = notifying();
+    config.owner_digest = false;
+    let pr = conflict();
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    let writes = plan(&pr, &decision, ALL, &config, LATER);
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(matches!(writes[0], Write::Comment { .. }));
+    assert!(matches!(&writes[1], Write::Label { label, .. } if label == "needs-owner"));
+    assert!(
+        !writes
+            .iter()
+            .any(|w| matches!(w, Write::OwnerDigest(_) | Write::Notice { .. }))
+    );
+}
+
+#[test]
+fn the_owner_label_follows_the_forge_facts_alone() {
+    let config = Config::default();
+    let mut handed = conflict();
+    let decision = decide(&handed, &Default::default(), LATER, &config);
+    let writes = plan(&handed, &decision, ALL, &config, LATER);
+    handed.history = crate::markers::history([(comment_of(&writes), LATER)]);
+    let label = |n: &str| Write::Label {
+        number: 7,
+        label: n.into(),
+    };
+    // Handed to a person, label missing: add it; present: nothing.
+    assert_eq!(
+        owner_label_write(&handed, &config),
+        Some(label("needs-owner"))
+    );
+    handed.labels = vec!["needs-owner".into()];
+    assert_eq!(owner_label_write(&handed, &config), None);
+    // A new push: no longer handed over at this head, the label goes.
+    let mut moved = handed.clone();
+    moved.head = "h2".into();
+    assert_eq!(
+        owner_label_write(&moved, &config),
+        Some(Write::Unlabel {
+            number: 7,
+            label: "needs-owner".into()
+        })
+    );
+    // Not stuck at all: the label goes; no label, not handed: nothing.
+    let mut healthy = pull(T);
+    healthy.labels = vec!["needs-owner".into(), "other".into()];
+    assert!(matches!(
+        owner_label_write(&healthy, &config),
+        Some(Write::Unlabel { .. })
+    ));
+    healthy.labels = vec!["other".into()];
+    assert_eq!(owner_label_write(&healthy, &config), None);
+}

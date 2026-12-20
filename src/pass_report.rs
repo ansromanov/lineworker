@@ -34,6 +34,7 @@ pub fn action_of(write: &Write) -> String {
         Write::Queue { .. } => "queue".into(),
         Write::Rerun { .. } => "rerun".into(),
         Write::Label { .. } => "label".into(),
+        Write::Unlabel { .. } => "unlabel".into(),
         Write::ResolveThread { .. } => "resolve_thread".into(),
         Write::Notice { .. } => "notice".into(),
         Write::OwnerDigest(_) => "owner_digest_entry".into(),

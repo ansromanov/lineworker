@@ -4,7 +4,7 @@
 //! ```toml
 //! # Act mode (`lineworker run`): the label of a pull request handed to a person and how a
 //! # queued pull request is merged (squash, merge or rebase).
-//! label = "lineworker: needs a person"
+//! label = "needs-owner"
 //! merge_method = "squash"
 //! # A repository that fails (a 404, a refused connection) fails the run (default true); with
 //! # false the failures are printed with a summary line and the run succeeds.
@@ -93,6 +93,10 @@
 //! wait_secs = 600
 //! offer_secs = 3600
 //! handover_after_secs = 14400
+//!
+//! # The owner digest is off; a pull request for the owner only gets the label.
+//! # [owner_digest]
+//! # enabled = true
 //! ```
 
 use serde::Deserialize;
@@ -101,7 +105,7 @@ use crate::classify::{OWN, Rules};
 use crate::decide::{Config, NotifyTo};
 use crate::mainline::DirectPushRules;
 
-use crate::config_sections::{digest_period_ok, project_of, valid_project};
+use crate::config_sections::{digest_period_check, project_of, valid_project};
 
 pub use crate::config_sections::{
     AppSection, ChappeSection, GiteaSection, GithubSection, WebhookSection, digest_project,
@@ -140,6 +144,8 @@ pub struct File {
     pub chappe: Option<ChappeSection>,
     /// A notifier that POSTs JSON to a URL, instead of chappe.
     pub webhook: Option<WebhookSection>,
+    /// The owner digest (off unless enabled).
+    pub owner_digest: Option<crate::config_sections::OwnerDigestSection>,
     /// How lineworker authenticates to GitHub when the environment's token is not enough.
     pub github: Option<GithubSection>,
     /// The Gitea server's settings (its URL and token come from the environment).
@@ -371,20 +377,10 @@ impl File {
             if w.wait_secs.is_some_and(|s| !(0..=86_400).contains(&s)) {
                 return Err("the webhook section's wait_secs is from 0 to 86400 (a day)".into());
             }
-            if !digest_period_ok(w.digest_secs) {
-                return Err(
-                    "the webhook section's digest_secs is from 3600 (an hour) to 604800 (a week)"
-                        .into(),
-                );
-            }
+            digest_period_check("webhook", w.digest_secs)?;
         }
         if let Some(c) = &file.chappe {
-            if !digest_period_ok(c.digest_secs) {
-                return Err(
-                    "the chappe section's digest_secs is from 3600 (an hour) to 604800 (a week)"
-                        .into(),
-                );
-            }
+            digest_period_check("chappe", c.digest_secs)?;
             if !(c.url.starts_with("https://") || c.url.starts_with("http://")) {
                 return Err(format!(
                     "the chappe url is an http(s) address, not {:?}",
@@ -727,6 +723,10 @@ impl File {
         );
         config.rules.set_release(&titles, &labels);
         config.coordination = self.coordination_for(repo);
+        config.owner_digest = self
+            .owner_digest
+            .as_ref()
+            .is_some_and(|o| o.enabled == Some(true));
         if let Some(c) = &self.chappe {
             let project = project_of(repo, named.and_then(|r| r.chappe_project.as_deref()));
             config.notify = valid_project(&project).then(|| NotifyTo {
