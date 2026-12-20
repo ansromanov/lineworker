@@ -688,7 +688,7 @@ impl File {
             .as_ref()
             .is_some_and(|o| o.enabled == Some(true));
         config.main_red_enabled = self.main_red_enabled.unwrap_or(false);
-        config.main_red_wait_secs = self.main_red_wait_secs.unwrap_or(config.author_wait_secs);
+        config.main_red_wait_secs = self.main_red_wait_secs.unwrap_or(10 * 60);
         if let Some(c) = &self.chappe {
             let project = project_of(repo, named.and_then(|r| r.chappe_project.as_deref()));
             config.notify = valid_project(&project).then(|| NotifyTo {

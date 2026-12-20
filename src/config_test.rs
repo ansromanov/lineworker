@@ -832,4 +832,7 @@ fn main_red_is_off_by_default_and_wait_is_repository_configurable() {
     assert!(config.main_red_enabled);
     assert_eq!(config.main_red_wait_secs, 900);
     assert!(File::parse("[[repository]]\nname = \"a/b\"\nmain_red_wait_secs = -1\n").is_err());
+
+    let quiet = File::parse("[[repository]]\nname = \"a/b\"\nquiet_secs = 1200\n").unwrap();
+    assert_eq!(quiet.for_repository("a/b").main_red_wait_secs, 600);
 }
