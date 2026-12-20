@@ -252,6 +252,25 @@ fn an_offer_to_the_developers_is_recorded_as_such_and_waits() {
     assert_eq!(bus.sent.borrow().len(), 1);
 }
 
+#[test]
+fn an_offer_chappe_answers_with_a_dormant_session_waits_like_one_to_the_developers() {
+    let bus = Bus::with(Ok(None), Sent::Dormant);
+    let (writer, out) = run_offering(&bus, vec![conflict()], LATER);
+    assert!(
+        out.report.contains("its session was asked to resume"),
+        "{}",
+        out.report
+    );
+    let history = read_back(&writer, LATER);
+    assert_eq!(history.offered.len(), 1);
+    // The grace still runs: nothing is handed over soon after, and nothing is sent twice.
+    let mut pr = conflict();
+    pr.history = history;
+    let (writer, _) = run_offering(&bus, vec![pr], LATER + 300);
+    assert!(writer.done.borrow().is_empty());
+    assert_eq!(bus.sent.borrow().len(), 1);
+}
+
 fn plan_quiet(pr: &PullRequest, now: Time) -> Vec<Write> {
     let config = Config {
         handover_after_secs: Some(4 * 3600),
