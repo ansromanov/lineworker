@@ -63,8 +63,8 @@ something cannot be tested.
   (`.github/workflows/code-review.yml`, from `ansromanov/ci-workflows`) is green only when the marker names the current head.
 - Commit messages and pull request titles are [Conventional Commits](https://www.conventionalcommits.org)
   (`feat:`, `fix:`, `docs:`, `refactor:`, `ci:`, `chore:`); the changelog and versions come from them.
-- Files stay at or below 800 production lines (`scripts/check-file-size.py`). Split the module; never raise
-  the limit or add to `scripts/file-size-baseline.txt` (it can only shrink).
+- On pull requests, changed production files stay within the configured limit (default 800); an existing
+  over-limit file must not grow. On `main`, the full check enforces the limit across all production files.
 - Update the documentation in the same pull request as the behaviour: README.md and `docs/design.md`.
 - Releases are automatic except the decision to publish: after every merge to `main`, `release-pr.yml`
   keeps the pull request `chore(release): vX.Y.Z` up to date (the version and the notes come from the

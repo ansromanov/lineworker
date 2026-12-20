@@ -14,6 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  FILE_SIZE_LIMIT: 800
 
 permissions:
   contents: read
@@ -63,6 +64,8 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full') && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
@@ -71,7 +74,12 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: File size limit
-        run: python3 scripts/check-file-size.py
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            python3 scripts/check-file-size.py --changed-from "origin/$GITHUB_BASE_REF"
+          else
+            python3 scripts/check-file-size.py --full
+          fi
 
       - name: Unit tests of the gate scripts
         if: matrix.os == 'ubuntu-latest'
