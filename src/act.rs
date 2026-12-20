@@ -552,7 +552,6 @@ pub fn after_refusal(
     ))
 }
 
-/// Whether lineworker already handed this head to a person while it was in `class`.
 /// Whether the pull request is with a person: stuck in a class it was handed over in at this head.
 fn with_owner(pr: &PullRequest, config: &Config) -> bool {
     matches!(classify(pr, &config.rules), State::Stuck { class, .. } if handed_in(pr, class))
@@ -570,6 +569,7 @@ pub fn owner_label_write(pr: &PullRequest, config: &Config) -> Option<Write> {
     }
 }
 
+/// Whether lineworker already handed this head to a person while it was in `class`.
 fn handed_in(pr: &PullRequest, class: Class) -> bool {
     pr.history
         .handed

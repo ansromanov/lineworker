@@ -1212,9 +1212,10 @@ url_file = "/secrets/webhook-url"   # the URL often holds a secret: it is read f
 
 `[chappe] digest_secs` sends owner-stage entries as a notice with reason `digest`, no pull and no
 head. Empty intervals send no owner message. Chappe's daily limit is one per bot every 20 hours;
-a refusal is printed and retried on the next pass. Its notice fields allow 300 and 200 characters.
-An oversized digest is rejected before any Chappe request, with every entry link included in the
-error, and the pending queue is retained for retry; use the webhook when a larger digest is needed.
+a refusal is printed and, for a 429, retried only after one more period. Its notice fields allow
+300 and 200 characters (500 together): the digest carries the leading entries that fit, a single
+entry that is too long is sent truncated with its `repo#number` and link, and the entries left
+over stay pending for the next digest; use the webhook when the full list is needed.
 
 The body is `{event, repository, pull, head, reason, what, why, link, text}` (`text` is `what` and
 `why` joined, ready for a chat). It sends only **hand-overs**: they already carry one marker
