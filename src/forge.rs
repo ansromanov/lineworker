@@ -40,7 +40,7 @@ pub trait Forge {
 /// Whether an error of a request says the forge rejected the token (HTTP 401): every other
 /// repository of that forge would be rejected the same way.
 pub fn token_rejected(error: &str) -> bool {
-    error.contains("HTTP 401")
+    error.contains("HTTP 401 ") || error.ends_with("HTTP 401")
 }
 
 #[cfg(test)]

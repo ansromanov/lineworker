@@ -261,7 +261,7 @@ pub struct Repository {
     /// lineworker acts (default 600). Longer where nobody tells lineworker who works on a branch.
     pub quiet_secs: Option<i64>,
     /// How long a green pull request nobody queued stays alone before lineworker queues it
-    /// (default: `quiet_secs`); a merge queue or a slow CI may need longer than a failure does.
+    /// (never less than `quiet_secs`); a merge queue or a slow CI may need longer than a failure does.
     pub not_queued_secs: Option<i64>,
     #[serde(default)]
     pub infrastructure_jobs: Vec<String>,
