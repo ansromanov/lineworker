@@ -43,7 +43,7 @@ fn an_empty_page_says_so_in_every_section() {
 #[test]
 fn everything_that_came_from_a_forge_is_escaped() {
     let mut s = Stats::new();
-    s.repo_read("acme/<b>x</b>", &classes(&[("red", 1)]), vec![], 10);
+    s.repo_read("acme/<b>x</b>", &classes(&[("red", 1)]), vec![], vec![], 10);
     s.repo_failed("acme/\"y\"", "<img src=x onerror=alert(1)>", 10);
     s.action(ActionRecord {
         at: 10,
@@ -82,9 +82,10 @@ fn a_repository_row_says_what_is_open_and_what_went_wrong() {
         "acme/a",
         &classes(&[("red", 2), ("healthy", 1), ("conflict", 0)]),
         vec![],
+        vec![],
         10,
     );
-    s.repo_read("acme/idle", &classes(&[]), vec![], 10);
+    s.repo_read("acme/idle", &classes(&[]), vec![], vec![], 10);
     s.repo_failed("acme/b", "404", 10);
     let html = render(&s, &api(), "run", 20);
     assert!(html.contains("red 2, healthy 1"));
@@ -125,8 +126,8 @@ fn the_buffers_keep_only_the_most_recent_records() {
 #[test]
 fn a_repository_that_left_the_configuration_leaves_the_page_after_a_pass() {
     let mut s = Stats::new();
-    s.repo_read("acme/old", &classes(&[]), vec![], 10);
-    s.repo_read("acme/kept", &classes(&[]), vec![], 100);
+    s.repo_read("acme/old", &classes(&[]), vec![], vec![], 10);
+    s.repo_read("acme/kept", &classes(&[]), vec![], vec![], 100);
     s.repo_failed("acme/broken", "boom", 100);
     s.finish_pass(100);
     assert!(s.repo("acme/old").is_none());
@@ -203,7 +204,7 @@ fn a_long_action_is_cut_on_the_page() {
 #[test]
 fn a_failed_repository_loses_its_old_counts_and_long_errors_are_cut() {
     let mut s = Stats::new();
-    s.repo_read("acme/a", &classes(&[("red", 2)]), vec![], 10);
+    s.repo_read("acme/a", &classes(&[("red", 2)]), vec![], vec![], 10);
     s.repo_failed("acme/a", &"e".repeat(1000), 20);
     let r = s.repo("acme/a").unwrap();
     assert!(r.classes.is_empty());
@@ -240,6 +241,7 @@ fn the_page_puts_what_is_stuck_and_each_problem_once_above_the_passes() {
             pull_row(12, "fix: <script>alert(1)</script> the cart", "red", 10 * H),
             pull_row(9, "feat: old conflict", "conflict", 2 * H),
         ],
+        vec![],
         12 * H,
     );
     s.action(ActionRecord {

@@ -291,7 +291,11 @@ For conflicts and red checks, the handover decision orders a live branch session
 model repair after the session notice wait, then an `OwnerDigest` target after repair attempts
 are spent. A pull request handed to a person gets the label `needs-owner`; the label follows the
 forge facts each pass (added while it is handed over at its head, removed when it is not), with no
-stored state. Only with `[owner_digest] enabled = true` does the pass also collect owner-stage
+stored state. The dashboard's `Needs owner` section uses the same pure owner-stage fact as the
+label sync and lists each current pull request, class, branch-session status, available current-head
+repair history, elapsed time in the class and link. The section comes from the latest successful
+pass per repository, so resolved or moved pull requests disappear; it does not depend on
+`[owner_digest]`. Only with `[owner_digest] enabled = true` does the pass also collect owner-stage
 pull requests and send one digest per `digest_secs` (3600 for a webhook, 72000 for chappe; chappe
 takes one per 20 hours and 500 characters, so entries that do not fit stay pending). Entries are
 deduplicated and remain in process memory. The pinned-issue transport (`owner_digest.issue`) and

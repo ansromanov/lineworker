@@ -44,12 +44,26 @@ pub struct PullRow {
     pub since: Option<Time>,
 }
 
+/// A pull request currently handed to a person, as of the last pass over its repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnerRow {
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub class: String,
+    pub reason: String,
+    pub since: Time,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RepoStatus {
     /// Pull requests by class, as of the last read.
     pub classes: BTreeMap<String, usize>,
     /// The stuck pull requests, as of the last read.
     pub pulls: Vec<PullRow>,
+    /// Pull requests currently handed to a person, as of the last read.
+    pub owners: Vec<OwnerRow>,
     pub read_at: Time,
     pub last_action: Option<(Time, String)>,
     pub last_error: Option<(Time, String)>,
@@ -125,11 +139,13 @@ impl Stats {
         repo: &str,
         classes: &BTreeMap<&str, usize>,
         pulls: Vec<PullRow>,
+        owners: Vec<OwnerRow>,
         now: Time,
     ) {
         let r = self.repos.entry(repo.to_string()).or_default();
         r.classes = classes.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         r.pulls = pulls;
+        r.owners = owners;
         r.read_at = now;
         r.last_error = None;
     }
@@ -139,6 +155,7 @@ impl Stats {
         // The metrics drop a failed repository; the page does not keep its old counts either.
         r.classes.clear();
         r.pulls.clear();
+        r.owners.clear();
         r.last_error = Some((now, short(error, 300)));
     }
 
@@ -436,6 +453,12 @@ pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
         ],
         &view::attention_rows(&attention, now),
     );
+    let owners: Vec<OwnerRow> = stats
+        .repos
+        .values()
+        .flat_map(|r| r.owners.iter().cloned())
+        .collect();
+    out.push_str(&view::owner_section(&owners, now));
     table(
         &mut out,
         "Problems (each once)",

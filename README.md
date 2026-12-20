@@ -229,8 +229,11 @@ it to and gives it to the owner, the hand-over follows after that quiet time wit
 For conflict and red handovers, the decision sequence is branch session, model repair after the
 session notice wait, then the owner. A pull request that needs the owner gets the label
 `needs-owner` (the `label` setting) and nothing else is sent: the label is added while the pull
-request is handed over at its head and removed once it is not, read from the forge each pass. With
-`[owner_digest] enabled = true` owner-stage pull requests are also collected into one digest per
+request is handed over at its head and removed once it is not, read from the forge each pass. The
+read-only `/` dashboard also lists current owner-stage pull requests with their class, branch
+session and repair history, wait time, and link; resolved or moved pull requests disappear after
+the next pass. This section is independent of `[owner_digest]`. With `[owner_digest] enabled = true`
+owner-stage pull requests are also collected into one digest per
 `digest_secs` (3600 for a webhook, 72000 for chappe, which takes one digest per 20 hours and 500
 characters; entries that do not fit wait for the next digest). Pending entries live in process
 memory. `owner_digest.issue` and `owner_digest.notify` are reserved for a later slice.

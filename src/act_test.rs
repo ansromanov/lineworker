@@ -1069,6 +1069,11 @@ fn the_owner_label_follows_the_forge_facts_alone() {
     let decision = decide(&handed, &Default::default(), LATER, &config);
     let writes = plan(&handed, &decision, ALL, &config, LATER);
     handed.history = crate::markers::history([(comment_of(&writes), LATER)]);
+    let stage = crate::owner_stage::owner_stage(&handed, &config)
+        .expect("label and dashboard share owner stage");
+    assert_eq!(stage.class, Class::Conflict);
+    assert_eq!(stage.since, T);
+    assert!(stage.reason.contains("conflict"));
     let label = |n: &str| Write::Label {
         number: 7,
         label: n.into(),
@@ -1083,6 +1088,7 @@ fn the_owner_label_follows_the_forge_facts_alone() {
     // A new push: no longer handed over at this head, the label goes.
     let mut moved = handed.clone();
     moved.head = "h2".into();
+    assert_eq!(crate::owner_stage::owner_stage(&moved, &config), None);
     assert_eq!(
         owner_label_write(&moved, &config),
         Some(Write::Unlabel {
