@@ -227,12 +227,14 @@ impl Forge for GitHub {
             .as_str()
             .and_then(parse_rfc3339)
             .unwrap_or(0);
-        let scheduled = self
+        let runs = self
             .get(&format!(
-                "{r}/actions/runs?branch={default_branch}&event=schedule&per_page=5"
+                "{r}/actions/runs?branch={default_branch}&event=schedule&per_page=20"
             ))
-            .ok()
-            .and_then(|v| scheduled_run(&v));
+            .ok();
+        let scheduled = runs.as_ref().and_then(scheduled_run);
+        let (scheduled_streak_since, scheduled_green_sha) =
+            runs.as_ref().map(scheduled_streak).unwrap_or_default();
 
         // lineworker's own account: only its markers are trusted.
         let me = markers::own_account(
@@ -326,6 +328,8 @@ impl Forge for GitHub {
                 head_checks,
                 runs: vec![],
                 scheduled,
+                scheduled_streak_since,
+                scheduled_green_sha,
                 commits: main_commits(&commits),
                 red_issue_closed_at: None,
             },
@@ -502,6 +506,26 @@ pub fn scheduled_run(runs: &Value) -> Option<(Time, Option<Failure>)> {
         ),
     });
     Some((at, failure))
+}
+
+/// How the current streak of failed scheduled runs began: when its first failed run finished and
+/// the commit the last passing run ran on. Both are `None` when no passing run is in `runs`
+/// (the streak is longer than the history read). Cancelled and unfinished runs say nothing.
+pub fn scheduled_streak(runs: &Value) -> (Option<Time>, Option<String>) {
+    let mut first_failed = None;
+    for run in runs["workflow_runs"].as_array().into_iter().flatten() {
+        if run["conclusion"] == "cancelled" || run["status"] != "completed" {
+            continue;
+        }
+        match run["conclusion"].as_str() {
+            Some("success" | "skipped" | "neutral") => {
+                let green = run["head_sha"].as_str().map(str::to_string);
+                return (first_failed, green);
+            }
+            _ => first_failed = run["updated_at"].as_str().and_then(parse_rfc3339),
+        }
+    }
+    (None, None)
 }
 
 /// The recent commits of the default branch, oldest first, along the first parents only: the

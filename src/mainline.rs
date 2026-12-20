@@ -114,6 +114,11 @@ pub struct MainInput {
     /// The latest scheduled run of the default branch (a nightly build), if there is one:
     /// its time and its failure, `None` when it passed.
     pub scheduled: Option<(Time, Option<Failure>)>,
+    /// When the first failed scheduled run of the current streak finished, when a passing one
+    /// before it is in the history read; the streak does not move with each failing night.
+    pub scheduled_streak_since: Option<Time>,
+    /// The commit the last passing scheduled run ran on: the failure began after it.
+    pub scheduled_green_sha: Option<String>,
     pub commits: Vec<MainCommit>,
     /// The checks of the newest commit of the default branch.
     pub head_checks: Vec<crate::model::Check>,
@@ -186,19 +191,23 @@ pub fn assess(input: &MainInput, direct_pushes: &DirectPushRules) -> MainState {
             });
         }
     }
+    // The latest failing night: closing the red issue before it does not clear a scheduled red,
+    // whose `since` is the start of the streak.
+    let mut latest_failure = None;
     if red.is_none()
         && let Some((at, Some(failure))) = &input.scheduled
     {
+        latest_failure = Some(*at);
         red = Some(RedMain {
             reason: RedReason::ScheduledRunFailed,
             failure: Some(failure.clone()),
-            since: *at,
+            since: input.scheduled_streak_since.unwrap_or(*at),
         });
     }
     // A red default branch that was declared fixed after the failure began is not red any
     // more: the next queue run will tell.
     if let (Some(r), Some(closed)) = (&red, input.red_issue_closed_at)
-        && closed > r.since
+        && closed > latest_failure.unwrap_or(r.since)
         && failed.iter().all(|run| run.finished_at < closed)
     {
         red = None;
@@ -311,6 +320,22 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(assess(&passed, &DirectPushRules::default()).red, None);
+    }
+
+    #[test]
+    fn a_red_issue_closed_before_the_latest_failing_night_does_not_clear_a_scheduled_red() {
+        let mut input = MainInput {
+            scheduled: Some((T + 2000, Some(failure("nightly", "timeout")))),
+            scheduled_streak_since: Some(T),
+            scheduled_green_sha: Some("a".into()),
+            red_issue_closed_at: Some(T + 500),
+            ..Default::default()
+        };
+        let main = assess(&input, &DirectPushRules::default());
+        assert_eq!(main.red.map(|r| r.since), Some(T));
+        // Closed after the latest failing night: declared fixed, until the next run tells.
+        input.red_issue_closed_at = Some(T + 3000);
+        assert_eq!(assess(&input, &DirectPushRules::default()).red, None);
     }
 
     #[test]
