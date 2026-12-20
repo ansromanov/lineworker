@@ -285,8 +285,9 @@ repositories whose same-repository pull requests you trust. An isolated runner, 
 per attempt whose stage that runs that code holds no credential, can be configured per
 repository when lineworker runs in that cluster (not yet run against a real cluster); elsewhere
 such a repository's repair fails closed ([An isolated
-runner](docs/design.md#an-isolated-runner-kubernetes-job)). Not built
-yet: a review step. The
+runner](docs/design.md#an-isolated-runner-kubernetes-job)). The review step
+uses the same Job, read-only, when the repository names that runner (not yet run against a
+real cluster). The
 plan is in [ROADMAP.md](ROADMAP.md); the design and the reasoning are in
 [docs/design.md](docs/design.md) (see [Known gaps](docs/design.md#known-gaps) for what a public
 tool still lacks). `Retry-After` is accepted as seconds or as an HTTP date (RFC 9110), measured from now; a date already past waits one second. Without a notifier the only guard against acting on a branch someone is

@@ -200,7 +200,7 @@ enum End {
 }
 
 /// A stage of a Job's result as a stage of an attempt.
-fn stage_of(stage: &str) -> &'static str {
+pub(crate) fn stage_of(stage: &str) -> &'static str {
     const KNOWN: &[&str] = &[
         "checkout",
         "merge",
@@ -294,6 +294,9 @@ fn attempt(
         JobOutcome::UsageLimit { until, read } => End::UsageLimit(until, read),
         JobOutcome::Unauthenticated { why } => End::Unauthenticated(why),
         JobOutcome::Failed { stage, why } => End::Failed(stage_of(&stage), why),
+        JobOutcome::Answered => {
+            End::Failed("job", "the Job returned a review, not a repair".into())
+        }
     };
     Ok(done)
 }

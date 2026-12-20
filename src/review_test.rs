@@ -456,6 +456,7 @@ fn run_pass_as(
         T,
         &Config::default(),
         &config(),
+        None,
         apply,
         inline,
     )
@@ -754,3 +755,6 @@ fn findings_that_are_all_outside_the_diff_make_a_plain_comment() {
     assert!(github.reviews.borrow().is_empty());
     assert_eq!(github.posted.borrow().len(), 1);
 }
+
+#[path = "review_job_test.rs"]
+mod job;

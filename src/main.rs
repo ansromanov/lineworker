@@ -598,6 +598,7 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
                     now(),
                     &config,
                     repair,
+                    jobs.as_ref(),
                     apply,
                     file.review_inline_for(repo.name.trim()),
                 ),
