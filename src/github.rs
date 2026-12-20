@@ -735,6 +735,20 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
             ))
         })
         .collect();
+    // A review's body can hold lineworker's marker (the review step), read like a comment.
+    let review_bodies: Vec<(&str, &str, Time)> = d
+        .reviews
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some((
+                r["user"]["login"].as_str().unwrap_or_default(),
+                r["body"].as_str().unwrap_or_default(),
+                r["submitted_at"].as_str().and_then(parse_rfc3339)?,
+            ))
+        })
+        .collect();
     let last_author_comment_at = comments
         .iter()
         .filter(|(user, body, _)| *user == author && !markers::is_marked(body))
@@ -774,6 +788,7 @@ pub fn pull_request(d: PullData<'_>) -> PullRequest {
         author_session: None,
         history: markers::history(
             markers::trusted(&comments, d.me)
+                .chain(markers::trusted(&review_bodies, d.me))
                 .chain(d.records.iter().map(|(b, at)| (b.as_str(), *at))),
         ),
         author,

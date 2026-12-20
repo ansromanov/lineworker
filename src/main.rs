@@ -599,6 +599,7 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
                     &config,
                     repair,
                     apply,
+                    file.review_inline_for(repo.name.trim()),
                 ),
                 _ => Err("review = true, but its repair section or [model] is not usable".into()),
             };

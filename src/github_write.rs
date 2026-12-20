@@ -31,6 +31,26 @@ pub fn rest_requests(repo: &str, write: &Write) -> Vec<Request> {
             format!("{r}/issues/{number}/comments"),
             json!({ "body": body }),
         )],
+        // `commit_id` pins the review to the head the model read, and the event is always
+        // COMMENT: lineworker never approves and never requests changes.
+        Write::Review {
+            number,
+            head,
+            body,
+            comments,
+        } => vec![(
+            "POST",
+            format!("{r}/pulls/{number}/reviews"),
+            json!({
+                "commit_id": head,
+                "body": body,
+                "event": "COMMENT",
+                "comments": comments
+                    .iter()
+                    .map(|c| json!({"path": c.path, "line": c.line, "side": "RIGHT", "body": c.body}))
+                    .collect::<Vec<_>>(),
+            }),
+        )],
     }
 }
 
@@ -222,6 +242,30 @@ pub fn web_of(api: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_review_is_a_comment_event_pinned_to_the_head_with_inline_comments_on_the_right_side() {
+        let write = Write::Review {
+            number: 7,
+            head: "abc".into(),
+            body: "text".into(),
+            comments: vec![crate::act::InlineComment {
+                path: "src/a.rs".into(),
+                line: 3,
+                body: "bad".into(),
+            }],
+        };
+        let [(method, path, body)] = rest_requests("acme/shop", &write).try_into().unwrap();
+        assert_eq!(
+            (method, path.as_str()),
+            ("POST", "/repos/acme/shop/pulls/7/reviews")
+        );
+        assert_eq!(
+            body,
+            json!({"commit_id": "abc", "body": "text", "event": "COMMENT",
+                   "comments": [{"path": "src/a.rs", "line": 3, "side": "RIGHT", "body": "bad"}]})
+        );
+    }
 
     #[test]
     fn git_is_served_from_the_web_address_with_the_writer_s_token() {

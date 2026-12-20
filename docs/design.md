@@ -16,7 +16,7 @@ deployment examples, the repair of a conflict in regenerable files without a mod
 per repository), and the repair of other conflicts and of failed required checks with Claude
 Code headless (opt-in per repository and per case; not yet run against a real model). Review
 (opt-in per repository): built as a vertical slice, see [Review](#review-optional).
-Not built: a review as a GitHub review with inline comments, and a review of a fork.
+Not built: a review of a fork, and the review in a Kubernetes Job.
 [Known gaps](#known-gaps) lists what a public tool still lacks.
 
 The core depends on no particular merge queue, notifier or review bot. It asks three small
@@ -1078,9 +1078,19 @@ Decisions made where the issue left room, each the smallest safe choice:
   writes nothing and is tried again next pass: it cost nothing.
 - The workspace holds the pull request's head, not the default branch: a read-only model needs
   the changed files at their new state, and the diff alone does not show the callers.
-- The review is a comment of the issue kind, not a GitHub pull request review with inline
-  comments: the marker must be readable as history on every forge, and a line the model gets
-  wrong would make the whole inline review fail. Findings carry `path:line` in text.
+- By default the review is one comment of the issue kind, findings with `path:line` in text.
+  With `review_inline = true` (default false, GitHub) it is a pull request review instead
+  (`POST /pulls/N/reviews`, `commit_id` the reviewed head, `event` always `COMMENT`, never
+  `APPROVE` or `REQUEST_CHANGES`; [`Write::Review`]). A line GitHub does not take makes it
+  refuse the whole review (422), so only a finding whose `path:line` lies inside a hunk of the
+  diff the model got (new side, parsed by `diff_lines`; denied files are not in it) becomes an
+  inline comment; the others, and those without a line, stay in the review body, which is the
+  usual comment text. The marker is in the review body, and the GitHub snapshot reads review
+  bodies of lineworker's own account as it reads comments, so a head is still reviewed once. If
+  GitHub refuses the review for any reason, the ordinary comment is written instead, so the
+  marker is written once per head. A review with no inline comment is the ordinary comment.
+  Gitea has no such review: its adapter writes `Write::Review` as one comment that holds the
+  inline findings as a list.
 - A fork's pull request is not reviewed (the repository's token cannot fetch it).
 - There is no claim and no notice to the author's session: nothing is pushed, so nothing can
   race with a person.

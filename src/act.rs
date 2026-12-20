@@ -51,6 +51,16 @@ pub enum Write {
         number: u64,
         body: String,
     },
+    /// A pull request review of `head` that only comments (never approves, never requests
+    /// changes): `body` and one inline comment per entry of `comments`, each on a line of the
+    /// diff. GitHub only; a forge without it writes a [`Write::Comment`] that holds the inline
+    /// comments in its text.
+    Review {
+        number: u64,
+        head: String,
+        body: String,
+        comments: Vec<InlineComment>,
+    },
     /// Reply to a review thread with `body` and resolve it (GitHub only: Gitea has no threads).
     ResolveThread {
         number: u64,
@@ -64,6 +74,14 @@ pub enum Write {
         notice: Notice,
         required: bool,
     },
+}
+
+/// A comment on one line of the new side of a pull request's diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineComment {
+    pub path: String,
+    pub line: u64,
+    pub body: String,
 }
 
 /// A check to rerun: its name and what the forge needs to rerun it.
@@ -519,6 +537,7 @@ pub fn after_refusal(
         Write::Rerun { .. } => Class::Red,
         Write::Label { .. }
         | Write::Comment { .. }
+        | Write::Review { .. }
         | Write::ResolveThread { .. }
         | Write::Notice { .. } => return None,
     };
@@ -669,6 +688,9 @@ pub fn describe(write: &Write) -> String {
         ),
         Write::Label { label, .. } => format!("add the label {label:?}"),
         Write::ResolveThread { .. } => "reply to and resolve a review thread".into(),
+        Write::Review { comments, .. } => {
+            format!("post a review with {} inline comment(s)", comments.len())
+        }
         Write::Comment { body, .. } => format!(
             "comment {:?}",
             body.lines().nth(1).unwrap_or_default().trim()

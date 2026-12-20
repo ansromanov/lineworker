@@ -59,6 +59,9 @@
 //! # Optional: a model reviews each head once, in one advisory comment; needs [model] and
 //! # [repository.repair.model] below, whose model and limits it uses (default false).
 //! # review = true
+//! # With review: on GitHub, findings on a line of the diff become inline comments of a pull
+//! # request review (default false: one comment).
+//! # review_inline = true
 //!
 //! # Optional: repair a conflict that is only in files the repository regenerates, without a
 //! # model (off without this section). Commands are argv, never a shell.
@@ -285,6 +288,9 @@ pub struct Repository {
     /// A model reviews each head once, in one advisory comment (`src/review.rs`); off by default.
     /// Takes its model and limits from `[repository.repair.model]` and needs `[model]`.
     pub review: Option<bool>,
+    /// With `review`: on GitHub post the findings that sit on a line of the diff as inline
+    /// comments of a pull request review (event COMMENT); off by default.
+    pub review_inline: Option<bool>,
     /// The chappe project of the repository; default its name in lowercase.
     pub chappe_project: Option<String>,
     /// Repairing a conflict in regenerable files without a model; off without it.

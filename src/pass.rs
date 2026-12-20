@@ -451,6 +451,7 @@ pub fn action_of(write: &Write) -> String {
         Write::Label { .. } => "label".into(),
         Write::ResolveThread { .. } => "resolve_thread".into(),
         Write::Notice { .. } => "notice".into(),
+        Write::Review { .. } => "review".into(),
         Write::Comment { body, .. } => match crate::markers::kind_of(body) {
             Some(kind) => format!("record_{kind}"),
             None => "comment".into(),
