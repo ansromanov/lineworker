@@ -1,6 +1,6 @@
 //! Gitea's side of [`crate::stale_claims`]: the issues that carry the claim label, the time of
 //! a branch's last commit, the pull requests from a branch, and the release (a comment, then
-//! the label removed).
+//! the label removed; a label left behind is removed by the next sweep).
 
 use serde_json::{Value, json};
 
@@ -73,16 +73,23 @@ impl ClaimForge for Gitea {
             .any(|p| from_branch(p, repo, branch)))
     }
 
-    fn release(&self, repo: &str, number: u64, body: &str) -> Result<(), String> {
+    fn post_release(&self, repo: &str, number: u64, body: &str) -> Result<(), String> {
         self.post(
             &format!("/repos/{repo}/issues/{number}/comments"),
             &json!({ "body": body }),
-        )?;
+        )
+        .map(|_| ())
+    }
+
+    fn remove_label(&self, repo: &str, number: u64) -> Result<(), String> {
         let labels = self.get_all(&format!("/repos/{repo}/labels?"))?;
         let Some(id) = label_id(&labels, LABEL) else {
             return Ok(());
         };
-        self.delete(&format!("/repos/{repo}/issues/{number}/labels/{id}"))
+        match self.delete(&format!("/repos/{repo}/issues/{number}/labels/{id}")) {
+            Err(e) if e.contains("HTTP 404") => Ok(()),
+            r => r,
+        }
     }
 }
 

@@ -175,16 +175,19 @@ fn the_release_comment_carries_the_marker_and_the_reason() {
 
 #[derive(Default)]
 struct Fake {
-    claims: Vec<(u64, Vec<LockComment>)>,
+    /// The issues that carry the label.
+    claims: RefCell<Vec<(u64, Vec<LockComment>)>>,
     commit: Option<Time>,
     pull: bool,
     fail_release: bool,
+    /// How many label removals fail before one works.
+    unlabel_failures: std::cell::Cell<u32>,
     released: RefCell<Vec<(u64, String)>>,
 }
 
 impl ClaimForge for Fake {
     fn claimed_issues(&self, _repo: &str) -> Result<Vec<(u64, Vec<LockComment>)>, String> {
-        Ok(self.claims.clone())
+        Ok(self.claims.borrow().clone())
     }
     fn branch_commit_at(&self, _repo: &str, _branch: &str) -> Result<Option<Time>, String> {
         Ok(self.commit)
@@ -192,11 +195,24 @@ impl ClaimForge for Fake {
     fn has_open_pull(&self, _repo: &str, _branch: &str) -> Result<bool, String> {
         Ok(self.pull)
     }
-    fn release(&self, _repo: &str, number: u64, body: &str) -> Result<(), String> {
+    fn post_release(&self, _repo: &str, number: u64, body: &str) -> Result<(), String> {
         if self.fail_release {
             return Err("HTTP 403".into());
         }
         self.released.borrow_mut().push((number, body.to_string()));
+        for (n, comments) in self.claims.borrow_mut().iter_mut() {
+            if *n == number {
+                comments.push(comment(body, NOW));
+            }
+        }
+        Ok(())
+    }
+    fn remove_label(&self, _repo: &str, number: u64) -> Result<(), String> {
+        if self.unlabel_failures.get() > 0 {
+            self.unlabel_failures.set(self.unlabel_failures.get() - 1);
+            return Err("HTTP 502".into());
+        }
+        self.claims.borrow_mut().retain(|(n, _)| *n != number);
         Ok(())
     }
 }
@@ -214,7 +230,7 @@ impl Notifier for Bus {
 
 fn stale_fake() -> Fake {
     Fake {
-        claims: vec![(231, vec![comment(CLAIMED, NOW - 100 * H)])],
+        claims: RefCell::new(vec![(231, vec![comment(CLAIMED, NOW - 100 * H)])]),
         commit: Some(NOW - 60 * H),
         ..Fake::default()
     }
@@ -312,8 +328,11 @@ fn an_unreadable_fact_leaves_the_claim_and_a_failed_release_is_reported() {
         fn has_open_pull(&self, r: &str, b: &str) -> Result<bool, String> {
             self.0.has_open_pull(r, b)
         }
-        fn release(&self, r: &str, n: u64, b: &str) -> Result<(), String> {
-            self.0.release(r, n, b)
+        fn post_release(&self, r: &str, n: u64, b: &str) -> Result<(), String> {
+            self.0.post_release(r, n, b)
+        }
+        fn remove_label(&self, r: &str, n: u64) -> Result<(), String> {
+            self.0.remove_label(r, n)
         }
     }
     let down = Down(stale_fake());
@@ -338,4 +357,23 @@ fn an_unreadable_fact_leaves_the_claim_and_a_failed_release_is_reported() {
         notes[0].contains("failed") && notes[0].contains("HTTP 403"),
         "{notes:?}"
     );
+}
+
+#[test]
+fn a_label_left_after_a_release_is_removed_by_the_next_sweep_without_a_second_comment() {
+    let fake = Fake {
+        unlabel_failures: std::cell::Cell::new(1),
+        ..stale_fake()
+    };
+    let notes = sweep_with(&fake, &Bus(false), false, true);
+    assert!(
+        notes[0].contains("failed") && notes[0].contains("HTTP 502"),
+        "{notes:?}"
+    );
+    assert_eq!(fake.claims.borrow().len(), 1, "label still there");
+    let notes = sweep_with(&fake, &Bus(false), false, true);
+    assert!(notes[0].contains("removed the label"), "{notes:?}");
+    assert!(fake.claims.borrow().is_empty());
+    sweep_with(&fake, &Bus(false), false, true);
+    assert_eq!(fake.released.borrow().len(), 1, "one released comment only");
 }

@@ -83,10 +83,7 @@ pub fn decide(f: &Facts, now: Time) -> Verdict {
 /// The claim in force on an issue: the latest lock comment, when it is a claim that names a
 /// branch. `comments` are in any order.
 pub fn active_claim(number: u64, comments: &[LockComment]) -> Option<Claim> {
-    let last = comments
-        .iter()
-        .filter(|c| lock_kind(&c.body).is_some())
-        .max_by_key(|c| c.at)?;
+    let last = latest_lock(comments)?;
     if lock_kind(&last.body) != Some("claimed") {
         return None;
     }
@@ -96,6 +93,17 @@ pub fn active_claim(number: u64, comments: &[LockComment]) -> Option<Claim> {
         agent: field(&last.body, "agent").unwrap_or_default(),
         claimed_at: last.at,
     })
+}
+
+fn latest_lock(comments: &[LockComment]) -> Option<&LockComment> {
+    comments
+        .iter()
+        .filter(|c| lock_kind(&c.body).is_some())
+        .max_by_key(|c| c.at)
+}
+
+fn latest_lock_kind(comments: &[LockComment]) -> Option<&str> {
+    lock_kind(&latest_lock(comments)?.body)
 }
 
 fn lock_kind(body: &str) -> Option<&str> {
@@ -133,8 +141,10 @@ pub trait ClaimForge {
     /// The time of the last commit of `branch`; `None` when there is no such branch.
     fn branch_commit_at(&self, repo: &str, branch: &str) -> Result<Option<Time>, String>;
     fn has_open_pull(&self, repo: &str, branch: &str) -> Result<bool, String>;
-    /// Posts the release comment and removes [`LABEL`].
-    fn release(&self, repo: &str, number: u64, body: &str) -> Result<(), String>;
+    /// Posts the release comment.
+    fn post_release(&self, repo: &str, number: u64, body: &str) -> Result<(), String>;
+    /// Removes [`LABEL`] from an issue; an issue without it is fine.
+    fn remove_label(&self, repo: &str, number: u64) -> Result<(), String>;
 }
 
 /// Releases the stale claims of `repo`, whose notifier project is `project`; `frozen` asks
@@ -161,6 +171,11 @@ pub fn sweep(
     };
     let mut notes = Vec::new();
     for (number, comments) in issues {
+        if latest_lock_kind(&comments) == Some("released") {
+            // A release whose label removal failed: finish it, without a second comment.
+            notes.extend(strip_label(forge, repo, number, apply));
+            continue;
+        }
         let Some(claim) = active_claim(number, &comments) else {
             continue;
         };
@@ -189,14 +204,30 @@ pub fn sweep(
             ));
             continue;
         }
-        notes.push(
-            match forge.release(repo, number, &release_body(&claim, &reason, now)) {
-                Ok(()) => format!("{repo}#{number}: released the claim: {reason}"),
-                Err(e) => format!("{repo}#{number}: failed to release the claim: {e}"),
-            },
-        );
+        let posted = forge
+            .post_release(repo, number, &release_body(&claim, &reason, now))
+            .and_then(|()| forge.remove_label(repo, number));
+        notes.push(match posted {
+            Ok(()) => format!("{repo}#{number}: released the claim: {reason}"),
+            Err(e) => format!("{repo}#{number}: failed to release the claim: {e}"),
+        });
     }
     notes
+}
+
+/// Removes the label of an issue whose latest lock is a release.
+fn strip_label(forge: &dyn ClaimForge, repo: &str, number: u64, apply: bool) -> Option<String> {
+    if !apply {
+        return Some(format!(
+            "{repo}#{number}: would remove the label of a released claim"
+        ));
+    }
+    match forge.remove_label(repo, number) {
+        Ok(()) => Some(format!(
+            "{repo}#{number}: removed the label of a released claim"
+        )),
+        Err(e) => Some(format!("{repo}#{number}: failed to remove the label: {e}")),
+    }
 }
 
 /// Reads the time of a Gitea commit object (`commit.committer.date`).
