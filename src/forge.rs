@@ -36,3 +36,21 @@ pub trait Forge {
         None
     }
 }
+
+/// Whether an error of a request says the forge rejected the token (HTTP 401): every other
+/// repository of that forge would be rejected the same way.
+pub fn token_rejected(error: &str) -> bool {
+    error.contains("HTTP 401 ") || error.ends_with("HTTP 401")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_401_is_a_rejected_token() {
+        assert!(token_rejected("GET /repos/a/b: HTTP 401 invalid token"));
+        assert!(!token_rejected("GET /repos/a/b: HTTP 404 Not Found"));
+        assert!(!token_rejected("HTTP 403 rate limited"));
+    }
+}

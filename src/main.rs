@@ -474,7 +474,26 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         errors.push(e);
         failed += 1;
     }
+    // (forge, owner) pairs that answered 401: the owner's other repositories use the same
+    // credential and are not asked again in this pass.
+    let mut rejected: std::collections::BTreeSet<(String, String)> = Default::default();
     for repo in &targets {
+        let owner = (
+            repo.forge.clone(),
+            repo.name
+                .split('/')
+                .next()
+                .unwrap_or_default()
+                .to_lowercase(),
+        );
+        if rejected.contains(&owner) {
+            lineworker::stats::global().repo_failed(
+                &repo.name,
+                "skipped: the token of its owner was rejected in this pass",
+                now(),
+            );
+            continue;
+        }
         let config = file.for_repository_on(&repo.name, &repo.forge);
         let a = match adapter_for(&file, repo, app.as_ref(), &apps) {
             Ok(Some(a)) => a,
@@ -553,6 +572,12 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
                 lineworker::stats::global().repo_failed(&repo.name, &e, now());
                 errors.push(format!("{}: {e}", repo.name));
                 failed += 1;
+                if lineworker::forge::token_rejected(&e) && rejected.insert(owner.clone()) {
+                    errors.push(format!(
+                        "forge {}, owner {}: the token was rejected (HTTP 401); the owner's other repositories are skipped in this pass",
+                        owner.0, owner.1
+                    ));
+                }
             }
         }
     }

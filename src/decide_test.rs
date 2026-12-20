@@ -654,3 +654,21 @@ fn a_red_check_beside_running_checks_waits_until_they_finish_but_not_forever() {
         Decision::Nothing
     ));
 }
+
+#[test]
+fn a_green_pull_request_nobody_queued_waits_for_not_queued_secs() {
+    let mut pr = pull(T);
+    pr.queue = Queue::NotQueued;
+    let config = Config {
+        not_queued_after_secs: Some(3600),
+        ..Config::default()
+    };
+    assert!(matches!(
+        decide(&pr, &MainState::default(), T + 1800, &config),
+        Decision::Wait { class: Class::NotQueued, until: Some(u), .. } if u == T + 3660
+    ));
+    assert!(matches!(
+        decide(&pr, &MainState::default(), T + 3800, &config),
+        Decision::Act(Action::Queue)
+    ));
+}

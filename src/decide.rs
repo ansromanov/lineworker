@@ -25,6 +25,9 @@ pub struct Config {
     /// How long a pull request stays in one class, with no push or comment of its author,
     /// before lineworker acts.
     pub act_after_secs: Time,
+    /// How long a green pull request nobody queued stays alone before it is queued; `None` is
+    /// `act_after_secs`.
+    pub not_queued_after_secs: Option<Time>,
     /// How long to wait for an author's working session after telling it.
     pub author_wait_secs: Time,
     /// Where notices about this repository go; `None` without a notifier.
@@ -61,6 +64,7 @@ impl Default for Config {
             direct_pushes: DirectPushRules::default(),
             infrastructure: InfraRules::default(),
             act_after_secs: 10 * 60,
+            not_queued_after_secs: None,
             author_wait_secs: 10 * 60,
             notify: None,
             max_repairs_per_day: 3,
@@ -190,10 +194,17 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
     let quiet_since = since
         .max(pr.head_pushed_at)
         .max(pr.last_author_comment_at.unwrap_or(Time::MIN));
-    if now - quiet_since < config.act_after_secs {
+    let wait = match class {
+        Class::NotQueued => config
+            .not_queued_after_secs
+            .unwrap_or(config.act_after_secs),
+        _ => config.act_after_secs,
+    }
+    .max(config.act_after_secs);
+    if now - quiet_since < wait {
         return Decision::Wait {
             class,
-            until: Some(quiet_since + config.act_after_secs),
+            until: Some(quiet_since + wait),
             why: WaitReason::TooRecent,
         };
     }
