@@ -107,8 +107,7 @@ fn example(repos: &BTreeSet<String>) -> String {
 
 /// A server error seen in few passes: the next request may well have worked.
 fn transient(p: &Problem) -> bool {
-    p.passes < TRANSIENT_PASSES && p.text.starts_with("HTTP 5")
-        || p.passes < TRANSIENT_PASSES && p.text.contains(": HTTP 5")
+    p.passes < TRANSIENT_PASSES && (p.text.starts_with("HTTP 5") || p.text.contains(": HTTP 5"))
 }
 
 /// The errors of `current` that `previous` did not have (all of them without a previous pass).
@@ -151,6 +150,75 @@ pub fn needs_attention<'a>(
         .collect();
     rows.sort_by_key(|a| (a.pull.since.is_none(), a.pull.since));
     rows
+}
+
+/// The cards at the top of the page: what is stuck now, how the last pass went, what lineworker
+/// did in the last 24 hours and how many problems are open.
+pub fn summary(
+    attention: &[Attention],
+    actions: &VecDeque<ActionRecord>,
+    passes: &VecDeque<PassRecord>,
+    problems: &BTreeMap<String, Problem>,
+    now: Time,
+) -> String {
+    let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
+    for a in attention {
+        *classes.entry(a.pull.class.as_str()).or_default() += 1;
+    }
+    let by_class = classes
+        .iter()
+        .map(|(c, n)| format!("{} {n}", esc(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let recent = |outcome: &str| {
+        actions
+            .iter()
+            .filter(|a| now - a.at < 86_400 && a.outcome == outcome)
+            .count()
+    };
+    let handed = actions
+        .iter()
+        .filter(|a| now - a.at < 86_400 && a.outcome == "did" && a.what.contains("hand"))
+        .count();
+    let open_problems = problems.values().filter(|p| !transient(p)).count();
+    let pass = match passes.back() {
+        Some(p) if p.failed > 0 => format!(
+            "<span class=\"bad\">{} ago, {} of {} failed</span>",
+            esc(&human(now - p.at)),
+            p.failed,
+            p.repositories
+        ),
+        Some(p) => format!("{} ago, {:.1} s", esc(&human(now - p.at)), p.seconds),
+        None => "no pass yet".into(),
+    };
+    let card = |label: &str, value: String, note: String| {
+        format!(
+            "<div class=\"card\"><div class=\"k\">{}</div><div class=\"v\">{value}</div>\
+             <div class=\"n\">{note}</div></div>",
+            esc(label)
+        )
+    };
+    let stuck_value = if attention.is_empty() {
+        "0".to_string()
+    } else {
+        format!("<span class=\"bad\">{}</span>", attention.len())
+    };
+    let problems_value = if open_problems == 0 {
+        "0".to_string()
+    } else {
+        format!("<span class=\"bad\">{open_problems}</span>")
+    };
+    format!(
+        "<div class=\"cards\">{}{}{}{}</div>",
+        card("stuck now", stuck_value, by_class),
+        card("last pass", pass, String::new()),
+        card(
+            "last 24 h",
+            format!("{} done", recent("did")),
+            format!("{} failed, {handed} handed to a person", recent("failed")),
+        ),
+        card("open problems", problems_value, String::new()),
+    )
 }
 
 /// Who a batch of writes told. `sent` is what the notifier said about the notice, when it was

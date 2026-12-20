@@ -367,7 +367,11 @@ pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
          body{font:14px system-ui,sans-serif;margin:2rem;max-width:80rem}\
          table{border-collapse:collapse;margin-bottom:1rem}\
          th,td{border:1px solid #ccc;padding:.25rem .6rem;text-align:left;vertical-align:top}\
-         th{background:#f3f3f3}.bad{color:#b00}.none{color:#777}code{background:#f3f3f3;padding:0 .2rem}\
+         th{background:#f3f3f3}.bad{color:#b00}\
+         .cards{display:flex;gap:1rem;flex-wrap:wrap;margin:1rem 0}\
+         .card{border:1px solid #ccc;border-radius:.4rem;padding:.5rem 1rem;min-width:11rem}\
+         .card .k{color:#555;font-size:.85em}.card .v{font-size:1.5em;font-weight:600}\
+         .card .n{color:#555;font-size:.85em}.none{color:#777}code{background:#f3f3f3;padding:0 .2rem}\
          </style></head><body>",
     );
     let _ = write!(
@@ -381,6 +385,13 @@ pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
     );
 
     let attention = view::needs_attention(&stats.repos, &stats.actions);
+    out.push_str(&view::summary(
+        &attention,
+        &stats.actions,
+        &stats.passes,
+        &stats.problems,
+        now,
+    ));
     table(
         &mut out,
         "Needs attention now",

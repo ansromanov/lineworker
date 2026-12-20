@@ -403,3 +403,48 @@ fn one_server_error_is_not_a_problem_until_it_repeats() {
     track(&mut problems, &pass(30, &[e]), 100);
     assert_eq!(problem_rows(&problems, Some(30)).len(), 1);
 }
+
+#[test]
+fn the_summary_counts_what_is_stuck_what_was_done_and_what_is_open() {
+    let mut actions = VecDeque::new();
+    for (outcome, what) in [
+        ("did", "hand it to a person"),
+        ("did", "queue it"),
+        ("failed", "queue it"),
+    ] {
+        actions.push_back(ActionRecord {
+            at: 90_000,
+            repo: "a/b".into(),
+            number: 1,
+            url: String::new(),
+            what: what.into(),
+            outcome: outcome.into(),
+            to: None,
+            reason: None,
+        });
+    }
+    let pull = PullRow {
+        number: 1,
+        title: "t".into(),
+        url: String::new(),
+        class: "red".into(),
+        since: Some(1),
+    };
+    let attention = [Attention {
+        repo: "a/b",
+        pull: &pull,
+        last: None,
+    }];
+    let passes: VecDeque<PassRecord> = [pass(99_000, &["a/b: boom"])].into();
+    let mut problems = BTreeMap::new();
+    track(&mut problems, &passes[0], 100);
+    let html = summary(&attention, &actions, &passes, &problems, 100_000);
+    assert!(html.contains("red 1"), "{html}");
+    assert!(html.contains("2 done"), "{html}");
+    assert!(html.contains("1 failed, 1 handed to a person"), "{html}");
+    assert!(html.contains("1 of 3 failed"), "{html}");
+    assert!(
+        summary(&[], &VecDeque::new(), &VecDeque::new(), &BTreeMap::new(), 0)
+            .contains("no pass yet")
+    );
+}
