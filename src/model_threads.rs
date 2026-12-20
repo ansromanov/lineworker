@@ -35,6 +35,11 @@ pub(crate) fn left_open<'a>(task: &'a Task, a: &'a ModelAttempt) -> Vec<&'a Thre
         .collect()
 }
 
+/// `text` without what would ping someone or render a link on the forge.
+fn plain(text: &str) -> String {
+    text.replace('@', "@\u{200b}").replace("](", "] (")
+}
+
 /// Replies to and resolves the threads `a` addressed with evidence; the report's tail says how
 /// many. A write that fails leaves its thread open (a person sees it) and is named.
 pub(crate) fn resolve_threads(writer: &dyn Writer, task: &Task, a: &ModelAttempt) -> String {
@@ -44,7 +49,9 @@ pub(crate) fn resolve_threads(writer: &dyn Writer, task: &Task, a: &ModelAttempt
     let mut done = 0;
     let mut errors = vec![];
     for (t, answer) in resolvable(task, a) {
-        let evidence = scrub(&last_lines(&answer.evidence, 1));
+        // The model's words come from reading untrusted code: no pings (`@name`) or links that
+        // render, in a reply posted under lineworker's name.
+        let evidence = plain(&scrub(&last_lines(&answer.evidence, 1)));
         let body = match (&a.outcome, answer.fixed) {
             (ModelOutcome::Pushed { commit }, true) => {
                 format!("Fixed in {}: {evidence}", short(commit))
@@ -66,4 +73,16 @@ pub(crate) fn resolve_threads(writer: &dyn Writer, task: &Task, a: &ModelAttempt
         line.push_str(&format!(" (a resolve failed: {})", errors.join("; ")));
     }
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn a_reply_carries_no_ping_or_link_from_the_models_words() {
+        assert_eq!(plain("ask @alice"), "ask @\u{200b}alice");
+        assert_eq!(plain("[x](http://e)"), "[x] (http://e)");
+        assert_eq!(plain("plain"), "plain");
+    }
 }

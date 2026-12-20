@@ -665,7 +665,10 @@ evidence: `FIXED` counts only after a push, `NOT-A-PROBLEM` also without one. A 
 resolves nothing. Threads left open are named with their text in the result comment, and the
 pull request is handed over as before once the head's attempt is spent. Gitea has no review
 threads, so the case does nothing there, and a repository with a Kubernetes Job runner hands the
-threads over as before (the Job path does not carry threads yet).
+threads over as before (the Job path does not carry threads yet). The reply is posted with the
+model's evidence without `@` pings and rendered links, and the token or App needs write access to
+pull requests (a reply and a resolve are pull request writes). At most 10 threads go into one
+run: with more, the rest stay open for a person once the head's attempt is spent.
 
 **Checked against real runs** (Claude Code 2.1.322, `haiku`, 2026-12-12; fixtures in
 `src/testdata/claude_result_*.json`, ids replaced). Every flag above, `--max-turns` included,
