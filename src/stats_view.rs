@@ -224,6 +224,63 @@ pub fn summary(
     )
 }
 
+/// A plain-text digest for one reader: what is stuck now, grouped by repository and oldest first,
+/// then how many things lineworker did and failed in the last 24 hours, and the open problems.
+/// It is what a daily message would say, instead of one comment per event.
+pub fn digest_text(
+    attention: &[Attention],
+    actions: &VecDeque<ActionRecord>,
+    problems: &BTreeMap<String, Problem>,
+    now: Time,
+) -> String {
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = format!("lineworker digest, {}\n\n", utc(now));
+    if attention.is_empty() {
+        out.push_str("Nothing is stuck.\n");
+    } else {
+        out.push_str(&format!("{} pull request(s) stuck:\n", attention.len()));
+        let mut by_repo: BTreeMap<&str, Vec<&Attention>> = BTreeMap::new();
+        for a in attention {
+            by_repo.entry(a.repo).or_default().push(a);
+        }
+        for (repo, list) in by_repo {
+            out.push_str(&format!("\n{repo}\n"));
+            for a in list {
+                let age = a.pull.since.map(|s| human(now - s)).unwrap_or_default();
+                let last = a.last.map_or("nothing done yet".to_string(), |l| {
+                    format!("{} ({})", flat(&short(&l.what, 80)), l.outcome)
+                });
+                out.push_str(&format!(
+                    "  #{} {} - {} for {age}; {last}; {}\n",
+                    a.pull.number,
+                    flat(&short(&a.pull.title, 60)),
+                    a.pull.class,
+                    a.pull.url
+                ));
+            }
+        }
+    }
+    let count = |o: &str| {
+        actions
+            .iter()
+            .filter(|a| now - a.at < 86_400 && a.outcome == o)
+            .count()
+    };
+    out.push_str(&format!(
+        "\nLast 24 h (of the actions kept): {} done, {} failed.\n",
+        count("did"),
+        count("failed")
+    ));
+    let open: Vec<&Problem> = problems.values().filter(|p| !transient(p)).collect();
+    if !open.is_empty() {
+        out.push_str(&format!("\n{} open problem(s):\n", open.len()));
+        for p in open {
+            out.push_str(&format!("  {} ({} passes)\n", flat(&p.text), p.passes));
+        }
+    }
+    out
+}
+
 /// Who a batch of writes told. `sent` is what the notifier said about the notice, when it was
 /// sent; without it (a dry run, a notice that failed) the addressee is the planned one: the
 /// session the notice is for, the working session the planner found on the branch

@@ -448,3 +448,65 @@ fn the_summary_counts_what_is_stuck_what_was_done_and_what_is_open() {
             .contains("no pass yet")
     );
 }
+
+#[test]
+fn the_digest_groups_what_is_stuck_by_repository_and_says_what_was_done() {
+    let pull = |n: u64, class: &str| PullRow {
+        number: n,
+        title: format!("title {n}"),
+        url: format!("https://x/{n}"),
+        class: class.into(),
+        since: Some(1),
+    };
+    let (a, b) = (pull(1, "red"), pull(2, "conflict"));
+    let attention = [
+        Attention {
+            repo: "acme/b",
+            pull: &b,
+            last: None,
+        },
+        Attention {
+            repo: "acme/a",
+            pull: &a,
+            last: None,
+        },
+    ];
+    let mut actions = VecDeque::new();
+    actions.push_back(ActionRecord {
+        at: 90_000,
+        repo: "acme/a".into(),
+        number: 1,
+        url: String::new(),
+        what: "queue it".into(),
+        outcome: "did".into(),
+        to: None,
+        reason: None,
+    });
+    let text = digest_text(&attention, &actions, &BTreeMap::new(), 100_000);
+    assert!(text.contains("2 pull request(s) stuck"), "{text}");
+    assert!(
+        text.find("acme/a").unwrap() < text.find("acme/b").unwrap(),
+        "{text}"
+    );
+    assert!(text.contains("#2 title 2 - conflict"), "{text}");
+    assert!(text.contains("1 done, 0 failed"), "{text}");
+    assert!(digest_text(&[], &VecDeque::new(), &BTreeMap::new(), 0).contains("Nothing is stuck."));
+    // Open problems are listed; a lone server error is not one yet.
+    let mut problems = BTreeMap::new();
+    track(
+        &mut problems,
+        &pass(10, &["acme/x: GET /repos/acme/x: HTTP 404 Not Found"]),
+        100,
+    );
+    track(
+        &mut problems,
+        &pass(10, &["acme/y: GET /repos/acme/y: HTTP 503 down"]),
+        100,
+    );
+    let text = digest_text(&[], &VecDeque::new(), &problems, 20);
+    assert!(
+        text.contains("1 open problem(s)") && text.contains("404"),
+        "{text}"
+    );
+    assert!(!text.contains("503"), "{text}");
+}

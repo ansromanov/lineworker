@@ -76,6 +76,7 @@ fn the_routes_serve_metrics_health_and_a_page() {
             .body
             .contains("/metrics")
     );
+    assert_eq!(route("/digest", 0, Duration::from_secs(60)).status, 200);
     assert_eq!(route("/x", 0, Duration::from_secs(60)).status, 404);
 }
 

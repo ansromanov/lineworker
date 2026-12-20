@@ -332,6 +332,13 @@ pub fn api_now() -> Api {
     }
 }
 
+/// The plain-text digest of this process, for `/digest`.
+pub fn digest(now: Time) -> String {
+    let stats = global();
+    let attention = view::needs_attention(&stats.repos, &stats.actions);
+    view::digest_text(&attention, &stats.actions, &stats.problems, now)
+}
+
 /// The page of this process.
 pub fn page(mode: &str, now: Time) -> String {
     render(&global(), &api_now(), mode, now)

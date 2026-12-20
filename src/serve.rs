@@ -112,7 +112,7 @@ pub fn health(last_start: i64, now: i64, interval: Duration) -> Response {
     }
 }
 
-/// The answer for `path`: `/metrics`, `/healthz` and `/`.
+/// The answer for `path`: `/metrics`, `/healthz`, `/digest` and `/`.
 pub fn route(path: &str, now: i64, interval: Duration) -> Response {
     match path {
         "/metrics" => Response {
@@ -122,6 +122,7 @@ pub fn route(path: &str, now: i64, interval: Duration) -> Response {
         },
         "/healthz" => health(LAST_PASS_START.load(Ordering::Relaxed), now, interval),
         "/" => Response::html(crate::stats::page("serve", now)),
+        "/digest" => Response::text(200, crate::stats::digest(now)),
         _ => Response::text(404, "not found\n"),
     }
 }
