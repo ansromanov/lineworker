@@ -18,7 +18,7 @@
 
 use std::time::Duration;
 
-use crate::act::{Outcome, Write, Writer};
+use crate::act::{InlineComment, Outcome, Write, Writer};
 use crate::classify::Rules;
 use crate::decide::Config;
 use crate::forge::Forge;
@@ -33,6 +33,7 @@ use crate::model_usage::{ModelReport, usage_line};
 use crate::repair::{last_lines, scrub, short};
 use crate::repair_decide::{RepairConfig, safe_branch};
 use crate::repair_log::{RepairRecord, outcome as outcome_label};
+pub use crate::review_diff::{DiffLines, diff_lines, in_diff};
 use crate::store::Store;
 use crate::workspace::{Remote, Workspaces};
 
@@ -331,6 +332,8 @@ pub struct ReviewAttempt {
     /// [`ModelOutcome::Answered`] is a review that was made.
     pub outcome: ModelOutcome,
     pub findings: Vec<Finding>,
+    /// The hunks of the diff the model got: where a finding may become an inline comment.
+    pub diff_lines: DiffLines,
     pub report: Option<ModelReport>,
 }
 
@@ -341,6 +344,7 @@ fn failed(stage: &'static str, why: impl Into<String>) -> ReviewAttempt {
             why: why.into(),
         },
         findings: vec![],
+        diff_lines: DiffLines::new(),
         report: None,
     }
 }
@@ -394,7 +398,8 @@ pub fn attempt(
     let Some(dir) = ws.path() else {
         return failed("model", "the workspace has no directory to run a model in");
     };
-    let text = prompt(pr, &without_denied(&diff, &config.deny_paths), config);
+    let shown = without_denied(&diff, &config.deny_paths);
+    let text = prompt(pr, &shown, config);
     let ran = runner.run(&ModelRun {
         dir: &dir,
         prompt: &text,
@@ -410,6 +415,8 @@ pub fn attempt(
     let mut a = ReviewAttempt {
         outcome: ModelOutcome::Answered,
         findings: vec![],
+        // What the model saw: a denied file never gets an inline comment.
+        diff_lines: diff_lines(&truncate(&shown, config.max_diff_bytes)),
         report: Some(report.clone()),
     };
     // A working copy that holds the credential discards the answer, whatever it says.
@@ -426,8 +433,38 @@ pub fn attempt(
     a
 }
 
+/// One finding as text: the model's words scrubbed of secrets, pings and links.
+fn finding_text(f: &Finding) -> String {
+    plain(&scrub(&last_lines(&f.text, 1)))
+}
+
+/// The inline comments of `a`: the findings whose line lies inside a hunk of the diff the model
+/// got. A line outside makes GitHub refuse the whole review, so the others stay in the body.
+pub fn inline_comments(a: &ReviewAttempt) -> Vec<InlineComment> {
+    if a.outcome != ModelOutcome::Answered {
+        return vec![];
+    }
+    a.findings
+        .iter()
+        .filter_map(|f| {
+            let line = f.line.filter(|l| in_diff(&a.diff_lines, &f.path, *l))?;
+            Some(InlineComment {
+                path: f.path.clone(),
+                line,
+                body: format!("**{}**: {}", f.confidence.label(), finding_text(f)),
+            })
+        })
+        .collect()
+}
+
 /// The one comment of a review attempt, starting with its marker.
 pub fn comment(head: &str, a: &ReviewAttempt) -> String {
+    comment_with(head, a, false)
+}
+
+/// The text of a review attempt; with `inline`, the findings that are inline comments
+/// ([`inline_comments`]) are left out of the list and counted in a line.
+pub fn comment_with(head: &str, a: &ReviewAttempt, inline: bool) -> String {
     let sha = short(head);
     let until;
     let count = a.findings.len().to_string();
@@ -445,14 +482,21 @@ pub fn comment(head: &str, a: &ReviewAttempt) -> String {
                     "\n\nFindings ({count}, at most {MAX_FINDINGS}; the confidence is the model's \
                      own):"
                 ));
-                for f in &a.findings {
+                let moved = if inline { inline_comments(a).len() } else { 0 };
+                let listed = |f: &&Finding| {
+                    !(inline && f.line.is_some_and(|l| in_diff(&a.diff_lines, &f.path, l)))
+                };
+                for f in a.findings.iter().filter(listed) {
                     let at = f.line.map_or(f.path.clone(), |l| format!("{}:{l}", f.path));
                     body.push_str(&format!(
                         "\n- **{}** `{}`: {}",
                         f.confidence.label(),
                         at.replace('`', "'"),
-                        plain(&scrub(&last_lines(&f.text, 1)))
+                        finding_text(f)
                     ));
+                }
+                if moved > 0 {
+                    body.push_str(&format!("\n\n{moved} more as inline comments on the diff."));
                 }
             }
             (vec![("findings", count.as_str())], body)
@@ -547,6 +591,7 @@ pub fn pass(
     config: &Config,
     repair: &RepairConfig,
     apply: bool,
+    inline: bool,
 ) -> Result<Outcome, String> {
     let problem = |e: &str| crate::act::config_problem(&format!("the review of {repo}: {e}"));
     let Some(mc) = &repair.model else {
@@ -635,11 +680,27 @@ pub fn pass(
             .record(crate::pass::PORTFOLIO_KEY, ended)
             .err()
             .filter(|_| limited);
-        let write = Write::Comment {
+        let plain_comment = Write::Comment {
             number: pr.number,
             body: comment(&pr.head, &a),
         };
-        let mut line = match writer.write(repo, &write) {
+        let comments = if inline { inline_comments(&a) } else { vec![] };
+        // The marker is written once per head: the review, or when GitHub refuses it (a line it
+        // does not take, a head that moved) the ordinary comment with everything in it.
+        let written = if comments.is_empty() {
+            writer.write(repo, &plain_comment)
+        } else {
+            let review = Write::Review {
+                number: pr.number,
+                head: pr.head.clone(),
+                body: comment_with(&pr.head, &a, true),
+                comments,
+            };
+            writer
+                .write(repo, &review)
+                .or_else(|_| writer.write(repo, &plain_comment))
+        };
+        let mut line = match written {
             Ok(()) if a.outcome == ModelOutcome::Answered => {
                 format!("did review: {} finding(s) posted", a.findings.len())
             }
@@ -700,6 +761,13 @@ impl crate::config::File {
     pub fn review_for(&self, repo: &str) -> bool {
         self.repository(repo)
             .and_then(|r| r.review)
+            .unwrap_or(false)
+    }
+
+    /// Whether the review of `repo` is posted as a pull request review with inline comments.
+    pub fn review_inline_for(&self, repo: &str) -> bool {
+        self.repository(repo)
+            .and_then(|r| r.review_inline)
             .unwrap_or(false)
     }
 

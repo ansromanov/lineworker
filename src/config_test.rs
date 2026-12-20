@@ -788,6 +788,11 @@ fn review_is_off_by_default_and_needs_the_model_repair_section_and_the_model() {
     assert!(file.review_for("ACME/shop"));
     assert!(!file.review_for("acme/web"));
     assert!(!file.review_for("acme/other"));
+    // Inline comments are a separate, opt-in choice.
+    assert!(!file.review_inline_for("acme/shop"));
+    let inline =
+        File::parse(&base.replace("review = true", "review = true\nreview_inline = true")).unwrap();
+    assert!(inline.review_inline_for("acme/shop") && !inline.review_inline_for("acme/web"));
     // `review = false` is off, like leaving it out.
     let off = File::parse(&base.replace("review = true", "review = false")).unwrap();
     assert!(!off.review_for("acme/shop"));

@@ -31,6 +31,7 @@ are in the [design](design.md#configuration).
 | `quiet_secs` | `600` | How long a pull request stays in one class, with no push or comment of its author, before lineworker acts. |
 | `review_bots` | the top level | Replaces the default review bots. |
 | `review_marker` | off | A comment of the author that marks the pull request as reviewed. |
+| `review_inline` | false | With `review`, on GitHub: post the review as a pull request review (event `COMMENT`, never an approval) whose findings on a line of the diff are inline comments; the rest stay in its text. If GitHub refuses it, the ordinary comment is written. |
 | `review` | false | A model reviews each head once, in one advisory comment (needs `[model]` and `[repository.repair.model]`, whose model and limits it uses). |
 | `release_titles` | the top level | Replaces the release title prefixes for this repository (`[]` means none). |
 | `release_labels` | the top level | Replaces the release labels for this repository (`[]` means none). |

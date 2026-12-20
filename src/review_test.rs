@@ -203,6 +203,7 @@ fn attempt_of(outcome: ModelOutcome, found: Vec<Finding>) -> ReviewAttempt {
     ReviewAttempt {
         outcome,
         findings: found,
+        diff_lines: diff_lines("+++ b/src/lib.rs\n@@ -1,2 +1,4 @@\n a\n+b\n+c\n d\n"),
         report: None,
     }
 }
@@ -314,7 +315,7 @@ impl Workspace for Fake {
             ok: true,
             timed_out: false,
             code: Some(0),
-            output: "diff --git a/src/lib.rs b/src/lib.rs\n+let x = 1;\n".into(),
+            output: "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1,2 @@\n+let x = 1;\n+let y = 2;\n".into(),
         })
     }
     fn changes(&mut self, _s: &Seal) -> Result<Vec<String>, String> {
@@ -380,6 +381,9 @@ fn report(result: &str) -> ModelReport {
 struct Github {
     pulls: Vec<PullRequest>,
     posted: RefCell<Vec<String>>,
+    reviews: RefCell<Vec<Write>>,
+    /// GitHub refuses a review (a line it does not take).
+    refuses_reviews: bool,
 }
 
 impl Forge for Github {
@@ -402,7 +406,12 @@ impl Writer for Github {
                 self.posted.borrow_mut().push(format!("#{number} {body}"));
                 Ok(())
             }
-            other => panic!("a review writes only a comment, not {other:?}"),
+            Write::Review { .. } if self.refuses_reviews => Err("HTTP 422".into()),
+            Write::Review { .. } => {
+                self.reviews.borrow_mut().push(write.clone());
+                Ok(())
+            }
+            other => panic!("a review writes only a comment or a review, not {other:?}"),
         }
     }
     fn can_rerun(&self) -> bool {
@@ -427,6 +436,16 @@ fn config() -> RepairConfig {
 }
 
 fn run_pass(github: &Github, runner: &Runner, log: &Log, apply: bool) -> Result<Outcome, String> {
+    run_pass_as(github, runner, log, apply, false)
+}
+
+fn run_pass_as(
+    github: &Github,
+    runner: &Runner,
+    log: &Log,
+    apply: bool,
+    inline: bool,
+) -> Result<Outcome, String> {
     pass(
         github,
         github,
@@ -438,6 +457,7 @@ fn run_pass(github: &Github, runner: &Runner, log: &Log, apply: bool) -> Result<
         &Config::default(),
         &config(),
         apply,
+        inline,
     )
 }
 
@@ -457,6 +477,8 @@ fn a_new_head_gets_one_comment_review_and_a_repeated_pass_gets_none() {
     let github = Github {
         pulls: vec![pull(T - 600)],
         posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: false,
     };
     let out = run_pass(&github, &runner(&log, ANSWER), &log, true).unwrap();
     assert_eq!(out.failures, 0, "{}", out.report);
@@ -488,6 +510,8 @@ fn a_new_head_gets_one_comment_review_and_a_repeated_pass_gets_none() {
     let again = Github {
         pulls: vec![reviewed],
         posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: false,
     };
     let log2: Log = Rc::default();
     let out = run_pass(&again, &runner(&log2, ANSWER), &log2, true).unwrap();
@@ -501,6 +525,8 @@ fn a_pass_without_apply_only_says_what_it_would_do() {
     let github = Github {
         pulls: vec![pull(T - 600)],
         posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: false,
     };
     let out = run_pass(&github, &runner(&log, ANSWER), &log, false).unwrap();
     assert!(out.report.contains("would review"), "{}", out.report);
@@ -513,6 +539,8 @@ fn a_model_that_cannot_review_leaves_a_marked_note_and_a_leaked_credential_disca
     let github = Github {
         pulls: vec![pull(T - 600)],
         posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: false,
     };
     let r = runner(&log, "LINEWORKER: UNRESOLVED the diff was empty");
     run_pass(&github, &r, &log, true).unwrap();
@@ -522,6 +550,8 @@ fn a_model_that_cannot_review_leaves_a_marked_note_and_a_leaked_credential_disca
     let leaked = Github {
         pulls: vec![pull(T - 600)],
         posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: false,
     };
     let r = Runner {
         scan: Ok(Some("notes.txt".into())),
@@ -541,6 +571,8 @@ fn a_refused_credential_is_a_configuration_problem_and_writes_nothing() {
     let github = Github {
         pulls: vec![pull(T - 600)],
         posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: false,
     };
     let mut r = report("Invalid API key");
     r.is_error = true;
@@ -562,4 +594,163 @@ fn files_under_deny_paths_are_cut_from_the_diff_the_model_gets() {
     let out = without_denied(diff, &deny);
     assert!(out.contains("src/a.rs") && out.contains("+ok"));
     assert!(!out.contains("SECRET") && !out.contains("ci.yml"), "{out}");
+}
+
+#[test]
+fn the_new_side_ranges_of_a_diff_come_from_its_hunk_headers() {
+    let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,4 @@ fn x\n a\n+b\n c\n d\n\
+        @@ -10 +11,0 @@\n-gone\n@@ -20,2 +21 @@\n-p\n-q\n+++ not a header\n\
+        diff --git a/old.rs b/old.rs\n--- a/old.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n\
+        diff --git a/new.rs b/new.rs\n--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1,2 @@\n+a\n+b\n\
+        \\ No newline at end of file\n";
+    let l = diff_lines(diff);
+    // The `+++ not a header` line is an added line of the third hunk (new count 1), not a path.
+    assert_eq!(l["a.rs"], vec![(1, 4), (21, 21)], "{l:?}");
+    assert_eq!(l["new.rs"], vec![(1, 2)]);
+    assert!(!l.contains_key("old.rs"), "a deleted file has no new side");
+    for (path, line, want) in [
+        ("a.rs", 1, true),
+        ("a.rs", 4, true),
+        ("a.rs", 5, false),
+        ("a.rs", 11, false),
+        ("a.rs", 21, true),
+        ("a.rs", 0, false),
+        ("new.rs", 2, true),
+        ("old.rs", 1, false),
+        ("other.rs", 1, false),
+    ] {
+        assert_eq!(in_diff(&l, path, line), want, "{path}:{line}");
+    }
+}
+
+#[test]
+fn only_findings_inside_the_diff_become_inline_comments_the_others_stay_in_the_body() {
+    let at = |path: &str, line: Option<u64>| Finding {
+        path: path.into(),
+        line,
+        ..finding("Wrong.")
+    };
+    let a = attempt_of(
+        ModelOutcome::Answered,
+        vec![
+            at("src/lib.rs", Some(2)),
+            at("src/lib.rs", Some(3)),
+            at("src/lib.rs", Some(40)),
+            at("src/other.rs", Some(2)),
+            at("src/lib.rs", None),
+        ],
+    );
+    let inline = inline_comments(&a);
+    assert_eq!(
+        inline
+            .iter()
+            .map(|c| (c.path.as_str(), c.line))
+            .collect::<Vec<_>>(),
+        [("src/lib.rs", 2), ("src/lib.rs", 3)]
+    );
+    assert!(inline[0].body.starts_with("**high**"), "{inline:?}");
+    let body = comment_with("h1", &a, true);
+    assert!(body.contains("findings=5"), "{body}");
+    assert!(body.contains("2 more as inline comments"), "{body}");
+    assert!(
+        !body.contains("`src/lib.rs:2`") && body.contains("`src/lib.rs:40`"),
+        "{body}"
+    );
+    assert!(
+        body.contains("`src/other.rs:2`") && body.contains("`src/lib.rs`"),
+        "{body}"
+    );
+    // Without inline comments the body is the whole comment, as before.
+    assert_eq!(comment_with("h1", &a, false), comment("h1", &a));
+    // A run that gave no review has nothing inline.
+    let no = attempt_of(
+        ModelOutcome::Failed {
+            stage: "model",
+            why: "x".into(),
+        },
+        vec![at("src/lib.rs", Some(2))],
+    );
+    assert!(inline_comments(&no).is_empty());
+}
+
+#[test]
+fn an_inline_review_is_written_instead_of_the_comment_and_only_with_the_option() {
+    let log: Log = Rc::default();
+    let github = Github {
+        pulls: vec![pull(T - 600)],
+        posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: false,
+    };
+    let out = run_pass_as(&github, &runner(&log, ANSWER), &log, true, true).unwrap();
+    assert_eq!(out.failures, 0, "{}", out.report);
+    assert!(github.posted.borrow().is_empty(), "no extra comment");
+    let reviews = github.reviews.borrow().clone();
+    let [
+        Write::Review {
+            number,
+            head,
+            body,
+            comments,
+        },
+    ] = reviews.as_slice()
+    else {
+        panic!("{reviews:?}");
+    };
+    assert_eq!((*number, head.as_str()), (7, "h1"));
+    assert!(
+        body.starts_with("<!-- lineworker: review head=h1 findings=1 -->"),
+        "{body}"
+    );
+    assert_eq!(comments.len(), 1);
+    assert_eq!(
+        (comments[0].path.as_str(), comments[0].line),
+        ("src/lib.rs", 1)
+    );
+
+    // Off: the same finding is part of the one comment.
+    let plain = Github {
+        pulls: vec![pull(T - 600)],
+        posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: false,
+    };
+    let log2: Log = Rc::default();
+    run_pass_as(&plain, &runner(&log2, ANSWER), &log2, true, false).unwrap();
+    assert!(plain.reviews.borrow().is_empty());
+    assert_eq!(plain.posted.borrow().len(), 1);
+}
+
+#[test]
+fn a_refused_review_falls_back_to_the_one_comment_with_the_marker() {
+    let log: Log = Rc::default();
+    let github = Github {
+        pulls: vec![pull(T - 600)],
+        posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: true,
+    };
+    let out = run_pass_as(&github, &runner(&log, ANSWER), &log, true, true).unwrap();
+    assert_eq!(out.failures, 0, "{}", out.report);
+    let posted = github.posted.borrow().clone();
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(posted[0].contains("lineworker: review head=h1") && posted[0].contains("Off by one"));
+}
+
+#[test]
+fn findings_that_are_all_outside_the_diff_make_a_plain_comment() {
+    let log: Log = Rc::default();
+    let github = Github {
+        pulls: vec![pull(T - 600)],
+        posted: RefCell::default(),
+        reviews: RefCell::default(),
+        refuses_reviews: false,
+    };
+    let r = runner(
+        &log,
+        "LINEWORKER: FINDING low src/lib.rs:99 Late.\nLINEWORKER: RESOLVED",
+    );
+    run_pass_as(&github, &r, &log, true, true).unwrap();
+    assert!(github.reviews.borrow().is_empty());
+    assert_eq!(github.posted.borrow().len(), 1);
 }

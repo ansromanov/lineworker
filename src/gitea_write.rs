@@ -99,6 +99,22 @@ pub fn requests(
             format!("{r}/issues/{number}/comments"),
             json!({ "body": body }),
         )],
+        // No inline review here: one comment holds the inline findings in its text.
+        Write::Review {
+            number,
+            body,
+            comments,
+            ..
+        } => {
+            let mut text = body.clone();
+            for c in comments {
+                text.push_str(&format!("\n- `{}:{}`: {}", c.path, c.line, c.body));
+            }
+            vec![(
+                format!("{r}/issues/{number}/comments"),
+                json!({ "body": text }),
+            )]
+        }
     })
 }
 
@@ -165,6 +181,27 @@ impl Writer for Gitea {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+
+    #[test]
+    fn a_review_is_one_comment_that_holds_the_inline_findings() {
+        let write = crate::act::Write::Review {
+            number: 4,
+            head: "abc".into(),
+            body: "<!-- lineworker: review head=abc findings=1 -->\nbody".into(),
+            comments: vec![crate::act::InlineComment {
+                path: "a.rs".into(),
+                line: 3,
+                body: "bad".into(),
+            }],
+        };
+        let [(path, body)] = super::requests("o/r", &write, None)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(path, "/repos/o/r/issues/4/comments");
+        let text = body["body"].as_str().unwrap();
+        assert!(text.starts_with("<!-- lineworker: review") && text.contains("`a.rs:3`: bad"));
+    }
 
     #[test]
     fn git_is_served_beside_the_api() {

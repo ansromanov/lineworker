@@ -373,6 +373,30 @@ fn markers_of_other_accounts_are_not_trusted() {
 }
 
 #[test]
+fn the_marker_of_a_review_body_is_read_as_history_from_lineworker_s_account_only() {
+    let detail = json!({"number": 12, "title": "fix: x", "user": {"login": "agent"},
+        "head": {"sha": "abc", "ref": "fix/x", "repo": {"full_name": "acme/shop"}}, "mergeable": false});
+    let reviews = json!([
+        {"user": {"login": "linebot"}, "state": "COMMENTED", "body": "<!-- lineworker: review head=abc findings=1 -->\nx", "submitted_at": "2026-11-19T05:30:00Z"},
+        {"user": {"login": "agent"}, "state": "COMMENTED", "body": "<!-- lineworker: review head=zzz findings=0 -->", "submitted_at": "2026-11-19T05:31:00Z"}
+    ]);
+    let pr = pull_request(PullData {
+        me: Some("linebot"),
+        review_threads: vec![],
+        merge_queue: false,
+        detail: &detail,
+        head_commit: &json!({"commit": {"committer": {"date": "2026-11-19T05:00:00Z"}}}),
+        checks: vec![],
+        reviews: &reviews,
+        comments: &json!([]),
+        records: &[],
+        base_moved_at: 1,
+    });
+    let heads: Vec<_> = pr.history.reviews.iter().map(|r| r.head.as_str()).collect();
+    assert_eq!(heads, ["abc"]);
+}
+
+#[test]
 fn review_threads_and_the_author_s_comments_are_read() {
     // Trimmed from the GraphQL answer of `REVIEW_THREADS`.
     let answer = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
