@@ -79,7 +79,7 @@ fn the_streak_counts_the_latest_attempts_of_one_repository_that_pushed_nothing()
         (vec![r("a/b", "failed"), r("a/b", "answered")], 0),
     ];
     for (records, want) in table {
-        assert_eq!(failure_streak(&records, "A/b"), want, "{records:?}");
+        assert_eq!(failure_streak(&records, "A/b", T), want, "{records:?}");
     }
 }
 
@@ -192,4 +192,15 @@ fn the_portfolio_of_a_repository_follows_the_log() {
         Portfolio::Off
     );
     assert_eq!(portfolio_of(None, &Unreadable, T, "a/b"), Portfolio::Off);
+}
+
+#[test]
+fn attempts_older_than_a_day_do_not_keep_the_breaker_open() {
+    let old = rec("a/b", "failed", 25 * 3600, 0, 0.0);
+    let recent = rec("a/b", "failed", 3600, 0, 0.0);
+    assert_eq!(
+        failure_streak(&[old.clone(), old.clone(), old.clone()], "a/b", T),
+        0
+    );
+    assert_eq!(failure_streak(&[old, recent], "a/b", T), 1);
 }

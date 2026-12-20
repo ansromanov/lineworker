@@ -502,9 +502,8 @@ counted from the repair log (an attempt that did not start, hit a usage limit or
 credential, or lost its head to a push is passed over; a push or an answered thread ends the
 count), so it survives restarts and needs `[model] store_file`. The pull request is handed
 over with "model repair is switched off for this repository", and the stats page says it once per
-repository. It stays off until a repair pushes (none starts while it is off, so in effect) or
-the owner resets it: remove that repository's lines from `<store_file>.repairs.jsonl`, or set
-`disable_after_failures = 0`. Why the first attempts pushed nothing is not analysed here.
+repository. Only attempts of the last 24 hours count, so it comes back by itself a day after the
+last failed attempt (and the owner can set `disable_after_failures = 0` to turn it off). Why the first attempts pushed nothing is not analysed here.
 
 **A daily limit across repositories.** `per_day` counts the markers on one repository's open
 pull requests, so every repository spends its own budget and a repair on a pull request that

@@ -548,9 +548,13 @@ pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
         "<p>{}</p>",
         esc(&crate::repair_log::summary(&totals, stats.repair_limit))
     );
-    for line in
-        crate::repair_log::limit_lines(&totals.day, stats.spend_limits, &stats.breakers, &repairs)
-    {
+    for line in crate::repair_log::limit_lines(
+        &totals.day,
+        stats.spend_limits,
+        &stats.breakers,
+        &repairs,
+        now,
+    ) {
         let _ = write!(out, "<p>{}</p>", esc(&line));
     }
 

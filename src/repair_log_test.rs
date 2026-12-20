@@ -226,15 +226,15 @@ fn the_page_shows_the_spend_against_the_limits_and_each_switched_off_repository(
         ..Window::default()
     };
     let off = std::collections::BTreeSet::new();
-    assert!(limit_lines(&day, (None, None), &off, &[]).is_empty());
-    let l = limit_lines(&day, (Some(100), Some(Usd(2_000_000))), &off, &[]);
+    assert!(limit_lines(&day, (None, None), &off, &[], 0).is_empty());
+    let l = limit_lines(&day, (Some(100), Some(Usd(2_000_000))), &off, &[], 0);
     assert_eq!(l.len(), 1);
     assert!(
         l[0].contains("40 of 100 tokens") && l[0].contains("$0.5000 of $2.0000"),
         "{l:?}"
     );
     assert!(!l[0].contains("reached"), "{l:?}");
-    let l = limit_lines(&day, (Some(40), None), &off, &[]);
+    let l = limit_lines(&day, (Some(40), None), &off, &[], 0);
     assert!(
         l[0].contains("reached") && l[0].contains("no limit"),
         "{l:?}"
@@ -245,7 +245,7 @@ fn the_page_shows_the_spend_against_the_limits_and_each_switched_off_repository(
         outcome: "failed".into(),
         ..RepairRecord::default()
     };
-    let l = limit_lines(&day, (None, None), &off, &[rec.clone(), rec]);
+    let l = limit_lines(&day, (None, None), &off, &[rec.clone(), rec], 0);
     assert!(
         l[0].contains("acme/shop") && l[0].contains("last 2 attempts"),
         "{l:?}"

@@ -22,12 +22,15 @@ pub fn spent(tokens: Option<u64>, cost: Option<Usd>, day: &Window) -> bool {
 /// How many of the latest attempts of `repo` in a row pushed nothing. A push (or an answered
 /// thread) ends the count; an attempt that says nothing about the model (it did not start, hit
 /// the usage limit or a refused credential, or the head moved) is passed over.
-pub fn failure_streak(records: &[RepairRecord], repo: &str) -> usize {
+///
+/// Only attempts within the last 24 hours count (`now`): the breaker closes by itself a day after
+/// the last failed attempt, so a repository is never switched off for good by old failures.
+pub fn failure_streak(records: &[RepairRecord], repo: &str, now: Time) -> usize {
     let mut n = 0;
     for r in records
         .iter()
         .rev()
-        .filter(|r| r.repo.eq_ignore_ascii_case(repo))
+        .filter(|r| r.repo.eq_ignore_ascii_case(repo) && now - r.at < 24 * 3600)
     {
         match r.outcome.as_str() {
             "pushed" | "answered" => break,
@@ -80,7 +83,7 @@ pub fn portfolio_of(
         return Portfolio::Unreadable;
     };
     let records = parse_lines(&lines);
-    if breaker_open(after, failure_streak(&records, repo)) {
+    if breaker_open(after, failure_streak(&records, repo, now)) {
         Portfolio::Disabled
     } else if spent(tokens, cost, &totals(&records, now).day) {
         Portfolio::Left(0)

@@ -218,6 +218,7 @@ pub fn limit_lines(
     (tokens, cost): (Option<u64>, Option<crate::model_access::Usd>),
     off: &std::collections::BTreeSet<String>,
     records: &[RepairRecord],
+    now: crate::model::Time,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     if tokens.is_some() || cost.is_some() {
@@ -239,10 +240,10 @@ pub fn limit_lines(
         ));
     }
     for repo in off {
-        let n = crate::model_budget::failure_streak(records, repo);
+        let n = crate::model_budget::failure_streak(records, repo, now);
         lines.push(format!(
             "Model repair is switched off for {repo}: its last {n} attempts pushed nothing. It \
-             stays off until a repair pushes or the owner resets it (see disable_after_failures)."
+             comes back 24 hours after the last of them (see disable_after_failures)."
         ));
     }
     lines
