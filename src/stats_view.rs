@@ -243,6 +243,7 @@ pub fn addressee(writes: &[Write], session: Option<&str>, sent: Option<Sent>) ->
         }
         (Some(Sent::Owner), _) | (None, None) => "owner: nobody on the branch".to_string(),
         (Some(Sent::Developers), _) => "developers: offered, nobody on the branch".to_string(),
+        (Some(Sent::Dormant), _) => "its session was asked to resume".to_string(),
         (Some(Sent::Nobody), _) => "nobody: no one to deliver to".to_string(),
         (Some(Sent::AlreadyTold), _) => "nobody now: told before".to_string(),
         (Some(Sent::Session) | None, Some(h)) => format!("session {h}"),
@@ -262,6 +263,7 @@ pub fn sent_of(writes: &[Write], result: &Result<Done, Refused<'_>>) -> Option<S
             Sent::Session,
             Sent::Owner,
             Sent::Developers,
+            Sent::Dormant,
             Sent::Nobody,
             Sent::AlreadyTold,
         ]

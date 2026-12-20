@@ -817,3 +817,18 @@ fn a_notice_nobody_works_on_that_chappe_offers_to_the_developers_says_so() {
         Ok(Sent::Developers)
     );
 }
+
+#[test]
+fn a_notice_for_a_dormant_branch_says_its_session_was_asked_to_resume() {
+    let fake = Fake::answering(&[
+        registered("steward-1a2b"),
+        (
+            201,
+            json!({"id": 44, "receivers": [{"handle": "dev-9"}], "route": "dormant"}),
+        ),
+    ]);
+    let chappe = Chappe::new(&fake);
+    let sent = chappe.notice(&notice(To::Branch("feat/login".into())));
+    assert_eq!(sent, Ok(Sent::Dormant));
+    assert_eq!(sent.unwrap().describe(), "its session was asked to resume");
+}

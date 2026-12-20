@@ -383,6 +383,7 @@ impl<H: Http> Notifier for Chappe<H> {
         match status {
             201 if answer["route"] == "owner" => Ok(Sent::Owner),
             201 if answer["route"] == "developers" => Ok(Sent::Developers),
+            201 if answer["route"] == "dormant" => Ok(Sent::Dormant),
             201 => Ok(Sent::Session),
             409 => Ok(Sent::Nobody),
             429 if error_of(&answer).starts_with("budget: one notice per pull request") => {

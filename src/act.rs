@@ -484,8 +484,9 @@ fn offer_writes(
         Write::Comment {
             number: pr.number,
             body: format!(
-                "{}\n**lineworker** offered this pull request to the project's developers, since \
-                 nobody works on its branch ({why}). It {doing} at {until} unless a new push \
+                "{}\n**lineworker** offered this pull request to whoever can take it (its author's session is asked to \
+                 resume, or the project's developers are offered it), since nobody works on its \
+                 branch ({why}). It {doing} at {until} unless a new push \
                  comes first.",
                 marker("offered", &[("head", &pr.head), ("class", class.slug())]),
             ),

@@ -225,7 +225,11 @@ to run `chappe take` owns it, and when nobody takes it within 15 minutes chappe 
 owner itself. With no developer to offer it to, chappe gives it to the owner at once (its answer
 says `route: owner`): lineworker then writes the record as `offered head=SHA class=CLASS
 to=owner` and, once the quiet time below is over, hands the pull request over with the comment
-and the label but no second message to the owner. chappe keeps one notice per pull request,
+and the label but no second message to the owner. A chappe that knows a dormant claim on the branch (a session that ended there less than 24 hours
+ago) answers `route: dormant`: the notice is queued for that session and its machine is asked to
+resume it. lineworker reads it as "its session was asked to resume" (`dormant` in the notification
+metric) and runs the same grace as for an offer to the developers, since the session may not
+resume. chappe keeps one notice per pull request,
 head and reason, whoever it went to, so an offer for a head whose author's session was told the
 same reason before is answered "told before" and reaches no developer; such an offer, and one
 chappe refuses, is recorded as `to=none` and handed over (with its `handed-over` message, a

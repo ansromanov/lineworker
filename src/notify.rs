@@ -87,6 +87,10 @@ pub enum Sent {
     /// Nobody works on the branch: chappe offered it to the project's developers (the first to
     /// take it owns it; untaken, the owner gets it).
     Developers,
+    /// Nobody works on the branch now, but a session ended on it recently: chappe queued the
+    /// notice for it and asked its machine to resume it. It may not resume (no host, the session
+    /// is open elsewhere), so the offer grace still runs.
+    Dormant,
     /// The same notice (pull request, head, reason) was sent before; nothing was sent now.
     AlreadyTold,
     /// There is nobody to deliver it to (the session ended, no such project).
@@ -99,6 +103,7 @@ impl Sent {
             Sent::Session => "its session got it",
             Sent::Owner => "nobody works there, so the owner got it",
             Sent::Developers => "nobody works there, so it was offered to the project's developers",
+            Sent::Dormant => "its session was asked to resume",
             Sent::AlreadyTold => "it was told before",
             Sent::Nobody => "there was nobody to tell",
         }
@@ -161,6 +166,7 @@ impl Notifier for Counted<'_> {
             Ok(Sent::Session) => "session",
             Ok(Sent::Owner) => "owner",
             Ok(Sent::Developers) => "developers",
+            Ok(Sent::Dormant) => "dormant",
             Ok(Sent::AlreadyTold) => "already_told",
             Ok(Sent::Nobody) => "nobody",
             Err(_) => "failed",
