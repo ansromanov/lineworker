@@ -626,29 +626,27 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     if let Some(Err(e)) = lineworker::cache::global().map(|c| c.save()) {
         eprintln!("lineworker: {e}");
     }
+    use lineworker::owner_digest as od;
     let digest_every = match (&file.chappe, &file.webhook) {
-        (Some(c), _) => Some(lineworker::owner_digest::period(
-            c.digest_secs,
-            lineworker::owner_digest::CHAPPE_PERIOD,
-        )),
-        (_, Some(w)) => Some(lineworker::owner_digest::period(w.digest_secs, 3_600)),
+        (Some(c), _) => Some(od::period(c.digest_secs, od::CHAPPE_PERIOD)),
+        (_, Some(w)) => Some(od::period(w.digest_secs, 3_600)),
         _ => None,
     };
     if let Some(every) = digest_every {
-        // The first digest comes a period after the start; a failed post is tried again next pass.
+        // First digest a period after the start; a failed post is retried next pass.
         static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
         let at = now();
         let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
         if last == 0 {
             LAST.store(at, std::sync::atomic::Ordering::Relaxed);
-        } else if lineworker::owner_digest::due(every, last, at) {
-            let mut entries = lineworker::owner_digest::snapshot();
+        } else if od::due(every, last, at) {
+            let mut entries = od::snapshot();
             if file.chappe.is_some() {
                 // chappe holds 500 characters: send what fits, the rest stays pending.
-                entries = lineworker::owner_digest::fit(entries, 500);
+                entries = od::fit(entries, 500);
             }
             if !entries.is_empty() {
-                let text = lineworker::owner_digest::render(entries.clone());
+                let text = od::render(entries.clone());
                 let sent = match (&chappe, &hook) {
                     (Some(c), _) => lineworker::config::digest_project(&file.repositories)
                         .ok_or_else(|| "no repository without `*` names the project".to_string())
@@ -659,12 +657,11 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
                 };
                 match sent {
                     Ok(()) => {
-                        lineworker::owner_digest::acknowledge(&entries);
+                        od::acknowledge(&entries);
                         LAST.store(at, std::sync::atomic::Ordering::Relaxed);
                     }
                     Err(e) => {
-                        // chappe's once-per-20-hours limit: wait a period before the next try.
-                        if lineworker::owner_digest::rate_limited(&e) {
+                        if od::rate_limited(&e) {
                             LAST.store(at, std::sync::atomic::Ordering::Relaxed);
                         }
                         eprintln!("lineworker: {e}");
