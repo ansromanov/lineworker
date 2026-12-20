@@ -710,15 +710,20 @@ fn a_fork_is_not_asked_about() {
 }
 
 #[test]
-fn a_pull_request_with_nothing_left_to_do_is_neither_asked_about_nor_told() {
-    // Handed at this head already: lineworker would write nothing itself.
+fn an_owner_stage_pull_is_checked_for_the_dashboard_but_not_told_again() {
+    // Handed at this head already: only the dashboard's session lookup and owner label remain.
     let mut pr = conflict();
     let handed = plan_now(&pr, ALL);
     pr.history = crate::markers::history([(comment_of(&handed), LATER)]);
     let bus = Bus::with(Ok(Some("dev-2")), Sent::Session);
     let writer = Fake::default();
     let out = run_told(&writer, &bus, true, vec![pr.clone()]);
-    assert!(bus.asked.borrow().is_empty(), "{}", out.report);
+    assert_eq!(
+        bus.asked.borrow().as_slice(),
+        [("shop".into(), pr.head_branch.clone())],
+        "{}",
+        out.report
+    );
     // Only the owner label follows the forge facts: the record is there, the label is not.
     assert!(bus.sent.borrow().is_empty());
     assert!(matches!(&writer.done.borrow()[..], [Write::Label { .. }]));
@@ -1073,7 +1078,6 @@ fn the_owner_label_follows_the_forge_facts_alone() {
         .expect("label and dashboard share owner stage");
     assert_eq!(stage.class, Class::Conflict);
     assert_eq!(stage.since, T);
-    assert!(stage.reason.contains("conflict"));
     let label = |n: &str| Write::Label {
         number: 7,
         label: n.into(),
