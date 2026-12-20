@@ -554,3 +554,12 @@ fn a_refused_credential_is_a_configuration_problem_and_writes_nothing() {
     assert!(e.starts_with(crate::act::CONFIG), "{e}");
     assert!(github.posted.borrow().is_empty());
 }
+
+#[test]
+fn files_under_deny_paths_are_cut_from_the_diff_the_model_gets() {
+    let diff = "diff --git a/src/a.rs b/src/a.rs\n+ok\ndiff --git a/.env.prod b/.env.prod\n+SECRET=1\ndiff --git a/.github/ci.yml b/.github/ci.yml\n+x\n";
+    let deny = vec![".github/".to_string(), "**/.env*".to_string()];
+    let out = without_denied(diff, &deny);
+    assert!(out.contains("src/a.rs") && out.contains("+ok"));
+    assert!(!out.contains("SECRET") && !out.contains("ci.yml"), "{out}");
+}

@@ -26,7 +26,7 @@ use crate::markers::marker;
 use crate::model::{PullRequest, Time};
 use crate::model_prompt::{defuse, truncate};
 use crate::model_repair::{ModelOutcome, judge_scanned};
-use crate::model_repair_decide::{DAY, ModelRepairConfig, Portfolio};
+use crate::model_repair_decide::{DAY, ModelRepairConfig, Portfolio, path_matches};
 use crate::model_run::{ModelRun, ModelRunner};
 use crate::model_threads::plain;
 use crate::model_usage::{ModelReport, usage_line};
@@ -302,6 +302,29 @@ pub fn prompt(pr: &PullRequest, diff: &str, config: &ModelRepairConfig) -> Strin
     )
 }
 
+/// `diff` without the files `deny` names: the model is told not to quote them, and what it never
+/// reads cannot reach a public comment.
+pub fn without_denied(diff: &str, deny: &[String]) -> String {
+    let mut out = String::new();
+    for (i, part) in diff.split("diff --git ").enumerate() {
+        // A section starts `a/<path> b/<path>`; the first part is what precedes the first one.
+        let path = part
+            .lines()
+            .next()
+            .and_then(|l| l.rsplit_once(" b/"))
+            .map(|(_, p)| p.trim());
+        let denied = path.is_some_and(|p| deny.iter().any(|d| path_matches(d, p)));
+        if denied {
+            continue;
+        }
+        if i > 0 {
+            out.push_str("diff --git ");
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 /// What a review attempt came to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReviewAttempt {
@@ -371,7 +394,7 @@ pub fn attempt(
     let Some(dir) = ws.path() else {
         return failed("model", "the workspace has no directory to run a model in");
     };
-    let text = prompt(pr, &diff, config);
+    let text = prompt(pr, &without_denied(&diff, &config.deny_paths), config);
     let ran = runner.run(&ModelRun {
         dir: &dir,
         prompt: &text,
@@ -575,6 +598,11 @@ pub fn pass(
         if !apply {
             lines.push_str(&format!("#{}: would {}\n", pr.number, describe(pr, mc)));
             continue;
+        }
+        // A share of the subscription kept free holds a review as it holds a repair.
+        if let Some(left_out) = crate::model_share::hold(runner, Some(mc)) {
+            lines.push_str(&format!("#{}: {}\n", pr.number, left_out.line));
+            break;
         }
         let Some(remote) = writer.git_remote(repo) else {
             return Err("this forge gives no git remote to fetch from".into());
