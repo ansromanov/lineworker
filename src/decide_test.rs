@@ -67,6 +67,24 @@ fn nothing_happens_before_the_pull_request_was_stuck_long_enough() {
 }
 
 #[test]
+fn awaiting_review_targets_coordinator_on_the_first_pass_even_when_main_is_red() {
+    let mut pr = pull(T);
+    pr.checks = vec![
+        check("test", CheckState::Pending, None),
+        check("code-review", CheckState::Failure, Some(T + 1)),
+    ];
+    let mut config = Config::default();
+    config.rules.review_marker = Some("<!-- code-review: done -->".into());
+
+    assert_eq!(
+        decide(&pr, &red_main(None), T + 1, &config),
+        Decision::AwaitingReview {
+            target: crate::awaiting_review::Target::Coordinator,
+        }
+    );
+}
+
+#[test]
 fn a_stuck_conflict_is_repaired() {
     assert_eq!(
         decide_now(&conflicting(), &MainState::default(), LATER),

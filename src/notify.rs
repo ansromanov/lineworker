@@ -23,6 +23,9 @@ pub enum Reason {
     ReviewThreads,
     /// Not merging for another reason (a conflict, not queued, not reviewed).
     NotMerging,
+    /// Only the review marker is missing: chappe routes it to the branch, then the developers,
+    /// then the coordinator, never the owner (chappe 0.11 or later; before, it refuses the reason).
+    AwaitingReview,
     /// lineworker gives up on the pull request and hands it to a person (chappe 0.10.0 or
     /// later; the notice goes to the owner, meant for the branch).
     HandedOver,
@@ -35,6 +38,7 @@ impl Reason {
             Reason::MainRed => "main-red",
             Reason::ReviewThreads => "review-threads",
             Reason::NotMerging => "not-merging",
+            Reason::AwaitingReview => "awaiting-review",
             Reason::HandedOver => "handed-over",
         }
     }
@@ -44,6 +48,7 @@ impl Reason {
         match class {
             Class::Red | Class::RemovedFromQueue => Reason::ChecksRed,
             Class::UnresolvedThreads => Reason::ReviewThreads,
+            Class::AwaitingReview => Reason::AwaitingReview,
             Class::Conflict | Class::NotQueued | Class::NotReviewed => Reason::NotMerging,
         }
     }

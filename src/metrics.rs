@@ -394,7 +394,7 @@ pub fn endpoint(method: &str, path: &str) -> String {
 }
 
 /// The values of the `class` label of `lineworker_pull_requests`.
-pub const CLASSES: [&str; 8] = [
+pub const CLASSES: [&str; 9] = [
     "healthy",
     "skipped",
     "conflict",
@@ -403,6 +403,7 @@ pub const CLASSES: [&str; 8] = [
     "not-queued",
     "threads",
     "not-reviewed",
+    "awaiting-review",
 ];
 
 const PULL_REQUESTS: &str = "lineworker_pull_requests";

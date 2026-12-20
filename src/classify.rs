@@ -19,6 +19,8 @@ pub enum Class {
     UnresolvedThreads,
     /// Green, but its author has not left the configured code review marker.
     NotReviewed,
+    /// The required code-review check is waiting only for the current head's review marker.
+    AwaitingReview,
 }
 
 impl Class {
@@ -31,6 +33,7 @@ impl Class {
             Class::NotQueued => "not-queued",
             Class::UnresolvedThreads => "threads",
             Class::NotReviewed => "not-reviewed",
+            Class::AwaitingReview => "awaiting-review",
         }
     }
 }
@@ -172,6 +175,16 @@ pub fn classify(pr: &PullRequest, rules: &Rules) -> State {
             .unwrap_or(pr.head_pushed_at)
             .max(pr.head_pushed_at)
     };
+    if awaiting_review(pr, rules, &required) {
+        let since = required
+            .iter()
+            .filter(|c| c.name.eq_ignore_ascii_case("code-review"))
+            .filter_map(|c| c.completed_at)
+            .max()
+            .unwrap_or(pr.head_pushed_at)
+            .max(pr.head_pushed_at);
+        return stuck(Class::AwaitingReview, since);
+    }
     if required.iter().any(|c| c.state == CheckState::Failure) {
         return stuck(Class::Red, latest(&[CheckState::Failure]));
     }
@@ -208,6 +221,36 @@ pub fn classify(pr: &PullRequest, rules: &Rules) -> State {
         // Not queued, or removed with an older head.
         _ => stuck(Class::NotQueued, green_since),
     }
+}
+
+/// Whether the required `code-review` check is the only failed or pending cause.
+fn awaiting_review(pr: &PullRequest, rules: &Rules, required: &[&crate::model::Check]) -> bool {
+    let Some(marker) = &rules.review_marker else {
+        return false;
+    };
+    let expected = format!("{marker} head {}", pr.head);
+    let has_current_marker = pr
+        .author_comments
+        .iter()
+        .any(|(at, comment)| *at >= pr.head_pushed_at && comment.contains(&expected));
+    if has_current_marker {
+        return false;
+    }
+    let review_checks: Vec<_> = required
+        .iter()
+        .filter(|c| c.name.eq_ignore_ascii_case("code-review"))
+        .collect();
+    !review_checks.is_empty()
+        && review_checks
+            .iter()
+            .any(|c| matches!(c.state, CheckState::Failure | CheckState::Pending))
+        && required.iter().all(|c| {
+            c.name.eq_ignore_ascii_case("code-review")
+                || matches!(
+                    c.state,
+                    CheckState::Success | CheckState::Skipped | CheckState::Pending
+                )
+        })
 }
 
 /// The unresolved review threads of the configured review bots.
@@ -488,5 +531,85 @@ mod tests {
         ));
         // Without a configured marker it is not checked.
         assert_eq!(classify(&pull(T), &Rules::default()), State::Moving);
+    }
+
+    #[test]
+    fn a_required_code_review_check_waiting_only_for_this_heads_marker_is_awaiting_review() {
+        let mut pr = pull(T);
+        pr.head = "0123456789abcdef".into();
+        pr.checks = vec![
+            check("test", CheckState::Success, Some(T + 60)),
+            check("code-review", CheckState::Failure, Some(T + 70)),
+        ];
+        let mut configured = rules();
+        configured.review_marker = Some("<!-- code-review: done -->".into());
+
+        assert_eq!(
+            classify(&pr, &configured),
+            State::Stuck {
+                class: Class::AwaitingReview,
+                since: T + 70,
+            }
+        );
+    }
+
+    #[test]
+    fn code_review_marker_for_an_older_head_does_not_clear_awaiting_review() {
+        let mut pr = pull(T);
+        pr.head = "0123456789abcdef".into();
+        pr.checks = vec![check("code-review", CheckState::Pending, None)];
+        pr.author_comments = vec![(T + 1, "<!-- code-review: done --> head oldhead".into())];
+        let mut configured = rules();
+        configured.review_marker = Some("<!-- code-review: done -->".into());
+
+        assert!(matches!(
+            classify(&pr, &configured),
+            State::Stuck {
+                class: Class::AwaitingReview,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn code_review_marker_before_the_push_does_not_clear_awaiting_review() {
+        let mut pr = pull(T);
+        pr.head = "0123456789abcdef".into();
+        pr.checks = vec![check("code-review", CheckState::Pending, None)];
+        pr.author_comments = vec![(
+            T - 1,
+            "<!-- code-review: done --> head 0123456789abcdef".into(),
+        )];
+        let mut configured = rules();
+        configured.review_marker = Some("<!-- code-review: done -->".into());
+
+        assert!(matches!(
+            classify(&pr, &configured),
+            State::Stuck {
+                class: Class::AwaitingReview,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_marker_for_the_current_head_leaves_a_code_review_failure_red() {
+        let mut pr = pull(T);
+        pr.head = "0123456789abcdef".into();
+        pr.checks = vec![check("code-review", CheckState::Failure, Some(T + 70))];
+        pr.author_comments = vec![(
+            T + 1,
+            "<!-- code-review: done --> head 0123456789abcdef".into(),
+        )];
+        let mut configured = rules();
+        configured.review_marker = Some("<!-- code-review: done -->".into());
+
+        assert_eq!(
+            classify(&pr, &configured),
+            State::Stuck {
+                class: Class::Red,
+                since: T + 70,
+            }
+        );
     }
 }

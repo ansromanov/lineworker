@@ -466,6 +466,7 @@ fn counted(body: &Value) -> usize {
         "checks-red" => "a check is red",
         "main-red" => "the default branch went red after the merge",
         "review-threads" => "review threads are unresolved",
+        "awaiting-review" => "only the review marker is missing",
         "handed-over" => "the steward gives up on the pull request",
         _ => "green but not merging",
     };
@@ -571,7 +572,13 @@ fn a_notice_that_leaves_no_room_for_text_drops_the_link_first() {
 #[test]
 fn a_notice_that_is_no_hand_over_never_goes_to_the_owner_for_a_branch_too_long_for_any_text() {
     use Reason::*;
-    for reason in [ChecksRed, MainRed, ReviewThreads, NotMerging] {
+    for reason in [
+        ChecksRed,
+        MainRed,
+        ReviewThreads,
+        NotMerging,
+        AwaitingReview,
+    ] {
         let mut absurd = notice(To::Branch("b".repeat(700)));
         absurd.reason = reason;
         let fake = Fake::answering(&[

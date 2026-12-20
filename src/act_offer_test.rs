@@ -293,3 +293,111 @@ fn with_a_quiet_time_the_offer_names_its_end_and_the_owner_hears_nothing_more_un
     assert!(comment_of(&writes).contains("needs a person"));
     assert!(!writes.iter().any(|w| matches!(w, Write::Notice { .. })));
 }
+
+// ------------------------------------------------------------------ awaiting review
+
+const MARKER: &str = "<!-- code-review: done -->";
+
+fn awaiting() -> PullRequest {
+    let mut pr = pull(T);
+    pr.head_branch = "feat/x".into();
+    pr.url = "https://github.com/acme/shop/pull/7".into();
+    pr.checks = vec![
+        check("test", CheckState::Success, Some(T + 60)),
+        check("code-review", CheckState::Failure, Some(T + 70)),
+    ];
+    pr
+}
+
+fn plan_awaiting(pr: &PullRequest, now: Time) -> Vec<Write> {
+    let mut config = notifying();
+    config.rules.review_marker = Some(MARKER.into());
+    let decision = decide(pr, &Default::default(), now, &config);
+    plan(pr, &decision, ALL, &config, now)
+}
+
+#[test]
+fn a_pull_request_blocked_only_by_the_marker_gets_one_branch_notice_on_the_first_pass() {
+    let pr = awaiting();
+    // At once: no quiet window, no wait.
+    let writes = plan_awaiting(&pr, T + 71);
+    let [
+        Write::Notice {
+            notice, required, ..
+        },
+    ] = writes.as_slice()
+    else {
+        panic!("{writes:?}")
+    };
+    // To the branch, never to a named session or the owner; chappe routes it on.
+    assert_eq!(notice.to, To::Branch("feat/x".into()));
+    assert_eq!(notice.reason, Reason::AwaitingReview);
+    assert_eq!(notice.reason.as_str(), "awaiting-review");
+    assert_eq!(notice.head, pr.head);
+    assert_eq!(notice.pull, "acme/shop#7");
+    assert!(
+        notice.what.contains("code-review marker"),
+        "{}",
+        notice.what
+    );
+    assert!(!required);
+    // No forge comment and no label: the notice is the whole action, and a failed one is
+    // simply sent again on the next pass.
+    assert!(!writes.iter().any(|w| !matches!(w, Write::Notice { .. })));
+}
+
+#[test]
+fn the_same_head_is_noticed_again_with_the_same_key_so_chappe_dedupes_it() {
+    let pr = awaiting();
+    // The text counts the hours, so only chappe's key (pull request, head, reason) is the same.
+    let key = |writes: Vec<Write>| match writes.into_iter().next() {
+        Some(Write::Notice { notice, .. }) => (notice.pull, notice.head, notice.reason, notice.to),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        key(plan_awaiting(&pr, T + 71)),
+        key(plan_awaiting(&pr, T + 7200))
+    );
+}
+
+#[test]
+fn a_new_head_is_a_new_notice() {
+    let pr = awaiting();
+    let mut next = awaiting();
+    next.head = "h2".into();
+    let (Some(Write::Notice { notice: a, .. }), Some(Write::Notice { notice: b, .. })) = (
+        plan_awaiting(&pr, T + 71).first().cloned(),
+        plan_awaiting(&next, T + 71).first().cloned(),
+    ) else {
+        panic!("no notice")
+    };
+    assert_ne!(a.head, b.head);
+}
+
+#[test]
+fn another_red_check_is_a_fix_for_the_author_not_an_awaiting_review_notice() {
+    let mut pr = awaiting();
+    pr.checks
+        .push(check("lint", CheckState::Failure, Some(T + 80)));
+    let writes = plan_awaiting(&pr, T + 71);
+    assert!(
+        !writes.iter().any(|w| matches!(
+            w,
+            Write::Notice { notice, .. } if notice.reason == Reason::AwaitingReview
+        )),
+        "{writes:?}"
+    );
+}
+
+#[test]
+fn awaiting_review_is_never_handed_to_the_owner() {
+    let pr = awaiting();
+    // Even a day later: no label, no digest entry.
+    let writes = plan_awaiting(&pr, T + 86_400);
+    assert!(
+        !writes
+            .iter()
+            .any(|w| matches!(w, Write::Label { .. } | Write::OwnerDigest(_))),
+        "{writes:?}"
+    );
+}
