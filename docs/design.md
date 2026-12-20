@@ -316,6 +316,22 @@ claim, the claim is released at once and the branch is not changed. The repair w
 claims the branch right before its push and releases it after; a session is registered only with
 a notifier that can hold a branch (chappe), so a webhook keeps the forge comment alone.
 
+### Releasing stale claims (Gitea)
+
+An agent claims an issue with `<!-- agent-lock: claimed -->` and the label `в-работе`; when its
+session dies the claim stays. `stale_claims::sweep` looks at the open issues with that label,
+takes the latest lock comment of each (a claim that names a `branch:`), and releases the claim
+(a `<!-- agent-lock: released -->` comment that gives the reason, then the label removed) when
+no working session of the notifier is on the branch, the branch has had no commit for 48 h
+(counted from the claim at the earliest) and no pull request from it is open. A frozen
+project's claim is released without the 48 h wait; a live session or an open pull request
+still keeps it. [`stale_claims::decide`] is a pure function of those facts; the forge is behind
+`ClaimForge` and the registry behind a closure. Nothing is written in a dry run, nothing is
+released without a notifier, and a fact that cannot be read leaves the claim.
+
+Limits of this version: the sweep is not called by a pass yet (no setting, no schedule), and
+there is no registry adapter, so no project is ever frozen.
+
 ### Coordinating a repair
 
 A repair with a model runs for minutes; a session of an agent or a person can be fixing the same

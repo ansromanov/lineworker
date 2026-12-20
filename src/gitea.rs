@@ -141,6 +141,24 @@ impl Gitea {
         Ok(answer)
     }
 
+    /// Sends `DELETE` to `path` (under `/api/v1`).
+    pub(crate) fn delete(&self, path: &str) -> Result<(), String> {
+        let mut req = self
+            .agent
+            .delete(format!("{}{path}", self.api))
+            .header("User-Agent", "lineworker");
+        if let Some(t) = &self.token {
+            req = req.header("Authorization", format!("token {t}"));
+        }
+        let res = req.call().map_err(|e| format!("DELETE {path}: {e}"))?;
+        let status = res.status().as_u16();
+        crate::metrics::request("gitea", status, crate::metrics::Conditional::None);
+        if !(200..300).contains(&status) {
+            return Err(format!("DELETE {path}: HTTP {status}"));
+        }
+        Ok(())
+    }
+
     /// Every page of a list; `path` already has a query string.
     pub(crate) fn get_all(&self, path: &str) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();

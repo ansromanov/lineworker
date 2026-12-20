@@ -65,6 +65,8 @@ pub mod review_prompt;
 pub mod scan;
 pub mod secret_scan;
 pub mod serve;
+pub mod stale_claims;
+pub mod stale_claims_gitea;
 pub mod stats;
 pub mod stats_view;
 pub mod store;
