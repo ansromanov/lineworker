@@ -204,3 +204,21 @@ fn attempts_older_than_a_day_do_not_keep_the_breaker_open() {
     );
     assert_eq!(failure_streak(&[old, recent], "a/b", T), 1);
 }
+
+#[test]
+fn a_review_neither_extends_nor_ends_the_streak_of_failed_repairs() {
+    let review = |outcome: &str| RepairRecord {
+        case: "review".into(),
+        ..rec("a/b", outcome, 10, 0, 0.0)
+    };
+    let failed = rec("a/b", "failed", 20, 0, 0.0);
+    assert_eq!(
+        failure_streak(
+            &[failed.clone(), failed.clone(), review("answered")],
+            "a/b",
+            T
+        ),
+        2
+    );
+    assert_eq!(failure_streak(&[failed, review("failed")], "a/b", T), 1);
+}

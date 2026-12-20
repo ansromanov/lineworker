@@ -66,7 +66,7 @@ pub fn truncate_start(text: &str, cap: usize) -> String {
 }
 
 /// Data with the fence's words defused, so that it cannot end the data block.
-fn defuse(text: &str) -> String {
+pub(crate) fn defuse(text: &str) -> String {
     text.replace("END DATA", "END_DATA")
         .replace("BEGIN DATA", "BEGIN_DATA")
 }

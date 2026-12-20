@@ -120,6 +120,18 @@ pub struct ModelRepairRecord {
     pub until: Option<Time>,
 }
 
+/// One review lineworker wrote, read back from its marked comment (`review`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewRecord {
+    pub at: Time,
+    pub head: String,
+    /// `usage-limit` (no review: the model's usage limit was hit), `failed` (the run gave no
+    /// review), or none for a review that was posted.
+    pub why: Option<String>,
+    /// With `usage-limit`: no model run starts before this time.
+    pub until: Option<Time>,
+}
+
 /// What lineworker already did for a pull request. It keeps no database: an adapter reads
 /// this back from the marked comments lineworker left.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -130,6 +142,8 @@ pub struct History {
     pub repairs: Vec<Repair>,
     /// The repairs with a model.
     pub model_repairs: Vec<ModelRepairRecord>,
+    /// The reviews with a model.
+    pub reviews: Vec<ReviewRecord>,
     /// When lineworker handed the pull request to a person.
     pub handed: Vec<Handed>,
     /// The heads lineworker put into a label queue, and when.

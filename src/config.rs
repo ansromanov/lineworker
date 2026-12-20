@@ -56,6 +56,9 @@
 //! # The chappe project of the repository, when chappe is configured (default: the repository's
 //! # name in lowercase).
 //! chappe_project = "deploy"
+//! # Optional: a model reviews each head once, in one advisory comment; needs [model] and
+//! # [repository.repair.model] below, whose model and limits it uses (default false).
+//! # review = true
 //!
 //! # Optional: repair a conflict that is only in files the repository regenerates, without a
 //! # model (off without this section). Commands are argv, never a shell.
@@ -94,6 +97,8 @@ use serde::Deserialize;
 use crate::classify::{OWN, Rules};
 use crate::decide::{Config, NotifyTo};
 use crate::mainline::DirectPushRules;
+
+use crate::config_sections::{project_of, valid_project};
 
 pub use crate::config_sections::{
     AppSection, ChappeSection, GiteaSection, GithubSection, WebhookSection,
@@ -277,6 +282,9 @@ pub struct Repository {
     pub release_titles: Option<Vec<String>>,
     pub release_labels: Option<Vec<String>>,
     pub review_marker: Option<String>,
+    /// A model reviews each head once, in one advisory comment (`src/review.rs`); off by default.
+    /// Takes its model and limits from `[repository.repair.model]` and needs `[model]`.
+    pub review: Option<bool>,
     /// The chappe project of the repository; default its name in lowercase.
     pub chappe_project: Option<String>,
     /// Repairing a conflict in regenerable files without a model; off without it.
@@ -286,27 +294,6 @@ pub struct Repository {
     pub repair_ask_secs: Option<i64>,
     pub repair_offer_secs: Option<i64>,
     pub repair_idle_secs: Option<i64>,
-}
-
-/// Whether chappe would take `name` as a project: lowercase letters, digits and `-`, at most
-/// 32 characters.
-fn valid_project(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-/// The chappe project of `repo`: the one configured, or the repository's name in lowercase.
-fn project_of(repo: &str, configured: Option<&str>) -> String {
-    configured.map(str::to_string).unwrap_or_else(|| {
-        repo.trim()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_lowercase()
-    })
 }
 
 impl File {
@@ -333,6 +320,7 @@ impl File {
         }
         file.check_forges()?;
         file.check_coordination()?;
+        file.check_review()?;
         match file.state.as_deref() {
             None | Some("comments") => {}
             Some("checks") => {

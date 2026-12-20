@@ -8,6 +8,8 @@
 //! - `<!-- lineworker: model-repair [case=red] from=SHA pushed=SHA|none
 //!   [why=unresolved|usage-limit] [until=UNIX] -->`: a repair with a model ran (of a conflict,
 //!   or with `case=red` of failed checks; both count against the same limits);
+//! - `<!-- lineworker: review head=SHA [findings=N] [why=failed|usage-limit] [until=UNIX] -->`:
+//!   the model reviewed SHA (one advisory comment per head; `why` when it gave no review);
 //! - `<!-- lineworker: handed head=SHA class=CLASS -->`: the pull request was handed to a person
 //!   at SHA while it was in CLASS;
 //! - `<!-- lineworker: queued head=SHA -->`: SHA was put into a label queue;
@@ -17,7 +19,7 @@
 //!   got it, refused or told before).
 
 use crate::model::{
-    Handed, History, ModelRepairRecord, OfferWent, Offered, QueueRecord, Repair, Time,
+    Handed, History, ModelRepairRecord, OfferWent, Offered, QueueRecord, Repair, ReviewRecord, Time,
 };
 
 /// The marker line of a comment, for lineworker to write.
@@ -108,6 +110,16 @@ pub fn history<'a>(comments: impl IntoIterator<Item = (&'a str, Time)>) -> Histo
                         at,
                         from_head,
                         pushed_head: field("pushed").filter(|p| p != "none"),
+                        why: field("why"),
+                        until: field("until").and_then(|u| u.parse().ok()),
+                    });
+                }
+            }
+            "review" => {
+                if let Some(head) = field("head") {
+                    h.reviews.push(ReviewRecord {
+                        at,
+                        head,
                         why: field("why"),
                         until: field("until").and_then(|u| u.parse().ok()),
                     });
@@ -298,6 +310,26 @@ mod tests {
         let h = history([(red.as_str(), 30)]);
         assert_eq!(h.model_repairs.len(), 1);
         assert_eq!(h.model_repairs[0].from_head, "abc");
+    }
+
+    #[test]
+    fn a_review_is_read_back_by_head_and_is_not_a_repair() {
+        let done = marker("review", &[("head", "abc"), ("findings", "2")]);
+        let limited = marker(
+            "review",
+            &[
+                ("head", "def"),
+                ("why", "usage-limit"),
+                ("until", "1800000000"),
+            ],
+        );
+        let h = history([(done.as_str(), 10), (limited.as_str(), 20)]);
+        assert_eq!(h.reviews.len(), 2);
+        assert_eq!(h.reviews[0].head, "abc");
+        assert_eq!(h.reviews[0].why, None);
+        assert_eq!(h.reviews[1].why.as_deref(), Some("usage-limit"));
+        assert_eq!(h.reviews[1].until, Some(1_800_000_000));
+        assert!(h.repairs.is_empty() && h.model_repairs.is_empty());
     }
 
     #[test]

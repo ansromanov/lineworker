@@ -36,7 +36,7 @@ pub(crate) fn left_open<'a>(task: &'a Task, a: &'a ModelAttempt) -> Vec<&'a Thre
 }
 
 /// `text` without what would ping someone or render a link on the forge.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.replace('@', "@\u{200b}").replace("](", "] (")
 }
 
