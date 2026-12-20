@@ -83,10 +83,7 @@ fn the_offer_is_sent_once_per_head_and_the_hand_over_follows_after_the_grace() {
     let writes = plan_offering(&pr, LATER + 3600);
     assert_eq!(writes.len(), 3, "{writes:?}");
     assert!(comment_of(&writes).contains("needs a person"));
-    assert!(matches!(
-        &writes[1],
-        Write::Notice { notice, .. } if notice.reason == Reason::HandedOver
-    ));
+    assert!(matches!(&writes[1], Write::OwnerDigest(entry) if entry.number == 7));
     assert!(matches!(writes[2], Write::Label { .. }));
 }
 
@@ -158,12 +155,7 @@ fn a_pass_offers_once_then_waits_then_hands_over() {
     assert!(writer.done.borrow().is_empty());
     // After the grace: the hand-over.
     let (writer, out) = run_offering(&bus, vec![pr], LATER + 3600);
-    assert_eq!(
-        bus.sent.borrow()[1].reason,
-        Reason::HandedOver,
-        "{}",
-        out.report
-    );
+    assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
     assert!(matches!(writer.done.borrow()[1], Write::Label { .. }));
 }
 
@@ -180,12 +172,11 @@ fn an_offer_chappe_refused_or_had_told_before_is_handed_over_without_a_wait() {
         assert_eq!(out.failures, usize::from(refuse), "{}", out.report);
         let history = read_back(&writer, LATER);
         assert_eq!(history.offered[0].went, crate::model::OfferWent::Nobody);
-        // The next pass: the hand-over of before, with its own notice (another reason).
+        // The next pass: the hand-over of before is queued for the owner digest.
         let mut pr = conflict();
         pr.history = history;
         let (writer, out) = run_offering(&bus, vec![pr], LATER + 300);
-        assert_eq!(bus.sent.borrow().len(), 2, "{}", out.report);
-        assert_eq!(bus.sent.borrow()[1].reason, Reason::HandedOver);
+        assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
         assert!(matches!(writer.done.borrow()[1], Write::Label { .. }));
     }
 }

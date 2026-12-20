@@ -131,7 +131,7 @@ acme/shop · default branch main: green
     },
     Label {
         number: 6,
-        label: "lineworker: needs a person",
+        label: "needs-owner",
     },
 ]
 == acme/infra
@@ -267,6 +267,6 @@ acme/infra · default branch main: green
     },
     Label {
         number: 6,
-        label: "lineworker: needs a person",
+        label: "needs-owner",
     },
 ]

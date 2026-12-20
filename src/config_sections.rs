@@ -46,8 +46,8 @@ pub struct ChappeSection {
     /// How long an offered pull request has no new push before the hand-over (default 14400;
     /// 0 adds no wait beyond the `offer_secs` grace).
     pub handover_after_secs: Option<i64>,
-    /// Also send the digest (what `/digest` serves, squeezed) to the owner this often, in
-    /// seconds (an hour to a week; the first one a period after the start). Unset: no digest.
+    /// Send one digest to the owner this often, in seconds (default 3600 for a webhook, 72000 for chappe, which takes one digest per 20 hours; an hour to a week).
+    /// It includes pull requests that reached the owner stage since the last successful digest.
     pub digest_secs: Option<i64>,
 }
 
@@ -59,14 +59,32 @@ pub struct WebhookSection {
     pub url_file: String,
     /// How long to leave a pull request alone after a hand-over notice.
     pub wait_secs: Option<i64>,
-    /// Also POST the plain-text digest (what `/digest` serves) this often, in seconds (an hour to
-    /// a week; the first one a period after the start). Unset: no digest.
+    /// POST one plain-text digest this often, in seconds (default 3600 for a webhook, 72000 for chappe, which takes one digest per 20 hours; an hour to a week). It
+    /// includes pull requests that reached the owner stage since the last successful digest.
     pub digest_secs: Option<i64>,
 }
 
+/// The `[owner_digest]` section. Without it nothing is collected or sent to the owner: a pull
+/// request that needs a person only gets the label.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerDigestSection {
+    /// Collect owner-stage pull requests and send the digest through the notifier (default off).
+    pub enabled: Option<bool>,
+    /// Reserved for the pinned-issue transport, a later slice; ignored with a warning.
+    pub issue: Option<u64>,
+    /// An extra push channel to the owner (default off); reserved, nothing uses it yet.
+    pub notify: Option<bool>,
+}
+
 /// Whether `secs` is a digest period: an hour to a week.
-pub(crate) fn digest_period_ok(secs: Option<i64>) -> bool {
-    secs.is_none_or(|s| (3_600..=604_800).contains(&s))
+pub(crate) fn digest_period_check(section: &str, secs: Option<i64>) -> Result<(), String> {
+    if secs.is_none_or(|s| (3_600..=604_800).contains(&s)) {
+        return Ok(());
+    }
+    Err(format!(
+        "the {section} section's digest_secs is from 3600 (an hour) to 604800 (a week)"
+    ))
 }
 
 /// The chappe project the digest comes from: that of the first repository named without a `*`.

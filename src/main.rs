@@ -355,6 +355,14 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
             return Err(());
         }
     };
+    if file
+        .owner_digest
+        .as_ref()
+        .is_some_and(|o| o.issue.is_some())
+    {
+        static WARN: std::sync::Once = std::sync::Once::new();
+        WARN.call_once(|| eprintln!("lineworker: owner_digest.issue is reserved: ignored"));
+    }
     if file.repositories.is_empty()
         && !file
             .forges
@@ -626,31 +634,39 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     if let Some(Err(e)) = lineworker::cache::global().map(|c| c.save()) {
         eprintln!("lineworker: {e}");
     }
-    let digest_every = match (&file.chappe, &file.webhook) {
-        (Some(c), _) => c.digest_secs,
-        (_, Some(w)) => w.digest_secs,
-        _ => None,
-    };
-    if let Some(every) = digest_every {
-        // The first digest comes a period after the start; a failed post is tried again next pass.
+    use lineworker::owner_digest as od;
+    if let Some(every) = od::every(&file) {
         static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
         let at = now();
         let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
         if last == 0 {
             LAST.store(at, std::sync::atomic::Ordering::Relaxed);
-        } else if lineworker::webhook::digest_due(every, last, at) {
-            let text = lineworker::stats::digest(at);
-            let sent = match (&chappe, &hook) {
-                (Some(c), _) => lineworker::config::digest_project(&file.repositories)
-                    .ok_or_else(|| "no repository without `*` names the project".to_string())
-                    .and_then(|project| c.digest(&project, &text))
-                    .map_err(|e| format!("chappe digest: {e}")),
-                (_, Some(h)) => h.digest(&text).map_err(|e| format!("webhook digest: {e}")),
-                _ => Ok(()),
-            };
-            match sent {
-                Ok(()) => LAST.store(at, std::sync::atomic::Ordering::Relaxed),
-                Err(e) => eprintln!("lineworker: {e}"),
+        } else if od::due(every, last, at) {
+            // chappe holds 500 characters: send what fits, the rest stays pending.
+            let limit = file.chappe.as_ref().map(|_| 500);
+            let entries = od::fit(od::snapshot(), limit.unwrap_or(usize::MAX));
+            if !entries.is_empty() {
+                let text = od::render_within(&entries, limit.unwrap_or(usize::MAX));
+                let sent = match (&chappe, &hook) {
+                    (Some(c), _) => lineworker::config::digest_project(&file.repositories)
+                        .ok_or_else(|| "no repository without `*` names the project".to_string())
+                        .and_then(|project| c.digest(&project, &text))
+                        .map_err(|e| format!("chappe digest: {e}")),
+                    (_, Some(h)) => h.digest(&text).map_err(|e| format!("webhook digest: {e}")),
+                    _ => Ok(()),
+                };
+                match sent {
+                    Ok(()) => {
+                        od::acknowledge(&entries);
+                        LAST.store(at, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        if od::rate_limited(&e) {
+                            LAST.store(at, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        eprintln!("lineworker: {e}");
+                    }
+                }
             }
         }
     }

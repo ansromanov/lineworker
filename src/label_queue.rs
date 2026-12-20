@@ -194,9 +194,9 @@ mod tests {
         assert_eq!(*number, 3);
         assert!(!label(writes), "{writes:?}");
         assert!(
-            writes.iter().any(
-                |w| matches!(w, Write::Label { label, .. } if label == "lineworker: needs a person")
-            ),
+            writes
+                .iter()
+                .any(|w| matches!(w, Write::Label { label, .. } if label == "needs-owner")),
             "{writes:?}"
         );
     }

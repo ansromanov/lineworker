@@ -225,12 +225,15 @@ offers to the project's developers (`chappe take`), and waits `offer_secs` (an h
 until a new push; a repair with a model runs before that. Even then it hands over only a pull
 request that has had no new push for `handover_after_secs` (four hours by default), since developer
 sessions often repair it later; a push starts the offer over. When chappe has no developer to offer
-it to and gives it to the owner, the hand-over follows after that quiet time without a second message. A hand-over to a person also sends one
-chappe message (reason `handed-over`, so it needs chappe 0.10.0 or later), and a red default branch is
-one message about the merge it followed, once per red period.
+it to and gives it to the owner, the hand-over follows after that quiet time without a second message. A red default branch is one message about the merge it followed, once per red period.
 For conflict and red handovers, the decision sequence is branch session, model repair after the
-session notice wait, then owner digest. Until digest collection is wired, the existing transport
-still sends its legacy per-pull-request hand-over notice to the owner.
+session notice wait, then the owner. A pull request that needs the owner gets the label
+`needs-owner` (the `label` setting) and nothing else is sent: the label is added while the pull
+request is handed over at its head and removed once it is not, read from the forge each pass. With
+`[owner_digest] enabled = true` owner-stage pull requests are also collected into one digest per
+`digest_secs` (3600 for a webhook, 72000 for chappe, which takes one digest per 20 hours and 500
+characters; entries that do not fit wait for the next digest). Pending entries live in process
+memory. `owner_digest.issue` and `owner_digest.notify` are reserved for a later slice.
 While lineworker changes a branch, its claim comment uses chappe's lock form
 (`<!-- agent-lock: claimed -->`); without chappe it is lineworker's own marker. A generic
 `[webhook]` notifier posts hand-overs as JSON instead (see

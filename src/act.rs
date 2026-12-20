@@ -8,8 +8,8 @@
 //! done and writes nothing more for the same head.
 //!
 //! Telling the author's working session goes through a [`Notifier`] (chappe), as a
-//! [`Write::Notice`] followed by the marked record that starts the wait; without a notifier
-//! nothing is told and lineworker acts alone.
+//! [`Write::Notice`] followed by the marked record that starts the wait. Owner-stage work becomes
+//! a [`Write::OwnerDigest`] entry for the pass-wide digest.
 //!
 //! lineworker never merges, approves, resolves a review thread, changes branch protection or
 //! force-pushes; no [`Write`] can express any of that.
@@ -47,6 +47,11 @@ pub enum Write {
         number: u64,
         label: String,
     },
+    /// Take `label` off the pull request (nothing happens when it is not there).
+    Unlabel {
+        number: u64,
+        label: String,
+    },
     Comment {
         number: u64,
         body: String,
@@ -74,6 +79,8 @@ pub enum Write {
         notice: Notice,
         required: bool,
     },
+    /// Add an owner-stage pull request to the next batched owner digest.
+    OwnerDigest(crate::owner_digest::Entry),
 }
 
 /// A comment on one line of the new side of a pull request's diff.
@@ -393,34 +400,28 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
         BeforeHandover::Offer => return offer(pr, class, &why, config, now),
     };
     let short = &pr.head[..pr.head.len().min(7)];
-    // One message: to whoever works on the branch now, or the owner when nobody does. A fork's
-    // branch is nobody's here, so the forge comment alone tells about it; an owner who got the
-    // offer is not told again.
-    let message = config
+    // Collect owner-stage work for one interval digest. A fork's branch is nobody's here, so the
+    // forge comment alone tells about it; an owner who got the offer is not told again.
+    let digest_entry = config
         .notify
         .as_ref()
-        .filter(|to| !quiet && !pr.from_fork(&to.repo))
-        .map(|to| Write::Notice {
-            number: pr.number,
-            notice: Notice {
-                project: to.project.clone(),
-                to: To::Branch(pr.head_branch.clone()),
-                pull: format!("{}#{}", to.repo, pr.number),
-                head: pr.head.clone(),
-                reason: Reason::HandedOver,
-                what: format!(
-                    "pull request #{} {:?} needs a person: {why}",
-                    pr.number,
-                    title_of(pr)
-                ),
-                why: format!(
-                    "lineworker gives up on it: it commented and is adding the label {:?}, and \
-                     will not write again about head {short}",
-                    config.label
-                ),
-                link: (!pr.url.is_empty()).then(|| pr.url.clone()),
-            },
-            required: false,
+        .filter(|to| config.owner_digest && !quiet && !pr.from_fork(&to.repo))
+        .map(|to| {
+            let session = if pr.author_session.is_some() {
+                "branch session wait expired"
+            } else if pr.history.notified_author_at.is_some() {
+                "previously notified branch session ended"
+            } else {
+                "no active branch session"
+            };
+            Write::OwnerDigest(crate::owner_digest::Entry {
+                repo: to.repo.clone(),
+                number: pr.number,
+                class: class.slug().to_string(),
+                session: session.to_string(),
+                repair: why.clone(),
+                link: pr.url.clone(),
+            })
         });
     let mut writes = vec![
         // The record first: a label the forge refuses must not keep the person from being told,
@@ -438,10 +439,9 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
             label: config.label.clone(),
         },
     ];
-    // After the record and before the label, so that a refused label does not keep the
-    // message back.
-    if let Some(m) = message {
-        writes.insert(1, m);
+    // The pass collects owner-stage entries and sends one interval digest.
+    if let Some(entry) = digest_entry {
+        writes.insert(1, entry);
     }
     writes
 }
@@ -536,10 +536,12 @@ pub fn after_refusal(
         Write::Queue { .. } => Class::NotQueued,
         Write::Rerun { .. } => Class::Red,
         Write::Label { .. }
+        | Write::Unlabel { .. }
         | Write::Comment { .. }
         | Write::Review { .. }
         | Write::ResolveThread { .. }
-        | Write::Notice { .. } => return None,
+        | Write::Notice { .. }
+        | Write::OwnerDigest(_) => return None,
     };
     Some(handoff(
         pr,
@@ -548,6 +550,23 @@ pub fn after_refusal(
         config,
         now,
     ))
+}
+
+/// Whether the pull request is with a person: stuck in a class it was handed over in at this head.
+fn with_owner(pr: &PullRequest, config: &Config) -> bool {
+    matches!(classify(pr, &config.rules), State::Stuck { class, .. } if handed_in(pr, class))
+}
+
+/// The write that brings the owner label in line with what the forge shows: added when the pull
+/// request is with a person and lacks it, removed when it has it and is not. No state is kept.
+pub fn owner_label_write(pr: &PullRequest, config: &Config) -> Option<Write> {
+    let has = pr.labels.contains(&config.label);
+    let (number, label) = (pr.number, config.label.clone());
+    match (with_owner(pr, config), has) {
+        (true, false) => Some(Write::Label { number, label }),
+        (false, true) => Some(Write::Unlabel { number, label }),
+        _ => None,
+    }
 }
 
 /// Whether lineworker already handed this head to a person while it was in `class`.
@@ -687,6 +706,7 @@ pub fn describe(write: &Write) -> String {
                 .join(", ")
         ),
         Write::Label { label, .. } => format!("add the label {label:?}"),
+        Write::Unlabel { label, .. } => format!("remove the label {label:?}"),
         Write::ResolveThread { .. } => "reply to and resolve a review thread".into(),
         Write::Review { comments, .. } => {
             format!("post a review with {} inline comment(s)", comments.len())
@@ -699,6 +719,9 @@ pub fn describe(write: &Write) -> String {
             To::Session(handle) => format!("tell its author's session {handle}"),
             To::Branch(branch) => format!("tell whoever works on {branch} (or the owner)"),
         },
+        Write::OwnerDigest(entry) => {
+            format!("add {}#{} to the owner digest", entry.repo, entry.number)
+        }
     }
 }
 

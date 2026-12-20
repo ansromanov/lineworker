@@ -84,7 +84,9 @@ pub fn requests(
         )],
         Write::Rerun { .. } => return Err("Gitea cannot rerun a job through its API".into()),
         Write::ResolveThread { .. } => return Err("Gitea has no review threads to resolve".into()),
-        Write::Notice { .. } => return Err(crate::github_write::NOT_A_FORGE_WRITE.into()),
+        Write::Notice { .. } | Write::OwnerDigest(_) | Write::Unlabel { .. } => {
+            return Err(crate::github_write::NOT_A_FORGE_WRITE.into());
+        }
         Write::Label {
             number,
             label: name,
@@ -126,6 +128,14 @@ impl Writer for Gitea {
                 Some(label_or_create(repo, label, &labels, &|path, body| {
                     self.post(path, body)
                 })?)
+            }
+            // Nothing to remove when the repository has no such label.
+            Write::Unlabel { number, label } => {
+                let labels = self.get_all(&format!("/repos/{repo}/labels?"))?;
+                return match label_id(&labels, label) {
+                    Some(id) => self.delete(&format!("/repos/{repo}/issues/{number}/labels/{id}")),
+                    None => Ok(()),
+                };
             }
             Write::Queue { head, .. } => {
                 let combined = self.get(&format!("/repos/{repo}/commits/{head}/status"))?;
@@ -255,14 +265,14 @@ mod tests {
     fn labels_and_comments_go_to_the_issue_and_reruns_are_refused() {
         let label = Write::Label {
             number: 12,
-            label: "lineworker: needs a person".into(),
+            label: "needs-owner".into(),
         };
         // Trimmed from `GET /repos/{repo}/labels`.
         let labels = [
             json!({"id": 3, "name": "bug"}),
-            json!({"id": 9, "name": "lineworker: needs a person"}),
+            json!({"id": 9, "name": "needs-owner"}),
         ];
-        let id = label_id(&labels, "lineworker: needs a person");
+        let id = label_id(&labels, "needs-owner");
         assert_eq!(id, Some(9));
         assert_eq!(
             requests("acme/shop", &label, id).unwrap()[0],
@@ -291,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_missing_label_is_created_then_added_by_its_id() {
-        let name = "lineworker: needs a person";
+        let name = "needs-owner";
         assert_eq!(
             create_label_request("acme/shop", name),
             (
@@ -326,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_label_the_token_may_not_create_is_a_problem_of_the_configuration() {
-        let name = "lineworker: needs a person";
+        let name = "needs-owner";
         let refused = |path: &str, _: &Value| -> Result<Value, String> {
             Err(format!(
                 "POST {path}: HTTP 403 token does not have the required scope"
@@ -335,7 +345,7 @@ mod tests {
         let error = label_or_create("acme/shop", name, &[], &refused).unwrap_err();
         assert!(
             error.starts_with(
-                "config: acme/shop has no label \"lineworker: needs a person\" and the token may \
+                "config: acme/shop has no label \"needs-owner\" and the token may \
                  not create it"
             ),
             "{error}"

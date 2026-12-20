@@ -270,6 +270,18 @@ fn shaped(n: &Notice, to: &str) -> Result<(String, String, String, Option<String
 /// plain text of [`crate::stats::digest`]: the counts of what is stuck and of open problems, and
 /// the line of the last 24 hours. The details stay on the stats page.
 pub fn squeeze_digest(text: &str) -> (String, String) {
+    if text.starts_with("lineworker owner digest\n") {
+        let text = text.trim();
+        let split = text
+            .char_indices()
+            .nth(300)
+            .map(|(index, _)| index)
+            .unwrap_or(text.len());
+        return (
+            shorten(&text[..split], 300),
+            shorten(text[split..].trim(), 200),
+        );
+    }
     let count = |tail: &str| {
         text.lines()
             .find(|l| l.ends_with(tail))
@@ -286,6 +298,38 @@ pub fn squeeze_digest(text: &str) -> (String, String) {
         .find(|l| l.starts_with("Last 24 h"))
         .unwrap_or("lineworker's periodic digest");
     (shorten(&what, 300), shorten(why, 200))
+}
+
+/// Keep every owner-stage entry in chappe's two notice fields, or reject the whole digest.
+pub fn owner_digest_fields(text: &str) -> Result<(String, String), String> {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count > 500 {
+        let links = text
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_whitespace().next())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "owner digest exceeds chappe's 300/200 character limits; not sent (entries: {links})"
+        ));
+    }
+    let split = text
+        .char_indices()
+        .nth(300)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    Ok((text[..split].to_string(), text[split..].to_string()))
+}
+
+/// Assemble the owner digest notice without shortening any PR entry.
+pub fn owner_digest_body(handle: &str, text: &str) -> Result<Value, String> {
+    let (what, why) = owner_digest_fields(text)?;
+    Ok(json!({
+        "handle": handle, "kind": "notice", "to": "owner",
+        "what": what, "why": why, "reason": "digest"
+    }))
 }
 
 /// The body of the digest notice: to the owner, reason `digest`, no pull and no head (chappe
@@ -344,11 +388,13 @@ impl<H: Http> Chappe<H> {
         )
     }
 
-    /// Sends the digest (the text of `/digest`) to the owner as a notice with the reason
-    /// `digest`, from the steward session of `project`. chappe takes one per bot per 20 hours
-    /// (`429`, code `steward-digest`): that is an error for the caller to report.
+    /// Sends a digest to the owner as a notice with the reason `digest`, from the steward session
+    /// of `project`. chappe takes one per bot per 20 hours (`429`, code `steward-digest`): that is
+    /// an error for the caller to report. An owner digest that exceeds the combined 500-character
+    /// limit is rejected before any request, so no pull request entries are silently omitted.
     pub fn digest(&self, project: &str, text: &str) -> Result<(), String> {
-        let mut body = digest_body(&self.steward(project)?, text);
+        let mut body = owner_digest_body("", text)?;
+        body["handle"] = json!(self.steward(project)?);
         let mut answer = self.call("POST", "/v1/messages", Some(&body))?;
         if matches!(answer.0, 404 | 410) {
             self.steward.set(None);

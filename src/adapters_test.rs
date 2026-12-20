@@ -22,7 +22,7 @@ const GOLDEN: &str = "src/testdata/adapters_golden.txt";
 /// A configuration shaped like a production one: a GitHub App discovering its installations,
 /// a Gitea forge whose repository queues through `gitea-mq`, chappe and a review bot.
 const PRODUCTION: &str = r#"
-label = "lineworker: needs a person"
+label = "needs-owner"
 review_bots = ["review-bot"]
 state = "checks"
 
@@ -144,7 +144,7 @@ fn a_production_like_configuration_keeps_its_decisions_and_plans() {
         assert!(config.queue_enabled);
         assert_eq!(config.queue_label, None);
         assert_eq!(config.rules.review_bots, ["review-bot"]);
-        assert_eq!(config.label, "lineworker: needs a person");
+        assert_eq!(config.label, "needs-owner");
         assert_eq!(config.merge_method, "squash");
         assert_eq!(config.author_wait_secs, 600);
     }

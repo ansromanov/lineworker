@@ -684,8 +684,8 @@ fn posted(notice: &Notice) -> Value {
 }
 
 #[test]
-fn the_two_hand_over_notices_chappe_refused_in_production_now_fit() {
-    // 603 and 602 characters in production: the notices of two real pull requests.
+fn owner_stage_handover_does_not_send_a_per_pull_notice() {
+    // Long real pull request titles still go only into the batched owner digest.
     let real = [
         (
             819,
@@ -709,20 +709,12 @@ fn the_two_hand_over_notices_chappe_refused_in_production_now_fit() {
             (number, secs),
             None,
         );
-        assert_eq!(notices.len(), 1, "{notices:?}");
-        assert_eq!(notices[0].to, To::Branch(branch.into()));
-        let body = posted(&notices[0]);
-        assert!(
-            counted(&body) <= NOTICE_LIMIT,
-            "#{number}: {} characters",
-            counted(&body)
-        );
-        assert_eq!(body["link"], json!(url));
+        assert!(notices.is_empty(), "#{number}: {notices:?}");
     }
 }
 
 #[test]
-fn planned_notices_for_a_long_title_and_branch_fit_chappes_limit_with_the_link() {
+fn a_long_handover_does_not_send_a_per_pull_chappe_notice() {
     let title = format!(
         "fix(ядро): \"{}\" — «долгий» заголовок",
         "очень длинный ".repeat(22)
@@ -737,17 +729,8 @@ fn planned_notices_for_a_long_title_and_branch_fit_chappes_limit_with_the_link()
             (7, 7200),
             author,
         );
-        assert!(!notices.is_empty());
-        for n in notices {
-            let body = posted(&n);
-            assert!(
-                counted(&body) <= NOTICE_LIMIT,
-                "{:?}: {} characters",
-                n.to,
-                counted(&body)
-            );
-            assert_eq!(body["link"], json!(url));
-        }
+        assert!(notices.iter().all(|n| n.reason != Reason::HandedOver));
+        assert_eq!(notices.len(), usize::from(author.is_some()));
     }
 }
 
@@ -855,6 +838,38 @@ fn the_digest_is_squeezed_to_one_line_and_cut_on_character_boundaries() {
 }
 
 #[test]
+fn an_owner_digest_keeps_its_entries_in_the_notice() {
+    let text = format!(
+        "lineworker owner digest\nacme/api#17 (red): branch session wait expired; model repair failed {} — https://example/17\nacme/web#23 (conflict): branch session wait expired; model repair unavailable {} — https://example/23",
+        "x".repeat(60),
+        "y".repeat(60)
+    );
+    let (what, why) = owner_digest_fields(&text).unwrap();
+
+    assert_eq!(format!("{what}{why}"), text);
+    assert!(what.chars().count() <= 300);
+    assert!(why.chars().count() <= 200);
+    assert!(what.contains("https://example/17"));
+    assert!(why.contains("https://example/23"));
+}
+
+#[test]
+fn an_oversized_owner_digest_is_rejected_before_any_request() {
+    let text = format!(
+        "lineworker owner digest\nacme/api#17 (red): {} — https://example/17\nacme/web#23 (conflict): repair failed — https://example/23",
+        "reason".repeat(80)
+    );
+    let fake = Fake::answering(&[]);
+
+    let error = Chappe::new(&fake).digest("shop", &text).unwrap_err();
+
+    assert!(error.contains("owner digest"));
+    assert!(error.contains("acme/api#17"));
+    assert!(error.contains("acme/web#23"));
+    assert!(fake.requests.borrow().is_empty());
+}
+
+#[test]
 fn the_digest_notice_goes_to_the_owner_with_no_pull_and_no_head() {
     let fake = Fake::answering(&[
         (201, json!({"handle": "h1"})),
@@ -880,4 +895,14 @@ fn a_second_digest_within_the_period_is_an_error_to_report() {
     ]);
     let e = Chappe::new(&fake).digest("shop", DIGEST).unwrap_err();
     assert!(e.contains("HTTP 429"), "{e}");
+}
+
+#[test]
+fn an_oversized_digest_error_names_an_entry_with_an_empty_link() {
+    let text = format!(
+        "lineworker owner digest\nacme/api#17 (red): {} — ",
+        "reason".repeat(120)
+    );
+    let error = owner_digest_fields(&text).unwrap_err();
+    assert!(error.contains("acme/api#17"), "{error}");
 }
