@@ -144,7 +144,7 @@ pub fn plan_with(
     let mut items = Vec::new();
     let mut classes: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     let mut stuck = Vec::new();
-    let owners = crate::pass_owner::rows(&snapshot, config);
+    let owners = crate::pass_owner::rows(&snapshot, config, notifier);
     let mut repairs_today = crate::repair_decide::repairs_today(&snapshot.pulls, now);
     let mut model_runs = crate::model_repair_decide::runs_today(&snapshot.pulls, now);
     // A usage limit is the account's: one recorded on any pull request, or seen by this process in another repository, holds every model run.
