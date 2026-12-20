@@ -151,6 +151,21 @@ fn model_repair_config(attempts_per_head: usize) -> RepairConfig {
     .unwrap()
 }
 
+fn model_repair_config_with_regeneration(attempts_per_head: usize) -> RepairConfig {
+    RepairSection {
+        regenerable: vec!["Cargo.lock".into()],
+        regenerate: vec!["cargo".into(), "generate-lockfile".into()],
+        fast_check: vec!["cargo".into(), "check".into()],
+        model: Some(crate::model_repair_decide::ModelRepairSection {
+            attempts_per_head: Some(attempts_per_head),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .config("acme/shop")
+    .unwrap()
+}
+
 struct Session(Option<String>, RefCell<Vec<Notice>>);
 
 impl Notifier for Session {
@@ -169,7 +184,7 @@ impl Notifier for Session {
 
 #[test]
 fn a_branch_session_gets_the_notice_then_model_repair_waits_for_its_window() {
-    let repair = model_repair_config(2);
+    let repair = model_repair_config_with_regeneration(2);
     let active = Session(Some("branch-session".into()), RefCell::default());
     let (exec, out) = pass_at(
         vec![conflict(5)],

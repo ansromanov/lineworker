@@ -222,7 +222,9 @@ pub fn plan_with(
             } else {
                 repair_decision(pr, Some(rc), &pr.history, live, now, &facts)
             };
-            if let (RepairDecision::Skip(Skip::Unfit), Some(mc)) = (no_model, &rc.model) {
+            if let (RepairDecision::Skip(Skip::Unfit | Skip::LiveSession), Some(mc)) =
+                (no_model, &rc.model)
+            {
                 match handover_target(
                     pr,
                     Class::Conflict,
