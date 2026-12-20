@@ -155,7 +155,7 @@ pub fn plan(
     // After a hand-off nothing more is written about this head while it stays in the same
     // class, not even a queue or a rerun; a new push or a new class starts over.
     if let State::Stuck { class, .. } = classify(pr, &config.rules)
-        && handed_in(pr, class)
+        && crate::owner_stage::handed_in(pr, class)
     {
         return vec![];
     }
@@ -347,7 +347,7 @@ fn queue_by_label(pr: &PullRequest, label: &str) -> Vec<Write> {
 /// One label and one comment, once per head.
 fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: Time) -> Vec<Write> {
     let (class, stuck) = stuck(pr, class, config, now);
-    if handed_in(pr, class) {
+    if crate::owner_stage::handed_in(pr, class) {
         return vec![];
     }
     let why = match why {
@@ -552,29 +552,16 @@ pub fn after_refusal(
     ))
 }
 
-/// Whether the pull request is with a person: stuck in a class it was handed over in at this head.
-fn with_owner(pr: &PullRequest, config: &Config) -> bool {
-    matches!(classify(pr, &config.rules), State::Stuck { class, .. } if handed_in(pr, class))
-}
-
 /// The write that brings the owner label in line with what the forge shows: added when the pull
 /// request is with a person and lacks it, removed when it has it and is not. No state is kept.
 pub fn owner_label_write(pr: &PullRequest, config: &Config) -> Option<Write> {
     let has = pr.labels.contains(&config.label);
     let (number, label) = (pr.number, config.label.clone());
-    match (with_owner(pr, config), has) {
+    match (crate::owner_stage::owner_stage(pr, config).is_some(), has) {
         (true, false) => Some(Write::Label { number, label }),
         (false, true) => Some(Write::Unlabel { number, label }),
         _ => None,
     }
-}
-
-/// Whether lineworker already handed this head to a person while it was in `class`.
-fn handed_in(pr: &PullRequest, class: Class) -> bool {
-    pr.history
-        .handed
-        .iter()
-        .any(|h| h.head == pr.head && h.class.as_deref().is_none_or(|c| c == class.slug()))
 }
 
 fn quoted(names: &[String]) -> String {

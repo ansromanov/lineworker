@@ -96,6 +96,73 @@ fn the_planner_finds_the_work_and_writes_nothing() {
 }
 
 #[test]
+fn a_fake_forge_populates_live_owner_rows_with_digest_off_and_clears_resolved_pulls() {
+    let repo_name = "acme/needs-owner-test";
+    let mut handed = conflict(7);
+    handed.history.handed.push(crate::model::Handed {
+        head: handed.head.clone(),
+        class: Some("conflict".into()),
+    });
+    let config = Config {
+        owner_digest: false,
+        ..Config::default()
+    };
+    plan_with(
+        &Repo(Snapshot {
+            repo: repo_name.into(),
+            default_branch: "main".into(),
+            pulls: vec![handed],
+            main: MainInput::default(),
+            can_queue: true,
+            warnings: vec![],
+        }),
+        None,
+        repo_name,
+        LATER,
+        &config,
+        true,
+        None,
+        Portfolio::Off,
+    )
+    .unwrap();
+    let owners = crate::stats::global()
+        .repo(repo_name)
+        .unwrap()
+        .owners
+        .clone();
+    assert_eq!(owners.len(), 1);
+    assert_eq!(owners[0].repo, repo_name);
+    assert_eq!(owners[0].number, 7);
+    assert!(owners[0].reason.contains("conflict"));
+
+    plan_with(
+        &Repo(Snapshot {
+            repo: repo_name.into(),
+            default_branch: "main".into(),
+            pulls: vec![green()],
+            main: MainInput::default(),
+            can_queue: true,
+            warnings: vec![],
+        }),
+        None,
+        repo_name,
+        LATER + 1,
+        &config,
+        true,
+        None,
+        Portfolio::Off,
+    )
+    .unwrap();
+    assert!(
+        crate::stats::global()
+            .repo(repo_name)
+            .unwrap()
+            .owners
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_dry_run_never_reaches_the_executor_or_the_store() {
     let (exec, store) = (Recording::default(), MemoryStore::default());
     let out = run(

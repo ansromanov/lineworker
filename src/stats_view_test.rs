@@ -510,3 +510,46 @@ fn the_digest_groups_what_is_stuck_by_repository_and_says_what_was_done() {
     );
     assert!(!text.contains("503"), "{text}");
 }
+
+#[test]
+fn needs_owner_section_renders_current_owner_rows() {
+    use crate::stats::OwnerRow;
+
+    let empty = super::owner_section(&[], 10_000);
+    assert!(empty.contains("<h2>Needs owner</h2>"));
+    assert!(empty.contains("nothing needs you"));
+
+    let one = vec![OwnerRow {
+        repo: "acme/app".into(),
+        number: 7,
+        title: "fix: & <title>".into(),
+        url: "https://github.com/acme/app/pull/7".into(),
+        class: "red".into(),
+        reason: "repair failed: <runner> & no branch session resolved it".into(),
+        since: 9_700,
+    }];
+    let rendered = super::owner_section(&one, 10_000);
+    assert!(rendered.contains("acme/app#7"));
+    assert!(rendered.contains("fix: &amp; &lt;title&gt;"));
+    assert!(rendered.contains("<td>red</td>"));
+    assert!(rendered.contains("repair failed: &lt;runner&gt; &amp; no branch session resolved it"));
+    assert!(rendered.contains("5 min"));
+    assert!(rendered.contains("href=\"https://github.com/acme/app/pull/7\""));
+
+    let several = vec![
+        one[0].clone(),
+        OwnerRow {
+            repo: "acme/other".into(),
+            number: 9,
+            title: "thread review".into(),
+            url: "https://github.com/acme/other/pull/9".into(),
+            class: "threads".into(),
+            reason: "no automatic fix".into(),
+            since: 9_000,
+        },
+    ];
+    let rendered = super::owner_section(&several, 10_000);
+    assert!(rendered.contains("acme/app#7"));
+    assert!(rendered.contains("acme/other#9"));
+    assert!(rendered.contains("16 min"));
+}

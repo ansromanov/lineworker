@@ -3,13 +3,49 @@
 //! here is a pure function of what the passes already recorded in [`crate::stats::Stats`].
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write as FmtWrite;
 
 use crate::act::{Write, describe};
 use crate::executor::{Done, Refused};
 use crate::model::Time;
 use crate::notify::{Sent, To};
-use crate::stats::{ActionRecord, PassRecord, PullRow, RepoStatus, esc, safe_link, short};
+use crate::stats::{
+    ActionRecord, OwnerRow, PassRecord, PullRow, RepoStatus, esc, safe_link, short,
+};
 use crate::time::{human, utc};
+
+/// Renders the live owner-stage snapshot. The caller supplies only rows from the last successful
+/// pass, so a resolved or moved pull request disappears with that pass.
+pub fn owner_section(owners: &[OwnerRow], now: Time) -> String {
+    let mut out = String::from("<h2>Needs owner</h2>");
+    if owners.is_empty() {
+        out.push_str("<p class=\"none\">nothing needs you</p>");
+        return out;
+    }
+    out.push_str(
+        "<table><thead><tr><th>pull request</th><th>title</th><th>class</th><th>why</th><th>waiting</th><th>link</th></tr></thead><tbody>",
+    );
+    for owner in owners {
+        let _ = write!(
+            out,
+            "<tr><td>{}#{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>",
+            esc(&owner.repo),
+            owner.number,
+            esc(&owner.title),
+            esc(&owner.class),
+            esc(&owner.reason),
+            esc(&human(now.saturating_sub(owner.since)))
+        );
+        if let Some(url) = safe_link(&owner.url) {
+            let _ = write!(out, "<a href=\"{}\">open</a>", esc(url));
+        } else {
+            out.push_str("unavailable");
+        }
+        out.push_str("</td></tr>");
+    }
+    out.push_str("</tbody></table>");
+    out
+}
 
 /// One distinct error of the passes.
 #[derive(Clone, Debug, PartialEq, Eq)]
