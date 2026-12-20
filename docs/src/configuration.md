@@ -136,7 +136,7 @@ this long, counted from the later of its head's commit and the offer; default 14
 week; 0 adds no wait beyond the `offer_secs` grace, as before). A claim on a repository chappe knows uses chappe's lock form,
 `<!-- agent-lock: claimed -->`.
 
-`[webhook]`: `url_file` (the URL, read from a file), optional `wait_secs`. Hand-overs only; see
+`[webhook]`: `url_file` (the URL, read from a file), optional `wait_secs`, optional `digest_secs` (an hour to a week: also POST the `/digest` text as `{"event": "lineworker.digest", "text": ...}` that often; the first one a period after the start). Hand-overs and the digest only; see
 [A generic webhook](design.md#a-generic-webhook). A claim keeps lineworker's own marker.
 
 ## Authentication

@@ -56,4 +56,7 @@ pub struct WebhookSection {
     pub url_file: String,
     /// How long to leave a pull request alone after a hand-over notice.
     pub wait_secs: Option<i64>,
+    /// Also POST the plain-text digest (what `/digest` serves) this often, in seconds (an hour to
+    /// a week; the first one a period after the start). Unset: no digest.
+    pub digest_secs: Option<i64>,
 }

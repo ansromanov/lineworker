@@ -1094,6 +1094,7 @@ of the two notifiers):
 [webhook]
 url_file = "/secrets/webhook-url"   # the URL often holds a secret: it is read from a file
 # wait_secs = 600
+# digest_secs = 86400   # also POST the /digest text once a day
 ```
 
 The body is `{event, repository, pull, head, reason, what, why, link, text}` (`text` is `what` and
