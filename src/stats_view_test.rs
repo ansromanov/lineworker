@@ -408,7 +408,7 @@ fn one_server_error_is_not_a_problem_until_it_repeats() {
 fn the_summary_counts_what_is_stuck_what_was_done_and_what_is_open() {
     let mut actions = VecDeque::new();
     for (outcome, what) in [
-        ("did", "hand it to a person"),
+        ("did", "add the label \"lineworker: needs a person\""),
         ("did", "queue it"),
         ("failed", "queue it"),
     ] {

@@ -176,9 +176,12 @@ pub fn summary(
             .filter(|a| now - a.at < 86_400 && a.outcome == outcome)
             .count()
     };
+    // The hand-over adds lineworker's label (the only label it adds); see `act::describe`.
     let handed = actions
         .iter()
-        .filter(|a| now - a.at < 86_400 && a.outcome == "did" && a.what.contains("hand"))
+        .filter(|a| {
+            now - a.at < 86_400 && a.outcome == "did" && a.what.starts_with("add the label")
+        })
         .count();
     let open_problems = problems.values().filter(|p| !transient(p)).count();
     let pass = match passes.back() {
@@ -213,7 +216,7 @@ pub fn summary(
         card("stuck now", stuck_value, by_class),
         card("last pass", pass, String::new()),
         card(
-            "last 24 h",
+            "last 24 h (of the last 200 actions)",
             format!("{} done", recent("did")),
             format!("{} failed, {handed} handed to a person", recent("failed")),
         ),
