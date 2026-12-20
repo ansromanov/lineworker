@@ -291,8 +291,11 @@ turned red, and the pull request its subject names, `(#N)`), to
 branch. chappe takes a notice once per pull request, commit and reason, so it is once per red
 period however often lineworker runs; a repeat is reported as "told before". When no commit
 from before the red is known or it names no pull request, nothing is sent and the report says
-why. Nor is anything sent for a red seen only from a failed scheduled run: lineworker reads only
-the latest scheduled run, so it does not know which merge came before the first failure. Without chappe the report alone says the default branch is red.
+why. A red seen only from a failed scheduled run is anchored by the last 20 scheduled runs: the red period
+starts at the first failed run after the last passing one, and the notice names the first merge
+after the commit that passing run ran on (one notice per red period, because chappe keeps one per
+head). When no passing run is in those 20, or its commit is not among the recent commits, nothing is
+sent and the report says why. Without chappe the report alone says the default branch is red.
 
 chappe does not let a steward address a role or a whole project (`@dev`, `project:`), so "a
 notice to the project's developers" reaches only whoever works on the default branch.

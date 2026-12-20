@@ -114,6 +114,11 @@ pub struct MainInput {
     /// The latest scheduled run of the default branch (a nightly build), if there is one:
     /// its time and its failure, `None` when it passed.
     pub scheduled: Option<(Time, Option<Failure>)>,
+    /// When the first failed scheduled run of the current streak finished, when a passing one
+    /// before it is in the history read; the streak does not move with each failing night.
+    pub scheduled_streak_since: Option<Time>,
+    /// The commit the last passing scheduled run ran on: the failure began after it.
+    pub scheduled_green_sha: Option<String>,
     pub commits: Vec<MainCommit>,
     /// The checks of the newest commit of the default branch.
     pub head_checks: Vec<crate::model::Check>,
@@ -192,7 +197,7 @@ pub fn assess(input: &MainInput, direct_pushes: &DirectPushRules) -> MainState {
         red = Some(RedMain {
             reason: RedReason::ScheduledRunFailed,
             failure: Some(failure.clone()),
-            since: *at,
+            since: input.scheduled_streak_since.unwrap_or(*at),
         });
     }
     // A red default branch that was declared fixed after the failure began is not red any

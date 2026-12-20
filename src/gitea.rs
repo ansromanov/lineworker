@@ -224,6 +224,8 @@ impl Forge for Gitea {
                 head_checks,
                 runs: vec![],
                 scheduled: None,
+                scheduled_streak_since: None,
+                scheduled_green_sha: None,
                 // The list has the files of each commit, so code is told from documentation.
                 commits: main_commits_with(&commits, merged_from_pull),
                 red_issue_closed_at: None,

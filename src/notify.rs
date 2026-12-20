@@ -204,21 +204,28 @@ pub fn main_red(
     to: &NotifyTo,
 ) -> Result<Notice, String> {
     let red = main.red.as_ref().ok_or("the default branch is not red")?;
-    // Only the latest scheduled run is known, not the first that failed: the commit before it
-    // may have come while the branch was already red, and blaming it would also say it again
-    // after every red night.
-    if red.reason == RedReason::ScheduledRunFailed {
-        return Err(
-            "a failed scheduled run does not say after which merge the default branch turned red"
-                .into(),
-        );
-    }
-    let commit = input
-        .commits
-        .iter()
-        .filter(|c| c.at <= red.since)
-        .max_by_key(|c| c.at)
-        .ok_or("no commit of the default branch is known from before it turned red")?;
+    // A failed scheduled run names the first commit after the last passing run: the history read
+    // anchors the red period, so it is the same commit (and one notice) on every red night.
+    let commit = if red.reason == RedReason::ScheduledRunFailed {
+        let green = input.scheduled_green_sha.as_deref().ok_or(
+            "a failed scheduled run does not say after which merge the default branch turned red: \
+             no passing scheduled run is in the history read",
+        )?;
+        let at = input.commits.iter().position(|c| c.sha == green).ok_or(
+            "the commit of the last passing scheduled run is not among the recent commits",
+        )?;
+        input
+            .commits
+            .get(at + 1)
+            .ok_or("no commit of the default branch came after the last passing scheduled run")?
+    } else {
+        input
+            .commits
+            .iter()
+            .filter(|c| c.at <= red.since)
+            .max_by_key(|c| c.at)
+            .ok_or("no commit of the default branch is known from before it turned red")?
+    };
     let short = &commit.sha[..commit.sha.len().min(7)];
     let number = pull_number(&commit.subject).ok_or(format!(
         "commit {short}, after which it turned red, names no pull request"
@@ -366,6 +373,32 @@ mod tests {
         };
         let error = main_red(&input, &main, "main", &to).unwrap_err();
         assert!(error.contains("scheduled run"), "{error}");
+    }
+
+    #[test]
+    fn a_failed_scheduled_run_names_the_first_merge_after_the_last_passing_one() {
+        let green = "1".repeat(40);
+        let input = MainInput {
+            scheduled: Some((T + 900, Some(failure("build", "boom")))),
+            scheduled_streak_since: Some(T),
+            scheduled_green_sha: Some(green.clone()),
+            commits: vec![
+                commit(&green, T - 200, "feat: a (#40)"),
+                commit(SHA, T - 100, "fix: b (#41)"),
+                commit(&"3".repeat(40), T + 50, "docs: c (#42)"),
+            ],
+            ..MainInput::default()
+        };
+        let main = assess(&input, &DirectPushRules::default());
+        // The red period starts at the first failed run, not at the latest one.
+        assert_eq!(main.red.as_ref().unwrap().since, T);
+        let to = crate::decide::NotifyTo {
+            project: "shop".into(),
+            repo: "acme/shop".into(),
+        };
+        let notice = main_red(&input, &main, "main", &to).unwrap();
+        assert_eq!(notice.pull, "acme/shop#41");
+        assert_eq!(notice.head, SHA);
     }
 
     #[test]

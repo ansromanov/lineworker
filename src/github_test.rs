@@ -322,6 +322,24 @@ fn a_cancelled_scheduled_run_says_nothing_about_main() {
 }
 
 #[test]
+fn the_streak_of_failed_scheduled_runs_starts_after_the_last_passing_one() {
+    let runs = json!({"workflow_runs": [
+        {"status": "completed", "conclusion": "failure", "updated_at": "2026-11-21T02:00:00Z", "head_sha": "c"},
+        {"status": "completed", "conclusion": "cancelled", "updated_at": "2026-11-20T03:00:00Z", "head_sha": "b"},
+        {"status": "completed", "conclusion": "failure", "updated_at": "2026-11-20T02:00:00Z", "head_sha": "b"},
+        {"status": "completed", "conclusion": "success", "updated_at": "2026-11-19T02:00:00Z", "head_sha": "a"}
+    ]});
+    let (since, green) = scheduled_streak(&runs);
+    assert_eq!(since, parse_rfc3339("2026-11-20T02:00:00Z"));
+    assert_eq!(green.as_deref(), Some("a"));
+    // No passing run in the history read: the start of the streak is unknown.
+    let all_red = json!({"workflow_runs": [
+        {"status": "completed", "conclusion": "failure", "updated_at": "2026-11-21T02:00:00Z", "head_sha": "c"}
+    ]});
+    assert_eq!(scheduled_streak(&all_red), (None, None));
+}
+
+#[test]
 fn only_the_end_of_a_long_log_is_kept() {
     let log = format!("{}{}", "a".repeat(100_000), "b".repeat(1000));
     let tail = read_tail(std::io::Cursor::new(log.as_bytes()), 1000).unwrap();
