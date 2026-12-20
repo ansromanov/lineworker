@@ -6,7 +6,7 @@ use crate::act::{Write, offer_repair};
 use crate::classify::Class;
 use crate::decide::{Action, Config, Decision, HandReason};
 use crate::model::{PullRequest, Time};
-use crate::model_repair_decide::{Case, FailedLog, ModelFacts, Portfolio, ThreadTask};
+use crate::model_repair_decide::{Case, FailedLog, ModelFacts, ModelSkip, Portfolio, ThreadTask};
 use crate::repair::Task;
 use crate::repair_coord::{Gate, Mode, coordinate};
 use crate::repair_decide::RepairConfig;
@@ -126,6 +126,14 @@ pub(crate) fn model_facts<'a>(
         blocked_until,
         gitea_unverified: rc.on_gitea && !rc.allow_gitea,
         portfolio,
+    }
+}
+
+/// Why a pull request goes to a person when the model repair did not take it.
+pub(crate) fn declined(skip: ModelSkip) -> HandReason {
+    match skip {
+        ModelSkip::Disabled => HandReason::RepairsOff,
+        _ => HandReason::ModelDeclined,
     }
 }
 

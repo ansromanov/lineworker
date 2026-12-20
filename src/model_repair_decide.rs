@@ -140,6 +140,10 @@ pub struct ModelRepairSection {
     pub allowed_paths: Option<Vec<String>>,
     /// Paths it may never touch; replaces [`DEFAULT_DENY`].
     pub deny_paths: Option<Vec<String>>,
+    /// Attempts of the repository in a row that pushed nothing before model repair is switched
+    /// off for it until a repair pushes or the owner resets it (default 3; 0: never). Counted
+    /// from the repair log, so it needs `[model] store_file`.
+    pub disable_after_failures: Option<usize>,
     /// What the model repairs (default `["conflict"]`; `"red"` adds failed checks, `"threads"` review-bot threads).
     pub cases: Option<Vec<Case>>,
 }
@@ -157,6 +161,7 @@ pub struct ModelRepairConfig {
     pub allowed_paths: Vec<String>,
     pub deny_paths: Vec<String>,
     pub cases: Vec<Case>,
+    pub disable_after_failures: usize,
     /// The `[model]` section: how the model is paid for and whose pull requests may use it.
     pub access: ModelSection,
 }
@@ -213,6 +218,7 @@ impl ModelRepairSection {
                 .clone()
                 .unwrap_or_else(|| DEFAULT_DENY.iter().map(|s| s.to_string()).collect()),
             cases,
+            disable_after_failures: self.disable_after_failures.unwrap_or(3),
             access: ModelSection::default(),
         })
     }
@@ -294,6 +300,8 @@ pub enum Portfolio {
     Left(usize),
     /// The store cannot be read: no model run starts (fail closed).
     Unreadable,
+    /// The circuit breaker: this repository's attempts pushed nothing too often in a row.
+    Disabled,
 }
 
 /// The portfolio of a `limit` given the runs the store counted in the last 24 hours (`used`).
@@ -330,6 +338,8 @@ pub enum ModelSkip {
     NotAChangeFailure,
     /// The store of the limit across repositories cannot be read: the run waits.
     StoreUnreadable,
+    /// The circuit breaker switched model repair off for this repository.
+    Disabled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,6 +388,9 @@ pub fn model_repair_decision(
     if !config.access.permits(&pr.author) {
         return skip(ModelSkip::NotPermitted);
     }
+    if repo.portfolio == Portfolio::Disabled {
+        return skip(ModelSkip::Disabled);
+    }
     let h = &pr.history;
     let from_head: Vec<_> = h
         .model_repairs
@@ -423,7 +436,7 @@ pub fn model_repair_decision(
     match repo.portfolio {
         Portfolio::Left(0) => skip(ModelSkip::DayBudgetSpent),
         Portfolio::Unreadable => skip(ModelSkip::StoreUnreadable),
-        Portfolio::Off | Portfolio::Left(_) => ModelDecision::Repair,
+        Portfolio::Off | Portfolio::Left(_) | Portfolio::Disabled => ModelDecision::Repair,
     }
 }
 

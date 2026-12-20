@@ -263,6 +263,7 @@ pub fn describe(decision: &Decision, since: Option<Time>, now: Time) -> String {
                 HandReason::LogUnreadable => "lineworker could not read the failed check's log",
                 HandReason::TooManyFailures => "too many failed checks to repair automatically",
                 HandReason::ModelDeclined => "the model repair did not take it",
+                HandReason::RepairsOff => "model repair is switched off for this repository",
             }
         ),
     }

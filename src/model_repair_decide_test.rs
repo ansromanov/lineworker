@@ -688,3 +688,25 @@ fn the_threads_of_a_prompt_are_the_open_threads_of_the_review_bots_and_bounded()
         .collect();
     assert_eq!(thread_tasks(&pr, &rules).len(), MAX_THREADS);
 }
+
+#[test]
+fn the_breaker_hands_a_pull_request_over_before_any_budget_is_looked_at() {
+    let f = ModelFacts {
+        portfolio: Portfolio::Disabled,
+        ..facts()
+    };
+    assert_eq!(
+        model_repair_decision(&conflict(), &config(), Case::Conflict, None, T, &f),
+        ModelDecision::Skip(ModelSkip::Disabled)
+    );
+}
+
+#[test]
+fn the_breaker_defaults_to_three_and_zero_is_allowed() {
+    assert_eq!(config().disable_after_failures, 3);
+    let off = ModelRepairSection {
+        disable_after_failures: Some(0),
+        ..ModelRepairSection::default()
+    };
+    assert_eq!(off.config("acme/shop").unwrap().disable_after_failures, 0);
+}

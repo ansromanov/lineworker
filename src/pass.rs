@@ -12,13 +12,14 @@ use crate::executor::{Done, Executor, Refused};
 use crate::forge::Forge;
 use crate::mainline::assess;
 use crate::model::{PullRequest, Time};
+use crate::model_budget::{limit_of, portfolio_of};
 use crate::model_repair_decide::{
     Case, ModelDecision, ModelSkip, Portfolio, failed_logs, model_repair_decision,
 };
 use crate::notify::{Notice, Notifier};
 use crate::pass_coord::{
-    Step, ThreadsPlan, claiming, is_thread_handoff, model_facts, plan_threads, repair_class, spend,
-    step, task_of, wants_model,
+    Step, ThreadsPlan, claiming, declined, is_thread_handoff, model_facts, plan_threads,
+    repair_class, spend, step, task_of, wants_model,
 };
 use crate::repair::{Report, Task};
 use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
@@ -83,26 +84,6 @@ pub fn plan(
 
 /// The store's key of a model run on any repository: the limit across repositories counts it.
 pub const PORTFOLIO_KEY: &str = "model_repair";
-
-/// `[model] repairs_per_day`, as the repair of a repository carries it.
-fn limit_of(repair: Option<&RepairConfig>) -> Option<usize> {
-    repair
-        .and_then(|r| r.model.as_ref())
-        .and_then(|m| m.access.repairs_per_day)
-}
-
-/// The limit across repositories of `repair`, and what is left of it in `store` at `now`.
-fn portfolio_of(repair: Option<&RepairConfig>, store: &dyn Store, now: Time) -> Portfolio {
-    let limit = limit_of(repair);
-    // The window of the markers' limits: within 24 hours, `now - at < DAY`.
-    let used = match limit {
-        Some(_) => store
-            .ready()
-            .and_then(|()| store.used(PORTFOLIO_KEY, now - 24 * 3600 + 1)),
-        None => Ok(0),
-    };
-    crate::model_repair_decide::portfolio(limit, used)
-}
 
 /// Logs the model repair attempt of `report` (which began at `began` and returned at `end`),
 /// counts it and keeps it for the page; what to add to the report line when the store could not
@@ -276,11 +257,11 @@ pub fn plan_with(
                         no_model = RepairDecision::Skip(Skip::DayBudgetSpent);
                     }
                     // The model did not take it: a person, told that the model is set up.
-                    ModelDecision::Skip(_) => {
+                    ModelDecision::Skip(skip) => {
                         no_model = RepairDecision::Skip(Skip::Off);
                         decision = Decision::HandToOwner {
                             class: Class::Conflict,
-                            why: HandReason::ModelDeclined,
+                            why: declined(skip),
                         };
                     }
                 }
@@ -383,10 +364,10 @@ pub fn plan_with(
                         why: HandReason::BudgetSpent,
                     };
                 }
-                ModelDecision::Skip(_) => {
+                ModelDecision::Skip(skip) => {
                     decision = Decision::HandToOwner {
                         class: Class::Red,
-                        why: HandReason::ModelDeclined,
+                        why: declined(skip),
                     };
                 }
             }
@@ -556,6 +537,8 @@ pub fn run_with(
     config: &Config,
     repair: Option<&RepairConfig>,
 ) -> Result<Outcome, String> {
+    let portfolio = portfolio_of(repair, store, now, repo);
+    crate::stats::global().set_breaker(repo, portfolio == Portfolio::Disabled);
     let planned = plan_with(
         forge,
         notifier,
@@ -564,7 +547,7 @@ pub fn run_with(
         config,
         executor.can_rerun(),
         repair,
-        portfolio_of(repair, store, now),
+        portfolio,
     )?;
     let limited = limit_of(repair).is_some();
     // A run the store could not record: no further limited model repair starts in this pass.

@@ -491,6 +491,21 @@ spent"; then `[model] repairs_per_day`, the same hand-off, see
 [A daily limit across repositories](#a-daily-limit-across-repositories)). A usage limit holds
 every model run (below).
 
+**The claim of a model repair and its circuit breaker (#209).** A repair claims the branch
+before the model starts only where `repair_coordination` is on, holds it for as long as the run
+lives (the model's `timeout_secs`, or the Job's deadline; no separate timeout) and always
+releases it. The release comment says the outcome: the commit pushed, or "nothing was pushed:
+`<outcome>`" with the label of the repair log (`failed`, `timed_out`, `check_failed`,
+`no_change`, ...). `[repository.repair.model] disable_after_failures` (default 3; 0: off)
+switches model repair off for a repository when its last N attempts in a row pushed nothing,
+counted from the repair log (an attempt that did not start, hit a usage limit or a refused
+credential, or lost its head to a push is passed over; a push or an answered thread ends the
+count), so it survives restarts and needs `[model] store_file`. The pull request is handed
+over with "model repair is switched off for this repository", and the stats page says it once per
+repository. It stays off until a repair pushes (none starts while it is off, so in effect) or
+the owner resets it: remove that repository's lines from `<store_file>.repairs.jsonl`, or set
+`disable_after_failures = 0`. Why the first attempts pushed nothing is not analysed here.
+
 **A daily limit across repositories.** `per_day` counts the markers on one repository's open
 pull requests, so every repository spends its own budget and a repair on a pull request that
 was closed since is forgotten. `[model] repairs_per_day` caps the model repairs (both cases)
@@ -505,6 +520,14 @@ repairs_per_day = 20                          # unset (the default): no such lim
 store_file = "/var/lib/lineworker/store.tsv"  # required with repairs_per_day
 ```
 
+- `tokens_per_day` and `cost_usd_per_day` (unset: no limit) cap what the runs spent instead of how
+  many there were (a red-checks repair with long logs costs many times a small conflict). Before
+  a model run is planned the pass reads the repair log of the last 24 hours
+  ([`model_budget`](../src/model_budget.rs)); at or above a limit the pull request is handed over
+  as "the repairs of the day are spent", like `repairs_per_day`. A run's spend is known only
+  when it returns, so **one run can overshoot the limit**; the next one does not start. A log
+  that cannot be read holds every model run (fail closed). Both need `store_file`; the stats
+  page shows the spend against them.
 - A model run is recorded in the store when the executor returns from it and it started: a
   pushed, a failed and an unresolved run all count, and so does one that stopped at a usage
   limit. A run left out for a configuration problem (a credential that cannot be read, a Job
@@ -1447,6 +1470,8 @@ auth = "api_key"                  # the default: ANTHROPIC_API_KEY, or the key i
 
 # Optional: model repairs across every repository within 24 hours, counted in a file.
 # repairs_per_day = 20
+# tokens_per_day = 2000000        # tokens the repair log shows for the last 24 hours
+# cost_usd_per_day = 5.0          # list-price dollars the models reported (needs store_file)
 # store_file = "/var/lib/lineworker/store.tsv"
 ```
 

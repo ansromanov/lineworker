@@ -37,6 +37,7 @@ pub mod markers;
 pub mod metrics;
 pub mod model;
 pub mod model_access;
+pub mod model_budget;
 pub mod model_prompt;
 pub mod model_repair;
 pub mod model_repair_decide;

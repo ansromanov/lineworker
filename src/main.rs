@@ -465,6 +465,10 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         lineworker::stats::global().load_repairs(logged);
     }
     lineworker::stats::global().set_repair_limit(model.and_then(|m| m.repairs_per_day));
+    lineworker::stats::global().set_spend_limits(
+        model.and_then(|m| m.tokens_per_day),
+        model.and_then(|m| m.cost_usd_per_day),
+    );
     // A store that cannot be read or written holds every model repair: said once per pass.
     if model.is_some_and(|m| m.repairs_per_day.is_some())
         && let Err(e) = store.ready()
