@@ -631,3 +631,26 @@ fn a_night_of_passes_tells_the_owner_once_and_hands_over_only_what_nobody_repair
         }
     );
 }
+
+#[test]
+fn a_red_check_beside_running_checks_waits_until_they_finish_but_not_forever() {
+    let mut pr = pull(T);
+    pr.queue = Queue::NotQueued;
+    pr.checks = vec![
+        check("test", CheckState::Failure, Some(T + 100)),
+        check("slow", CheckState::Pending, None),
+    ];
+    assert_eq!(
+        decide_now(&pr, &MainState::default(), T + 3 * 3600),
+        Decision::Nothing
+    );
+    assert!(!matches!(
+        decide_now(&pr, &MainState::default(), T + 7 * 3600),
+        Decision::Nothing
+    ));
+    pr.checks[1] = check("slow", CheckState::Success, Some(T + 900));
+    assert!(!matches!(
+        decide_now(&pr, &MainState::default(), T + 3 * 3600),
+        Decision::Nothing
+    ));
+}

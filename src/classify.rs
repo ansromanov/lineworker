@@ -172,13 +172,11 @@ pub fn classify(pr: &PullRequest, rules: &Rules) -> State {
             .unwrap_or(pr.head_pushed_at)
             .max(pr.head_pushed_at)
     };
-    // Checks still queued or running are not judged yet: a CI queue can be long, and a rerun or
-    // a late result may change the picture. Only a head whose required checks all finished is red.
-    if required.iter().any(|c| c.state == CheckState::Pending) {
-        return State::Moving;
-    }
     if required.iter().any(|c| c.state == CheckState::Failure) {
         return stuck(Class::Red, latest(&[CheckState::Failure]));
+    }
+    if required.iter().any(|c| c.state == CheckState::Pending) {
+        return State::Moving;
     }
     if pr.mergeable == Mergeable::Unknown {
         // The forge will say soon whether it merges cleanly; queueing now could be wasted.
@@ -390,25 +388,6 @@ mod tests {
         pr.queue = Queue::NotQueued;
         pr.mergeable = Mergeable::Unknown;
         assert_eq!(class_of(&pr), State::Moving);
-    }
-
-    #[test]
-    fn a_failure_beside_checks_still_running_is_moving_until_they_finish() {
-        let mut pr = pull(T);
-        pr.queue = Queue::NotQueued;
-        pr.checks = vec![
-            check("test", CheckState::Failure, Some(T + 400)),
-            check("slow", CheckState::Pending, None),
-        ];
-        assert_eq!(class_of(&pr), State::Moving);
-        pr.checks[1] = check("slow", CheckState::Success, Some(T + 900));
-        assert_eq!(
-            class_of(&pr),
-            State::Stuck {
-                class: Class::Red,
-                since: T + 400
-            }
-        );
     }
 
     #[test]

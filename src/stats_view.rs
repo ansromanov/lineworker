@@ -80,9 +80,10 @@ pub fn track(problems: &mut BTreeMap<String, Problem>, pass: &PassRecord, max: u
             .filter_map(|t| repo_error(t).map(|(repo, _)| repo))
             .collect();
         p.text = match (p.repos.len(), texts.first().and_then(|t| repo_error(t))) {
-            (n, Some((_, cause))) if n > 1 => {
-                format!("{cause} ({n} repositories, e.g. {})", example(&p.repos))
-            }
+            (n, Some((_, cause))) if n > 1 => short(
+                &format!("{cause} ({n} repositories, e.g. {})", example(&p.repos)),
+                300,
+            ),
             _ => short(texts[0], 300),
         };
         p.last = pass.at;
@@ -106,7 +107,8 @@ fn example(repos: &BTreeSet<String>) -> String {
 
 /// A server error seen in few passes: the next request may well have worked.
 fn transient(p: &Problem) -> bool {
-    p.passes < TRANSIENT_PASSES && p.text.contains("HTTP 5")
+    p.passes < TRANSIENT_PASSES && p.text.starts_with("HTTP 5")
+        || p.passes < TRANSIENT_PASSES && p.text.contains(": HTTP 5")
 }
 
 /// The errors of `current` that `previous` did not have (all of them without a previous pass).

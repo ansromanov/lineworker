@@ -76,8 +76,8 @@ newest commit of the default branch (reported only: one failed push run is no re
 
 Drafts, titles starting with `WIP:` or `Draft:`, and pull requests with a person's current
 "request changes" are skipped. A pull request is acted on after it has been in one class for a
-configured time (`quiet_secs` per repository, 10 minutes by default) with no new commit and no comment from its author. A head with a required check still queued or
-running is moving, even when another required check already failed: only finished checks make it red.
+configured time (`quiet_secs` per repository, 10 minutes by default) with no new commit and no comment from its author. A red check beside required checks still queued or
+running is not acted on until they finish, for at most 6 hours after the push.
 
 ### The default branch first
 
