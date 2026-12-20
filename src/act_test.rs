@@ -813,6 +813,21 @@ fn a_hand_over_adds_an_owner_digest_entry_instead_of_a_per_pull_notice() {
 }
 
 #[test]
+fn an_owner_digest_says_when_the_previously_notified_branch_session_ended() {
+    let config = notifying();
+    let mut pr = conflict();
+    pr.history.notified_author_at = Some(LATER - config.author_wait_secs);
+    let decision = decide(&pr, &Default::default(), LATER, &config);
+    let writes = plan(&pr, &decision, ALL, &config, LATER);
+
+    assert!(matches!(
+        writes.iter().find(|w| matches!(w, Write::OwnerDigest(_))),
+        Some(Write::OwnerDigest(entry))
+            if entry.session == "previously notified branch session ended"
+    ));
+}
+
+#[test]
 fn a_hand_over_does_not_send_a_per_pull_owner_notice() {
     let mut bus = Bus::with(Ok(None), Sent::Owner);
     bus.refuse = Some("chappe: HTTP 503".into());

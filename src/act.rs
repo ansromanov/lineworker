@@ -404,6 +404,8 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
         .map(|to| {
             let session = if pr.author_session.is_some() {
                 "branch session wait expired"
+            } else if pr.history.notified_author_at.is_some() {
+                "previously notified branch session ended"
             } else {
                 "no active branch session"
             };
