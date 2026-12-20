@@ -839,13 +839,34 @@ fn the_digest_is_squeezed_to_one_line_and_cut_on_character_boundaries() {
 
 #[test]
 fn an_owner_digest_keeps_its_entries_in_the_notice() {
-    let text = "lineworker owner digest\nacme/api#17 (red): branch session wait expired; model repair failed — https://example/17";
-    let (what, why) = squeeze_digest(text);
+    let text = format!(
+        "lineworker owner digest\nacme/api#17 (red): branch session wait expired; model repair failed {} — https://example/17\nacme/web#23 (conflict): branch session wait expired; model repair unavailable {} — https://example/23",
+        "x".repeat(60),
+        "y".repeat(60)
+    );
+    let (what, why) = owner_digest_fields(&text).unwrap();
 
-    let delivered = format!("{what} {why}");
-    assert!(delivered.contains("lineworker owner digest"));
-    assert!(delivered.contains("acme/api#17 (red)"));
-    assert!(delivered.contains("https://example/17"));
+    assert_eq!(format!("{what}{why}"), text);
+    assert!(what.chars().count() <= 300);
+    assert!(why.chars().count() <= 200);
+    assert!(what.contains("https://example/17"));
+    assert!(why.contains("https://example/23"));
+}
+
+#[test]
+fn an_oversized_owner_digest_is_rejected_before_any_request() {
+    let text = format!(
+        "lineworker owner digest\nacme/api#17 (red): {} — https://example/17\nacme/web#23 (conflict): repair failed — https://example/23",
+        "reason".repeat(80)
+    );
+    let fake = Fake::answering(&[]);
+
+    let error = Chappe::new(&fake).digest("shop", &text).unwrap_err();
+
+    assert!(error.contains("owner digest"));
+    assert!(error.contains("https://example/17"));
+    assert!(error.contains("https://example/23"));
+    assert!(fake.requests.borrow().is_empty());
 }
 
 #[test]

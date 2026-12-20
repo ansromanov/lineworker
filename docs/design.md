@@ -294,8 +294,9 @@ digest per interval. Each entry names the repository, pull request, class, sessi
 outcome and link. `digest_secs` defaults to 3600 seconds. Entries are deduplicated by repository
 and pull request, and remain in process memory until delivery succeeds; a restart loses them.
 Chappe accepts one digest per bot every 20 hours, so its transport cannot deliver the hourly
-default. Chappe also limits notice fields to 300 and 200 characters; long digests are truncated.
-The webhook accepts the full plain-text digest.
+default. Chappe's notice fields hold 300 and 200 characters; an owner digest that exceeds their
+combined limit is rejected before a request, and all queued entries stay pending for retry. The
+webhook accepts the full plain-text digest.
 
 A red default branch is one message, not one per pull request: a notice with the reason
 `main-red` about the merge it went red after (the commit the default branch was at when it
@@ -1212,8 +1213,9 @@ url_file = "/secrets/webhook-url"   # the URL often holds a secret: it is read f
 
 `[chappe] digest_secs` sends owner-stage entries as a notice with reason `digest`, no pull and no
 head. Empty intervals send no owner message. Chappe's daily limit is one per bot every 20 hours;
-a refusal is printed and retried on the next pass. Chappe's notice fields allow 300 and 200
-characters, so long owner digests are truncated.
+a refusal is printed and retried on the next pass. Its notice fields allow 300 and 200 characters.
+An oversized digest is rejected before any Chappe request, with every entry link included in the
+error, and the pending queue is retained for retry; use the webhook when a larger digest is needed.
 
 The body is `{event, repository, pull, head, reason, what, why, link, text}` (`text` is `what` and
 `why` joined, ready for a chat). It sends only **hand-overs**: they already carry one marker
