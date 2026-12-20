@@ -23,9 +23,13 @@ def is_test(path: Path) -> bool:
     )
 
 
+def count_lines(data: bytes) -> int:
+    """Count lines by \\n only, plus a trailing line without a newline."""
+    return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
 def line_count(path: Path) -> int:
-    with path.open(encoding="utf-8") as source:
-        return sum(1 for _ in source)
+    return count_lines(path.read_bytes())
 
 
 def production_files() -> list[Path]:
@@ -74,21 +78,32 @@ def git_output(*args: str) -> str:
     ).stdout
 
 
-def changed_files(base_ref: str) -> set[str]:
-    return set(git_output("diff", "--name-only", f"{base_ref}...HEAD").splitlines())
+def merge_base(base_ref: str) -> str:
+    return git_output("merge-base", base_ref, "HEAD").strip()
 
 
-def base_line_counts(base_ref: str, names: set[str]) -> dict[str, int]:
+def changed_files(base: str) -> dict[str, str]:
+    """Map each changed path to its path at `base` (differs for renames)."""
+    tokens = git_output("diff", "--name-status", "-M", "-z", f"{base}...HEAD").split("\0")
+    changed: dict[str, str] = {}
+    i = 0
+    while i + 1 < len(tokens):
+        status = tokens[i]
+        if status.startswith(("R", "C")):
+            changed[tokens[i + 2]] = tokens[i + 1]
+            i += 3
+        else:
+            changed[tokens[i + 1]] = tokens[i + 1]
+            i += 2
+    return changed
+
+
+def base_line_counts(base: str, paths: dict[str, str]) -> dict[str, int]:
     counts = {}
-    for name in names:
-        result = subprocess.run(
-            ["git", "show", f"{base_ref}:{name}"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
+    for name, old_name in paths.items():
+        result = subprocess.run(["git", "show", f"{base}:{old_name}"], capture_output=True)
         if result.returncode == 0:
-            counts[name] = len(result.stdout.splitlines())
+            counts[name] = count_lines(result.stdout)
     return counts
 
 
@@ -111,9 +126,10 @@ def main() -> int:
     files = production_files()
     current = {path.as_posix(): line_count(path) for path in files}
     if args.changed_from:
-        changed = changed_files(args.changed_from)
-        relevant = changed & current.keys()
-        base = base_line_counts(args.changed_from, relevant)
+        base_commit = merge_base(args.changed_from)
+        paths = changed_files(base_commit)
+        changed = set(paths)
+        base = base_line_counts(base_commit, {n: p for n, p in paths.items() if n in current})
     else:
         changed = None
         base = {}
