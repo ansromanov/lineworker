@@ -287,6 +287,12 @@ limit sends a hand-over to `owner` (naming the branch); every other notice (`che
 `not-merging`, `review-threads`, `main-red`) is not sent, since chappe takes `owner` for a
 hand-over only, and the report says so ("failed to tell ...").
 
+For conflicts and red checks, the handover decision orders a live branch session first, then a
+model repair after the session notice wait, then an `OwnerDigest` target after repair attempts
+are spent. The pass and notifier interfaces do not yet collect those targets into one owner digest,
+so the existing transport still sends its legacy per-pull-request `handed-over` notice to the
+owner. Batching remains unbuilt.
+
 A red default branch is one message, not one per pull request: a notice with the reason
 `main-red` about the merge it went red after (the commit the default branch was at when it
 turned red, and the pull request its subject names, `(#N)`), to

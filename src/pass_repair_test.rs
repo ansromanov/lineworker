@@ -12,7 +12,7 @@ use crate::forge::Snapshot;
 use crate::mainline::MainInput;
 use crate::model::tests::pull;
 use crate::model::{Mergeable, Repair};
-use crate::notify::Sent;
+use crate::notify::{Notice, Notifier, Reason, Sent, To};
 use crate::repair::{Report, Task};
 use crate::repair_decide::{RepairConfig, RepairSection};
 use crate::store::MemoryStore;
@@ -74,8 +74,11 @@ impl Executor for Recording {
     fn can_rerun(&self) -> bool {
         true
     }
-    fn notice(&self, _notice: &crate::notify::Notice) -> Result<Sent, String> {
-        Ok(Sent::Nobody)
+    fn notice(&self, notice: &Notice) -> Result<Sent, String> {
+        Ok(match notice.to {
+            To::Session(_) => Sent::Session,
+            To::Branch(_) => Sent::Developers,
+        })
     }
     fn repair(&self, _repo: &str, task: &Task, _now: Time) -> Result<Report, String> {
         self.repairs.borrow_mut().push(task.clone());
@@ -102,6 +105,16 @@ fn pass_with(
     repair: Option<&RepairConfig>,
     notifier: Option<&dyn Notifier>,
 ) -> (Recording, Outcome) {
+    pass_at(pulls, apply, repair, notifier, LATER)
+}
+
+fn pass_at(
+    pulls: Vec<PullRequest>,
+    apply: bool,
+    repair: Option<&RepairConfig>,
+    notifier: Option<&dyn Notifier>,
+    now: Time,
+) -> (Recording, Outcome) {
     let exec = Recording::default();
     let mut config = Config::default();
     if notifier.is_some() {
@@ -117,12 +130,120 @@ fn pass_with(
         &MemoryStore::default(),
         apply,
         "acme/shop",
-        LATER,
+        now,
         &config,
         repair,
     )
     .unwrap();
     (exec, out)
+}
+
+fn model_repair_config(attempts_per_head: usize) -> RepairConfig {
+    RepairSection {
+        fast_check: vec!["cargo".into(), "check".into()],
+        model: Some(crate::model_repair_decide::ModelRepairSection {
+            attempts_per_head: Some(attempts_per_head),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .config("acme/shop")
+    .unwrap()
+}
+
+struct Session(Option<String>, RefCell<Vec<Notice>>);
+
+impl Notifier for Session {
+    fn working_session(&self, _project: &str, _branch: &str) -> Result<Option<String>, String> {
+        Ok(self.0.clone())
+    }
+    fn notice(&self, notice: &Notice) -> Result<Sent, String> {
+        self.1.borrow_mut().push(notice.clone());
+        Ok(if self.0.is_some() {
+            Sent::Session
+        } else {
+            Sent::Nobody
+        })
+    }
+}
+
+#[test]
+fn a_branch_session_gets_the_notice_then_model_repair_waits_for_its_window() {
+    let repair = model_repair_config(2);
+    let active = Session(Some("branch-session".into()), RefCell::default());
+    let (exec, out) = pass_at(
+        vec![conflict(5)],
+        false,
+        Some(&repair),
+        Some(&active),
+        LATER,
+    );
+    assert!(exec.repairs.borrow().is_empty());
+    assert!(
+        out.report.contains("would tell its author's session"),
+        "{}",
+        out.report
+    );
+
+    let mut pr = conflict(5);
+    pr.author_session = Some("branch-session".into());
+    pr.history.notified_author_at = Some(LATER);
+    let (exec, _) = pass_at(
+        vec![pr.clone()],
+        false,
+        Some(&repair),
+        Some(&active),
+        LATER + 599,
+    );
+    assert!(exec.repairs.borrow().is_empty());
+    assert!(exec.writes.borrow().is_empty());
+
+    pr.history
+        .model_repairs
+        .push(crate::model::ModelRepairRecord {
+            at: LATER - 300,
+            from_head: pr.head.clone(),
+            pushed_head: None,
+            why: None,
+            until: None,
+        });
+    let (exec, out) = pass_at(vec![pr], false, Some(&repair), Some(&active), LATER + 601);
+    assert!(exec.repairs.borrow().is_empty());
+    assert!(
+        out.report
+            .contains("would repair the conflict with a model"),
+        "{}",
+        out.report
+    );
+}
+
+#[test]
+fn spent_model_attempts_keep_the_legacy_notice_until_digest_batching() {
+    let repair = model_repair_config(1);
+    let mut pr = conflict(5);
+    pr.history.notified_author_at = Some(LATER - 600);
+    pr.history
+        .model_repairs
+        .push(crate::model::ModelRepairRecord {
+            at: LATER - 300,
+            from_head: pr.head.clone(),
+            pushed_head: None,
+            why: None,
+            until: None,
+        });
+    let idle = Session(None, RefCell::default());
+    let (exec, _) = pass_at(vec![pr], true, Some(&repair), Some(&idle), LATER);
+    assert!(exec.repairs.borrow().is_empty());
+    let writes = exec.writes.borrow();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].iter().any(|w| matches!(
+        w,
+        Write::Comment { body, .. } if body.contains("did not fix it")
+    )));
+    assert!(writes[0].iter().any(|w| matches!(
+        w,
+        Write::Notice { notice, .. } if notice.reason == Reason::HandedOver
+    )));
 }
 
 #[test]

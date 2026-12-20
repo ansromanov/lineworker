@@ -10,6 +10,7 @@ use crate::classify::Class;
 use crate::decide::{Action, Config, Decision, HandReason, decide};
 use crate::executor::{Done, Executor, Refused};
 use crate::forge::Forge;
+use crate::handover::{Target as HandoverTarget, target_for as handover_target};
 use crate::mainline::assess;
 use crate::model::{PullRequest, Time};
 use crate::model_budget::{limit_of, portfolio_of};
@@ -21,6 +22,7 @@ use crate::pass_coord::{
     Step, ThreadsPlan, claiming, declined, is_thread_handoff, model_facts, plan_threads,
     repair_class, spend, step, task_of, wants_model,
 };
+pub use crate::pass_report::action_of;
 use crate::repair::{Report, Task};
 use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
 use crate::scan;
@@ -161,7 +163,7 @@ pub fn plan_with(
     for pr in &snapshot.pulls {
         let mut decision = decide(pr, &main, now, config);
         *classes.entry(decision.class_label()).or_insert(0) += 1;
-        stuck.extend(stuck_row(pr, &decision, config));
+        stuck.extend(crate::pass_report::stuck_row(pr, &decision, config));
         let mut told = None;
         let mut down = None;
         // Asked only about a pull request lineworker would write about by itself.
@@ -221,49 +223,70 @@ pub fn plan_with(
                 repair_decision(pr, Some(rc), &pr.history, live, now, &facts)
             };
             if let (RepairDecision::Skip(Skip::Unfit), Some(mc)) = (no_model, &rc.model) {
-                let facts = model_facts(&snapshot, rc, model_runs, blocked, portfolio);
-                match model_repair_decision(pr, mc, Case::Conflict, live, now, &facts) {
-                    ModelDecision::Repair => {
-                        match step(pr, Class::Conflict, config, down.is_some(), now) {
-                            Step::Hold => continue,
-                            Step::Offer(writes) => {
-                                items.push(Item::Pull {
+                match handover_target(
+                    pr,
+                    Class::Conflict,
+                    now,
+                    live.is_some(),
+                    config.author_wait_secs,
+                    mc.attempts_per_head,
+                ) {
+                    HandoverTarget::BranchSession | HandoverTarget::WaitForSession => continue,
+                    HandoverTarget::OwnerDigest => {
+                        no_model = RepairDecision::Skip(Skip::AttemptsSpent);
+                    }
+                    HandoverTarget::ModelRepair => {
+                        let facts = model_facts(&snapshot, rc, model_runs, blocked, portfolio);
+                        // The handover gate already waited out the session notice window.
+                        match model_repair_decision(pr, mc, Case::Conflict, None, now, &facts) {
+                            ModelDecision::Repair => {
+                                match step(pr, Class::Conflict, config, down.is_some(), now) {
+                                    Step::Hold => continue,
+                                    Step::Offer(writes) => {
+                                        items.push(Item::Pull {
+                                            pr: Box::new(pr.clone()),
+                                            writes,
+                                        });
+                                        continue;
+                                    }
+                                    Step::Go => {}
+                                }
+                                model_runs += 1;
+                                spend(&mut portfolio);
+                                items.push(Item::ModelRepair {
                                     pr: Box::new(pr.clone()),
-                                    writes,
+                                    task: claiming(task(), config),
                                 });
                                 continue;
                             }
-                            Step::Go => {}
+                            // Pushed and the forge has not caught up, or waiting for a usage limit's
+                            // reset or a readable store: nothing to write now.
+                            ModelDecision::Skip(
+                                ModelSkip::AlreadyPushed
+                                | ModelSkip::UsageLimit(_)
+                                | ModelSkip::StoreUnreadable,
+                            ) => {
+                                continue;
+                            }
+                            ModelDecision::Skip(
+                                ModelSkip::Unresolved | ModelSkip::AttemptsSpent,
+                            ) => {}
+                            ModelDecision::Skip(
+                                ModelSkip::PullBudgetSpent | ModelSkip::DayBudgetSpent,
+                            ) => {
+                                no_model = RepairDecision::Skip(Skip::DayBudgetSpent);
+                            }
+                            // The model did not take it: a person, told that the model is set up.
+                            ModelDecision::Skip(skip) => {
+                                no_model = RepairDecision::Skip(Skip::Off);
+                                decision = Decision::HandToOwner {
+                                    class: Class::Conflict,
+                                    why: declined(skip),
+                                };
+                            }
                         }
-                        model_runs += 1;
-                        spend(&mut portfolio);
-                        items.push(Item::ModelRepair {
-                            pr: Box::new(pr.clone()),
-                            task: claiming(task(), config),
-                        });
-                        continue;
                     }
-                    // Pushed and the forge has not caught up, or waiting for a usage limit's
-                    // reset or a readable store: nothing to write now.
-                    ModelDecision::Skip(
-                        ModelSkip::AlreadyPushed
-                        | ModelSkip::UsageLimit(_)
-                        | ModelSkip::StoreUnreadable,
-                    ) => {
-                        continue;
-                    }
-                    ModelDecision::Skip(ModelSkip::Unresolved | ModelSkip::AttemptsSpent) => {}
-                    ModelDecision::Skip(ModelSkip::PullBudgetSpent | ModelSkip::DayBudgetSpent) => {
-                        no_model = RepairDecision::Skip(Skip::DayBudgetSpent);
-                    }
-                    // The model did not take it: a person, told that the model is set up.
-                    ModelDecision::Skip(skip) => {
-                        no_model = RepairDecision::Skip(Skip::Off);
-                        decision = Decision::HandToOwner {
-                            class: Class::Conflict,
-                            why: declined(skip),
-                        };
-                    }
+                    HandoverTarget::NotApplicable => {}
                 }
             }
             match no_model {
@@ -299,77 +322,99 @@ pub fn plan_with(
             && let Some(mc) = &rc.model
             && decision == Decision::Act(Action::RepairFailure { class: Class::Red })
         {
-            let facts = model_facts(&snapshot, rc, model_runs, blocked, portfolio);
             let live = pr.author_session.as_deref();
-            match model_repair_decision(pr, mc, Case::RedChecks, live, now, &facts) {
-                // The logs are read only for a head the model may repair; without them it
-                // goes to a person, told why.
-                ModelDecision::Repair => {
-                    match step(pr, Class::Red, config, down.is_some(), now) {
-                        Step::Hold => continue,
-                        Step::Offer(writes) => {
-                            items.push(Item::Pull {
-                                pr: Box::new(pr.clone()),
-                                writes,
-                            });
-                            continue;
-                        }
-                        Step::Go => {}
-                    }
-                    match failed_logs(pr, |c| forge.check_log(&snapshot.repo, c)) {
-                        Ok(logs) => {
-                            model_runs += 1;
-                            spend(&mut portfolio);
-                            items.push(Item::ModelRepair {
-                                pr: Box::new(pr.clone()),
-                                task: claiming(
-                                    task_of(
-                                        &snapshot,
-                                        pr,
-                                        config,
-                                        rc,
-                                        Case::RedChecks,
-                                        logs,
-                                        vec![],
-                                    ),
-                                    config,
-                                ),
-                            });
-                            continue;
-                        }
-                        Err(problem) => {
-                            decision = Decision::HandToOwner {
-                                class: Class::Red,
-                                why: problem.hand_reason(),
-                            };
-                        }
-                    }
-                }
-                ModelDecision::Skip(
-                    ModelSkip::AlreadyPushed
-                    | ModelSkip::UsageLimit(_)
-                    | ModelSkip::StoreUnreadable,
-                ) => {
-                    continue;
-                }
-                ModelDecision::Skip(ModelSkip::Unresolved | ModelSkip::AttemptsSpent) => {
+            match handover_target(
+                pr,
+                Class::Red,
+                now,
+                live.is_some(),
+                config.author_wait_secs,
+                mc.attempts_per_head,
+            ) {
+                HandoverTarget::BranchSession | HandoverTarget::WaitForSession => continue,
+                HandoverTarget::OwnerDigest => {
                     decision = Decision::HandToOwner {
                         class: Class::Red,
                         why: HandReason::RepairFailed,
                     };
                 }
-                ModelDecision::Skip(ModelSkip::PullBudgetSpent | ModelSkip::DayBudgetSpent) => {
-                    decision = Decision::HandToOwner {
-                        class: Class::Red,
-                        why: HandReason::BudgetSpent,
-                    };
+                HandoverTarget::ModelRepair => {
+                    let facts = model_facts(&snapshot, rc, model_runs, blocked, portfolio);
+                    // The handover gate already waited out the session notice window.
+                    match model_repair_decision(pr, mc, Case::RedChecks, None, now, &facts) {
+                        // The logs are read only for a head the model may repair; without them it
+                        // goes to a person, told why.
+                        ModelDecision::Repair => {
+                            match step(pr, Class::Red, config, down.is_some(), now) {
+                                Step::Hold => continue,
+                                Step::Offer(writes) => {
+                                    items.push(Item::Pull {
+                                        pr: Box::new(pr.clone()),
+                                        writes,
+                                    });
+                                    continue;
+                                }
+                                Step::Go => {}
+                            }
+                            match failed_logs(pr, |c| forge.check_log(&snapshot.repo, c)) {
+                                Ok(logs) => {
+                                    model_runs += 1;
+                                    spend(&mut portfolio);
+                                    items.push(Item::ModelRepair {
+                                        pr: Box::new(pr.clone()),
+                                        task: claiming(
+                                            task_of(
+                                                &snapshot,
+                                                pr,
+                                                config,
+                                                rc,
+                                                Case::RedChecks,
+                                                logs,
+                                                vec![],
+                                            ),
+                                            config,
+                                        ),
+                                    });
+                                    continue;
+                                }
+                                Err(problem) => {
+                                    decision = Decision::HandToOwner {
+                                        class: Class::Red,
+                                        why: problem.hand_reason(),
+                                    };
+                                }
+                            }
+                        }
+                        ModelDecision::Skip(
+                            ModelSkip::AlreadyPushed
+                            | ModelSkip::UsageLimit(_)
+                            | ModelSkip::StoreUnreadable,
+                        ) => {
+                            continue;
+                        }
+                        ModelDecision::Skip(ModelSkip::Unresolved | ModelSkip::AttemptsSpent) => {
+                            decision = Decision::HandToOwner {
+                                class: Class::Red,
+                                why: HandReason::RepairFailed,
+                            };
+                        }
+                        ModelDecision::Skip(
+                            ModelSkip::PullBudgetSpent | ModelSkip::DayBudgetSpent,
+                        ) => {
+                            decision = Decision::HandToOwner {
+                                class: Class::Red,
+                                why: HandReason::BudgetSpent,
+                            };
+                        }
+                        ModelDecision::Skip(skip) => {
+                            decision = Decision::HandToOwner {
+                                class: Class::Red,
+                                why: declined(skip),
+                            };
+                        }
+                    }
                 }
-                ModelDecision::Skip(skip) => {
-                    decision = Decision::HandToOwner {
-                        class: Class::Red,
-                        why: declined(skip),
-                    };
-                }
+                HandoverTarget::NotApplicable => {}
             }
         }
         if let Some(rc) = repair
@@ -418,45 +463,6 @@ pub fn plan_with(
         report,
         items,
     })
-}
-
-/// The row of the stats page for a pull request that is stuck (not healthy, not skipped).
-fn stuck_row(
-    pr: &PullRequest,
-    decision: &crate::decide::Decision,
-    config: &Config,
-) -> Option<crate::stats::PullRow> {
-    let class = decision.class_label();
-    if matches!(class, "healthy" | "skipped") {
-        return None;
-    }
-    let since = match crate::classify::classify(pr, &config.rules) {
-        crate::classify::State::Stuck { since, .. } => Some(since),
-        _ => None,
-    };
-    Some(crate::stats::PullRow {
-        number: pr.number,
-        title: pr.title.clone(),
-        url: pr.url.clone(),
-        class: class.to_string(),
-        since,
-    })
-}
-
-/// The `action` label of a write for metrics.
-pub fn action_of(write: &Write) -> String {
-    match write {
-        Write::Queue { .. } => "queue".into(),
-        Write::Rerun { .. } => "rerun".into(),
-        Write::Label { .. } => "label".into(),
-        Write::ResolveThread { .. } => "resolve_thread".into(),
-        Write::Notice { .. } => "notice".into(),
-        Write::Review { .. } => "review".into(),
-        Write::Comment { body, .. } => match crate::markers::kind_of(body) {
-            Some(kind) => format!("record_{kind}"),
-            None => "comment".into(),
-        },
-    }
 }
 
 /// Counts what a batch of `writes` came to: one line per write attempted, in order (a part

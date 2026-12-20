@@ -228,6 +228,9 @@ sessions often repair it later; a push starts the offer over. When chappe has no
 it to and gives it to the owner, the hand-over follows after that quiet time without a second message. A hand-over to a person also sends one
 chappe message (reason `handed-over`, so it needs chappe 0.10.0 or later), and a red default branch is
 one message about the merge it followed, once per red period.
+For conflict and red handovers, the decision sequence is branch session, model repair after the
+session notice wait, then owner digest. Until digest collection is wired, the existing transport
+still sends its legacy per-pull-request hand-over notice to the owner.
 While lineworker changes a branch, its claim comment uses chappe's lock form
 (`<!-- agent-lock: claimed -->`); without chappe it is lineworker's own marker. A generic
 `[webhook]` notifier posts hand-overs as JSON instead (see
