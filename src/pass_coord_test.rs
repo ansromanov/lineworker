@@ -269,3 +269,10 @@ fn a_dry_plan_names_the_offer_and_runs_nothing() {
     .unwrap();
     assert!(matches!(&planned.items[..], [Item::Pull { .. }]));
 }
+
+#[test]
+fn only_the_breaker_hands_over_as_switched_off() {
+    use crate::model_repair_decide::ModelSkip;
+    assert_eq!(declined(ModelSkip::Disabled), HandReason::RepairsOff);
+    assert_eq!(declined(ModelSkip::Fork), HandReason::ModelDeclined);
+}

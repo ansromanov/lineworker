@@ -60,6 +60,15 @@ pub fn outcome(o: &ModelOutcome) -> &'static str {
     }
 }
 
+/// What the release comment of a claim says the attempt came to: the commit pushed, or that
+/// nothing was and why (one of [`outcome`]'s labels).
+pub fn said(o: &ModelOutcome) -> String {
+    match o {
+        ModelOutcome::Pushed { commit } => format!("pushed {}", crate::repair::short(commit)),
+        _ => format!("nothing was pushed: {}", outcome(o)),
+    }
+}
+
 /// The record of attempt `a` of `task`, without the time, the duration and the address (the
 /// pass knows them).
 pub fn record_of(task: &Task, a: &ModelAttempt) -> RepairRecord {
@@ -200,6 +209,44 @@ pub fn summary(t: &Totals, limit: Option<usize>) -> String {
         t.week.tokens,
         t.week.cost_usd
     )
+}
+
+/// The lines under the summary: the spend of the last 24 hours against `[model] tokens_per_day`
+/// and `cost_usd_per_day` (when set), and each repository the circuit breaker switched off.
+pub fn limit_lines(
+    day: &Window,
+    (tokens, cost): (Option<u64>, Option<crate::model_access::Usd>),
+    off: &std::collections::BTreeSet<String>,
+    records: &[RepairRecord],
+    now: crate::model::Time,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if tokens.is_some() || cost.is_some() {
+        let t = tokens.map_or_else(
+            || format!("{} tokens, no limit", day.tokens),
+            |l| format!("{} of {l} tokens", day.tokens),
+        );
+        let c = cost.map_or_else(
+            || format!("${:.4}, no limit", day.cost_usd),
+            |l| format!("${:.4} of ${:.4}", day.cost_usd, l.0 as f64 / 1e6),
+        );
+        let held = if crate::model_budget::spent(tokens, cost, day) {
+            " A limit is reached: no model run starts until the 24 hours move on."
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "Spend of the last 24 hours against the limits: {t}; {c}.{held}"
+        ));
+    }
+    for repo in off {
+        let n = crate::model_budget::failure_streak(records, repo, now);
+        lines.push(format!(
+            "Model repair is switched off for {repo}: its last {n} attempts pushed nothing. It \
+             comes back 24 hours after the last of them (see disable_after_failures)."
+        ));
+    }
+    lines
 }
 
 /// Logs `r` in `store`, counts it in the metrics and keeps it for the page. `Err` when the store

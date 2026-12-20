@@ -343,6 +343,11 @@ fn handoff(pr: &PullRequest, class: Class, why: Handoff, config: &Config, now: T
                 "{stuck}; model repair is set up for this repository, but it did not take this pull request"
             )
         }
+        Handoff::Decided(HandReason::RepairsOff) => {
+            format!(
+                "{stuck}; model repair is switched off for this repository because its attempts pushed nothing several times in a row (until a repair pushes or the owner resets it)"
+            )
+        }
         Handoff::Decided(HandReason::NoAutomaticFix) => {
             format!("{stuck}; lineworker cannot fix this itself yet")
         }

@@ -40,8 +40,30 @@ pub struct ModelSection {
     /// Model repairs within 24 hours across every repository and forge, counted in
     /// `store_file` (closed pull requests included); unset: no such limit.
     pub repairs_per_day: Option<usize>,
-    /// The file of the state store ([`crate::store::FileStore`]); `repairs_per_day` needs it.
+    /// The tokens model repairs may spend within 24 hours across every repository, read from the
+    /// repair log; unset: no such limit. One run can overshoot: its spend is known when it returns.
+    pub tokens_per_day: Option<u64>,
+    /// The same for the cost the model reports (list-price dollars); unset: no such limit.
+    pub cost_usd_per_day: Option<Usd>,
+    /// The file of the state store ([`crate::store::FileStore`]); the daily limits need it.
     pub store_file: Option<String>,
+}
+
+/// An amount of dollars as whole millionths, so that the section stays comparable (`Eq`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usd(pub u64);
+
+impl<'de> Deserialize<'de> for Usd {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Usd, D::Error> {
+        let v = f64::deserialize(d)?;
+        if v.is_finite() && v > 0.0 {
+            Ok(Usd((v * 1e6).round() as u64))
+        } else {
+            Err(serde::de::Error::custom(
+                "cost_usd_per_day must be above 0; remove it to turn the limit off",
+            ))
+        }
+    }
 }
 
 impl ModelSection {
@@ -50,6 +72,9 @@ impl ModelSection {
         if self.repairs_per_day == Some(0) {
             return Err("repairs_per_day = 0; remove it to turn the limit off".into());
         }
+        if self.tokens_per_day == Some(0) {
+            return Err("tokens_per_day = 0; remove it to turn the limit off".into());
+        }
         if self
             .store_file
             .as_deref()
@@ -57,10 +82,13 @@ impl ModelSection {
         {
             return Err("store_file is empty".into());
         }
-        if self.repairs_per_day.is_some() && self.store_file.is_none() {
+        let daily = self.repairs_per_day.is_some()
+            || self.tokens_per_day.is_some()
+            || self.cost_usd_per_day.is_some();
+        if daily && self.store_file.is_none() {
             return Err(
-                "repairs_per_day needs store_file: a daily limit must survive a \
-                        restart"
+                "repairs_per_day, tokens_per_day and cost_usd_per_day need store_file: a daily \
+                 limit must survive a restart"
                     .into(),
             );
         }
@@ -180,6 +208,33 @@ mod tests {
             "a store alone records usage"
         );
         assert_eq!(model("").unwrap().repairs_per_day, None);
+    }
+
+    #[test]
+    fn the_token_and_cost_limits_need_a_store_file_and_are_never_zero() {
+        let m = model("tokens_per_day = 500000\ncost_usd_per_day = 2.5\nstore_file = \"/s\"\n")
+            .unwrap();
+        assert_eq!(
+            (m.tokens_per_day, m.cost_usd_per_day),
+            (Some(500_000), Some(Usd(2_500_000)))
+        );
+        assert_eq!(
+            model("cost_usd_per_day = 3\nstore_file = \"/s\"\n")
+                .unwrap()
+                .cost_usd_per_day,
+            Some(Usd(3_000_000))
+        );
+        for bad in ["tokens_per_day = 5\n", "cost_usd_per_day = 1.0\n"] {
+            assert!(model(bad).unwrap_err().contains("store_file"), "{bad}");
+        }
+        let e = model("tokens_per_day = 0\nstore_file = \"/s\"\n").unwrap_err();
+        assert!(e.contains("tokens_per_day = 0"), "{e}");
+        for bad in ["0", "-1.5"] {
+            let e = model(&format!("cost_usd_per_day = {bad}\nstore_file = \"/s\"\n")).unwrap_err();
+            assert!(e.contains("cost_usd_per_day"), "{e}");
+        }
+        let none = model("").unwrap();
+        assert_eq!((none.tokens_per_day, none.cost_usd_per_day), (None, None));
     }
 
     #[test]

@@ -556,18 +556,16 @@ pub fn model_repair(
     let d = attempt(
         jobs, workspaces, writer, notifier, remote, task, agent, now, true,
     );
-    // Whatever the attempt came to, the claim made before it is given back.
-    let said = match &d {
-        Ok(d) => match &d.end {
-            End::Pushed(commit) => format!("pushed {}", crate::repair::short(commit)),
-            _ => "nothing was pushed".into(),
-        },
-        Err(_) => "the repair did not finish".into(),
+    let mut d = match d {
+        Ok(d) => d,
+        Err(e) => {
+            // Whatever the attempt came to, the claim made before it is given back.
+            let mut late = None;
+            let said = "the repair did not finish";
+            crate::repair::release_after(writer, notifier, held, said, now, &mut late);
+            return Err(e);
+        }
     };
-    let mut late = None;
-    crate::repair::release_after(writer, notifier, held, &said, now, &mut late);
-    let mut d = d?;
-    d.unreleased = d.unreleased.or(late);
     let outcome = match d.end {
         End::Pushed(commit) => ModelOutcome::Pushed { commit },
         End::Unfit(files) => ModelOutcome::Failed {
@@ -579,6 +577,10 @@ pub fn model_repair(
         End::Unauthenticated(why) => ModelOutcome::Unauthenticated { why },
         End::Failed(stage, why) => ModelOutcome::Failed { stage, why },
     };
+    let mut late = None;
+    let said = crate::repair_log::said(&outcome);
+    crate::repair::release_after(writer, notifier, held, &said, now, &mut late);
+    d.unreleased = d.unreleased.or(late);
     let a = ModelAttempt {
         outcome,
         files: d.files,

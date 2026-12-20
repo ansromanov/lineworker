@@ -83,6 +83,10 @@ pub struct Stats {
     repairs_loaded: bool,
     /// `[model] repairs_per_day`, for the page.
     repair_limit: Option<usize>,
+    /// `[model] tokens_per_day` and `cost_usd_per_day`, for the page.
+    spend_limits: (Option<u64>, Option<crate::model_access::Usd>),
+    /// Repositories whose model repair the circuit breaker switched off, as of their last pass.
+    breakers: std::collections::BTreeSet<String>,
 }
 
 fn push<T>(q: &mut VecDeque<T>, item: T, max: usize) {
@@ -104,6 +108,8 @@ impl Stats {
             repairs: VecDeque::new(),
             repairs_loaded: false,
             repair_limit: None,
+            spend_limits: (None, None),
+            breakers: std::collections::BTreeSet::new(),
         }
     }
 
@@ -167,6 +173,24 @@ impl Stats {
     /// `[model] repairs_per_day`, for the page.
     pub fn set_repair_limit(&mut self, limit: Option<usize>) {
         self.repair_limit = limit;
+    }
+
+    /// `[model] tokens_per_day` and `cost_usd_per_day`, for the page.
+    pub fn set_spend_limits(
+        &mut self,
+        tokens: Option<u64>,
+        cost: Option<crate::model_access::Usd>,
+    ) {
+        self.spend_limits = (tokens, cost);
+    }
+
+    /// Whether the circuit breaker has model repair switched off for `repo`.
+    pub fn set_breaker(&mut self, repo: &str, off: bool) {
+        if off {
+            self.breakers.insert(repo.to_string());
+        } else {
+            self.breakers.remove(repo);
+        }
     }
 
     /// The attempts the store logged before this process, taken once, before those of this
@@ -531,6 +555,15 @@ pub fn render(stats: &Stats, api: &Api, mode: &str, now: Time) -> String {
         "<p>{}</p>",
         esc(&crate::repair_log::summary(&totals, stats.repair_limit))
     );
+    for line in crate::repair_log::limit_lines(
+        &totals.day,
+        stats.spend_limits,
+        &stats.breakers,
+        &repairs,
+        now,
+    ) {
+        let _ = write!(out, "<p>{}</p>", esc(&line));
+    }
 
     let rows: Vec<Vec<String>> = api
         .requests

@@ -261,10 +261,7 @@ pub fn run(
         now,
         &mut unreleased,
     );
-    let outcome = match &a.outcome {
-        ModelOutcome::Pushed { commit } => format!("pushed {}", short(commit)),
-        _ => "nothing was pushed".into(),
-    };
+    let outcome = crate::repair_log::said(&a.outcome);
     release_after(writer, notifier, held, &outcome, now, &mut unreleased);
     record(writer, task, gate, &a, unreleased)
 }

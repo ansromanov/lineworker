@@ -130,6 +130,9 @@ pub enum HandReason {
     TooManyFailures,
     /// The repository has a model repair set up, and it did not take this pull request.
     ModelDeclined,
+    /// The circuit breaker switched model repair off for the repository: its attempts pushed
+    /// nothing too often in a row.
+    RepairsOff,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

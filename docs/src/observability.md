@@ -124,7 +124,8 @@ may vanish.
 - **Repairs with a model**: the last 20 attempts (when, repository, a link to the pull request,
   case, model, outcome, tokens by kind, cost and how long it took), and the totals of the last 24
   hours and 7 days (attempts, how many started the model against `[model] repairs_per_day`,
-  pushed, tokens, cost). With `store_file` it starts from the attempts logged before the process.
+  pushed, tokens, cost), the spend against `[model] tokens_per_day` and `cost_usd_per_day` when set,
+  and each repository the circuit breaker (`disable_after_failures`) switched off. With `store_file` it starts from the attempts logged before the process.
 - **API requests** and **rate limits**: the same numbers as the metrics, and the forbidden and
   not-found requests by endpoint, which name the request behind a count of `403`s.
 - **Configuration**: the effective settings. A token, a key or a webhook URL is shown as the name

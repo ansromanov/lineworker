@@ -43,6 +43,8 @@ one into a class, without a model:
 | Not reviewed | green, but (when configured) its author left no code-review marker | hands it over |
 | Moving, skipped | running checks, drafts, `WIP:`, a person's open "request changes", release pull requests (titles and labels of the usual release tools; configurable with `release_titles` and `release_labels`) | leaves it alone |
 
+Model repair has limits beyond the per-repository budgets: `[model] repairs_per_day`, `tokens_per_day` and `cost_usd_per_day` cap the whole installation (one run can overshoot a token or cost limit, since its spend is known only when it returns), and `[repository.repair.model] disable_after_failures` (default 3) switches model repair off for a repository after that many attempts in a row that pushed nothing. See [docs/design.md](docs/design.md).
+
 A pull request is acted on only after it has stayed in one class for a while (`quiet_secs`, 10 minutes by default) with no new commit and no comment from its author. lineworker checks the default branch first, so that one broken `main` is not mistaken for many broken pull
 requests, and it reports commits that reached the default branch without going through the queue.
 
