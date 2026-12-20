@@ -832,3 +832,52 @@ fn a_notice_for_a_dormant_branch_says_its_session_was_asked_to_resume() {
     assert_eq!(sent, Ok(Sent::Dormant));
     assert_eq!(sent.unwrap().describe(), "its session was asked to resume");
 }
+
+const DIGEST: &str = "lineworker digest, 2026-12-20 10:00 UTC\n\n3 pull request(s) stuck:\n\nacme/shop\n  #1 x\n\n\
+Last 24 h (of the actions kept): 4 done, 1 failed.\n\n2 open problem(s):\n  p (3 passes)\n";
+
+#[test]
+fn the_digest_is_squeezed_to_one_line_and_cut_on_character_boundaries() {
+    let (what, why) = squeeze_digest(DIGEST);
+    assert_eq!(
+        what,
+        "3 pull request(s) stuck, 2 open problem(s); details at the stats page"
+    );
+    assert_eq!(why, "Last 24 h (of the actions kept): 4 done, 1 failed.");
+    assert_eq!(
+        squeeze_digest("Nothing is stuck.\n").0.chars().next(),
+        Some('0')
+    );
+    let long = format!("Last 24 h {}", "я".repeat(500));
+    let (what, why) = squeeze_digest(&long);
+    assert!(what.chars().count() <= 300 && why.chars().count() == 200);
+    assert!(why.ends_with('…'));
+}
+
+#[test]
+fn the_digest_notice_goes_to_the_owner_with_no_pull_and_no_head() {
+    let fake = Fake::answering(&[
+        (201, json!({"handle": "h1"})),
+        (201, json!({"route": "owner"})),
+    ]);
+    Chappe::new(&fake).digest("shop", DIGEST).unwrap();
+    let body = fake.requests.borrow()[1].2.clone().unwrap();
+    assert_eq!(body["handle"], "h1");
+    assert_eq!(body["kind"], "notice");
+    assert_eq!(body["to"], "owner");
+    assert_eq!(body["reason"], "digest");
+    assert!(body.get("pull").is_none() && body.get("head").is_none());
+}
+
+#[test]
+fn a_second_digest_within_the_period_is_an_error_to_report() {
+    let fake = Fake::answering(&[
+        (201, json!({"handle": "h1"})),
+        (
+            429,
+            json!({"error": "budget: one digest per 20 h", "code": "steward-digest"}),
+        ),
+    ]);
+    let e = Chappe::new(&fake).digest("shop", DIGEST).unwrap_err();
+    assert!(e.contains("HTTP 429"), "{e}");
+}

@@ -134,7 +134,7 @@ and `offer_secs` (how long a pull request nobody works on is offered to the proj
 before the hand-over, default 3600, at most a day; 0 hands it over at once, as before) and
 `handover_after_secs` (an offered pull request is handed over only after it has had no new push
 this long, counted from the later of its head's commit and the offer; default 14400, at most a
-week; 0 adds no wait beyond the `offer_secs` grace, as before). A claim on a repository chappe knows uses chappe's lock form,
+week; 0 adds no wait beyond the `offer_secs` grace, as before) and `digest_secs` (an hour to a week: also send the `/digest` text, squeezed to one line, to the owner as a chappe notice with the reason `digest` that often; the first one a period after the start; it comes from the steward session of the project of the first repository named without a `*`; chappe takes one per bot per 20 hours, and a refusal is reported on stderr and tried again next pass). A claim on a repository chappe knows uses chappe's lock form,
 `<!-- agent-lock: claimed -->`.
 
 `[webhook]`: `url_file` (the URL, read from a file), optional `wait_secs`, optional `digest_secs` (an hour to a week: also POST the `/digest` text as `{"event": "lineworker.digest", "text": ...}` that often; the first one a period after the start). Hand-overs and the digest only; see

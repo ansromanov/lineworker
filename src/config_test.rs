@@ -744,6 +744,33 @@ fn the_webhook_digest_period_is_an_hour_to_a_week() {
 }
 
 #[test]
+fn the_chappe_digest_period_is_an_hour_to_a_week() {
+    for (v, ok) in [
+        (3599, false),
+        (3600, true),
+        (604_800, true),
+        (604_801, false),
+    ] {
+        let text = format!(
+            "[chappe]\nurl = \"https://c.example\"\ntoken_file = \"/t\"\ndigest_secs = {v}\n\
+             [[repository]]\nname = \"a/b\"\n"
+        );
+        assert_eq!(File::parse(&text).is_ok(), ok, "{v}");
+    }
+}
+
+#[test]
+fn the_digest_comes_from_the_project_of_the_first_repository_without_a_star() {
+    let file = File::parse(
+        "[chappe]\nurl = \"https://c.example\"\ntoken_file = \"/t\"\n\
+         [[repository]]\nname = \"a/*\"\n[[repository]]\nname = \"a/Shop\"\n",
+    )
+    .unwrap();
+    assert_eq!(digest_project(&file.repositories).as_deref(), Some("shop"));
+    assert_eq!(digest_project(&[]), None);
+}
+
+#[test]
 fn review_is_off_by_default_and_needs_the_model_repair_section_and_the_model() {
     let base = r#"
         [model]
