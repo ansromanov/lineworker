@@ -6,7 +6,7 @@ use crate::act::{Write, offer_repair};
 use crate::classify::Class;
 use crate::decide::{Action, Config, Decision, HandReason};
 use crate::model::{PullRequest, Time};
-use crate::model_repair_decide::{Case, FailedLog, ModelFacts, Portfolio};
+use crate::model_repair_decide::{Case, FailedLog, ModelFacts, Portfolio, ThreadTask};
 use crate::repair::Task;
 use crate::repair_coord::{Gate, Mode, coordinate};
 use crate::repair_decide::RepairConfig;
@@ -32,6 +32,10 @@ pub fn repair_class(decision: &Decision) -> Option<Class> {
             why: HandReason::RepairFailed | HandReason::BudgetSpent,
         } => Some(Class::Conflict),
         Decision::Act(Action::RepairFailure { class: Class::Red }) => Some(Class::Red),
+        Decision::HandToOwner {
+            class: Class::UnresolvedThreads,
+            why: HandReason::NoAutomaticFix,
+        } => Some(Class::UnresolvedThreads),
         _ => None,
     }
 }
@@ -89,6 +93,7 @@ pub(crate) fn task_of(
     rc: &RepairConfig,
     case: Case,
     logs: Vec<FailedLog>,
+    threads: Vec<ThreadTask>,
 ) -> Box<Task> {
     Box::new(Task {
         repo: snapshot.repo.clone(),
@@ -101,6 +106,7 @@ pub(crate) fn task_of(
         config: rc.clone(),
         case,
         logs,
+        threads,
         claim_first: false,
     })
 }
@@ -133,3 +139,84 @@ pub(crate) fn spend(portfolio: &mut Portfolio) {
 #[cfg(test)]
 #[path = "pass_coord_test.rs"]
 mod tests;
+
+/// What a pass does with a green pull request held by unresolved threads of the review bots.
+#[derive(Debug)]
+pub enum ThreadsPlan {
+    /// Not the model's: the decision stands.
+    Leave,
+    /// Nothing now (waiting, or the forge has not caught up).
+    Skip,
+    /// The model may not or can no longer help: this hand-off instead.
+    Hand(Decision),
+    Offer(Vec<Write>),
+    Run(Box<Task>),
+}
+
+/// Whether `decision` is the plain hand-off of threads, which a model may take first.
+pub fn is_thread_handoff(decision: &Decision) -> bool {
+    matches!(
+        decision,
+        Decision::HandToOwner {
+            class: Class::UnresolvedThreads,
+            why: HandReason::NoAutomaticFix
+        }
+    )
+}
+
+/// Whether the model repairs the threads of `pr` now (GitHub, the local runner: a Kubernetes Job
+/// does not run it yet).
+pub fn plan_threads(
+    snapshot: &crate::forge::Snapshot,
+    pr: &PullRequest,
+    config: &Config,
+    rc: &RepairConfig,
+    facts: &ModelFacts<'_>,
+    down: bool,
+    now: Time,
+) -> ThreadsPlan {
+    use crate::model_repair_decide::{
+        ModelDecision, ModelSkip, model_repair_decision, thread_tasks,
+    };
+    let Some(mc) = rc
+        .model
+        .as_ref()
+        .filter(|_| rc.runner == crate::repair_job::RepairRunner::Local)
+    else {
+        return ThreadsPlan::Leave;
+    };
+    let hand = |why| {
+        ThreadsPlan::Hand(Decision::HandToOwner {
+            class: Class::UnresolvedThreads,
+            why,
+        })
+    };
+    let live = pr.author_session.as_deref();
+    match model_repair_decision(pr, mc, Case::Threads, live, now, facts) {
+        ModelDecision::Repair => {
+            let threads = thread_tasks(pr, &config.rules);
+            if threads.is_empty() {
+                return ThreadsPlan::Leave;
+            }
+            match step(pr, Class::UnresolvedThreads, config, down, now) {
+                Step::Hold => ThreadsPlan::Skip,
+                Step::Offer(writes) => ThreadsPlan::Offer(writes),
+                Step::Go => ThreadsPlan::Run(claiming(
+                    task_of(snapshot, pr, config, rc, Case::Threads, vec![], threads),
+                    config,
+                )),
+            }
+        }
+        ModelDecision::Skip(
+            ModelSkip::AlreadyPushed | ModelSkip::UsageLimit(_) | ModelSkip::StoreUnreadable,
+        ) => ThreadsPlan::Skip,
+        ModelDecision::Skip(ModelSkip::Unresolved | ModelSkip::AttemptsSpent) => {
+            hand(HandReason::RepairFailed)
+        }
+        ModelDecision::Skip(ModelSkip::PullBudgetSpent | ModelSkip::DayBudgetSpent) => {
+            hand(HandReason::BudgetSpent)
+        }
+        // Not opted in (or not allowed for this pull request): as without the section.
+        ModelDecision::Skip(_) => ThreadsPlan::Leave,
+    }
+}

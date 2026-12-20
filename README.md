@@ -19,8 +19,8 @@ lineworker is the one who looks, on a timer. It works with **GitHub** (first) an
 - **Who it is for:** anyone who runs AI agents (or a busy team) that open pull requests on GitHub
   or Gitea and wants the stuck ones noticed without watching them: maintainers of one repository
   and people running a fleet of them.
-- **What it never does:** merge, approve, resolve a review thread, force-push or change branch
-  protection. It queues a green pull request, reruns an infrastructure failure once, repairs a
+- **What it never does:** merge, approve, force-push or change branch protection; it resolves a
+  review thread only after a model fixed or answered it with evidence (opt-in, GitHub). It queues a green pull request, reruns an infrastructure failure once, repairs a
   conflict that is only in files a repository regenerates (when the repository opts in), and
   hands the rest to a person with one label and one comment.
 - **Status:** 0.x. Detection, queueing, reruns, hand-overs and conflict repair without a model
@@ -39,14 +39,15 @@ one into a class, without a model:
 | Removed from the queue | the merge queue dropped the current head | does not put it back until something changed |
 | Conflict | the branch cannot merge | with `[repository.repair]`, when every conflict is in a file the repository regenerates (a lock file, a generated index): merges the base, regenerates, runs the fast check and pushes one merge commit; with `[repository.repair.model]`, other conflicts go to Claude Code headless (`claude -p`), and one merge commit is pushed only if the fast check passes; otherwise hands it over |
 | Not queued | green, but nobody queued it | queues it (GitHub auto-merge; on any forge, a queue that reacts to a label with `merge_queue = "label"`; other queues, such as `gitea-mq`, as optional adapters) |
-| Unresolved threads, not reviewed | green, but threads of a review bot you named are open, or (when configured) its author left no code-review marker | hands it over |
+| Unresolved threads | green, but threads of a review bot you named are open | with `[repository.repair.model]` and `cases = ["threads"]` (GitHub, local runner), gives each thread's file, line and text to Claude Code headless as data; the model fixes the code (pushed only if the fast check passes) or says why the finding is no problem; lineworker then replies with that evidence and resolves only the threads the model addressed, and hands the rest over with their text; otherwise hands it over |
+| Not reviewed | green, but (when configured) its author left no code-review marker | hands it over |
 | Moving, skipped | running checks, drafts, `WIP:`, a person's open "request changes", release pull requests (titles and labels of the usual release tools; configurable with `release_titles` and `release_labels`) | leaves it alone |
 
 A pull request is acted on only after it has stayed in one class for a while (`quiet_secs`, 10 minutes by default) with no new commit and no comment from its author. lineworker checks the default branch first, so that one broken `main` is not mistaken for many broken pull
 requests, and it reports commits that reached the default branch without going through the queue.
 
-**It never merges, approves, resolves a review thread, force-pushes or changes branch
-protection.** Whatever it cannot fix goes to a person as one label, one comment and (with an optional notifier such as
+**It never merges, approves, force-pushes or changes branch protection, and it resolves a
+review thread only after a model fixed or answered it (opt-in).** Whatever it cannot fix goes to a person as one label, one comment and (with an optional notifier such as
 [chappe](#telling-the-author-optional-chappe)) one message, once per head commit. State lives in marked pull
 request comments, so lineworker itself is stateless: run it from cron, a systemd timer, a CI
 schedule or a Kubernetes `CronJob`.

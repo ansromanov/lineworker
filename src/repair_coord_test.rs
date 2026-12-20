@@ -257,6 +257,7 @@ fn idle_only_never_asks_and_counts_from_the_latest_push_comment_or_review() {
         author: "reviewer".into(),
         resolved: false,
         created_at: Some(T + 2 * HOUR),
+        ..Default::default()
     });
     assert_eq!(idle_since(&pr), T + 2 * HOUR);
     pr.author_session = Some("s1".into());

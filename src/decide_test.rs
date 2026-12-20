@@ -151,6 +151,7 @@ fn a_working_author_is_told_first_and_given_time() {
         author: "kilo-code-bot".into(),
         resolved: false,
         created_at: None,
+        ..Default::default()
     }];
     assert!(matches!(
         decide_now(&pr, &MainState::default(), LATER),
@@ -294,6 +295,7 @@ fn threads_and_a_missing_review_go_to_a_person() {
         author: "kilo-code-bot".into(),
         resolved: false,
         created_at: None,
+        ..Default::default()
     }];
     assert_eq!(
         decide_now(&pr, &MainState::default(), LATER),

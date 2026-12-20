@@ -17,7 +17,10 @@ pub type Request = (&'static str, String, Value);
 pub fn rest_requests(repo: &str, write: &Write) -> Vec<Request> {
     let r = format!("/repos/{repo}");
     match write {
-        Write::Queue { .. } | Write::Rerun { .. } | Write::Notice { .. } => vec![],
+        Write::Queue { .. }
+        | Write::Rerun { .. }
+        | Write::ResolveThread { .. }
+        | Write::Notice { .. } => vec![],
         Write::Label { number, label } => vec![(
             "POST",
             format!("{r}/issues/{number}/labels"),
@@ -68,6 +71,23 @@ pub fn auto_merge_mutation(node_id: &str, head: &str, method: &str) -> Value {
     })
 }
 
+/// The two GraphQL requests that reply to review thread `thread` with `body` and resolve it.
+pub fn resolve_thread_mutations(thread: &str, body: &str) -> [Value; 2] {
+    [
+        json!({
+            "query": "mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(\
+                      input: {pullRequestReviewThreadId: $thread, body: $body}) { \
+                      clientMutationId } }",
+            "variables": {"thread": thread, "body": body},
+        }),
+        json!({
+            "query": "mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { \
+                      clientMutationId } }",
+            "variables": {"thread": thread},
+        }),
+    ]
+}
+
 /// The GraphQL endpoint next to a REST API: `https://api.github.com/graphql`, or
 /// `https://host/api/graphql` for GitHub Enterprise (`https://host/api/v3`).
 pub fn graphql_url(api: &str) -> String {
@@ -110,6 +130,18 @@ impl Writer for GitHub {
                 Some(e) => Err(format!("enabling auto-merge: {e}")),
                 None => Ok(()),
             };
+        }
+        if let Write::ResolveThread {
+            thread_id, body, ..
+        } = write
+        {
+            for mutation in resolve_thread_mutations(thread_id, body) {
+                let answer = self.send("POST", &graphql_url(&self.api), &mutation)?;
+                if let Some(e) = graphql_errors(&answer) {
+                    return Err(format!("resolving a review thread: {e}"));
+                }
+            }
+            return Ok(());
         }
         // Only as an App: a token-based GitHub next to an App one keeps its comments.
         if crate::github_checks::enabled()
@@ -244,6 +276,35 @@ mod tests {
             rest_requests("acme/shop", &comment)[0].2,
             json!({"body": "hi"})
         );
+    }
+
+    #[test]
+    fn resolving_a_thread_replies_to_it_and_then_resolves_it_through_graphql() {
+        let [reply, resolve] = resolve_thread_mutations("PRRT_1", "Fixed in abc: x");
+        assert!(
+            reply["query"]
+                .as_str()
+                .unwrap()
+                .contains("addPullRequestReviewThreadReply")
+        );
+        assert_eq!(
+            reply["variables"],
+            json!({"thread": "PRRT_1", "body": "Fixed in abc: x"})
+        );
+        assert!(
+            resolve["query"]
+                .as_str()
+                .unwrap()
+                .contains("resolveReviewThread")
+        );
+        assert_eq!(resolve["variables"], json!({"thread": "PRRT_1"}));
+        // Not a REST write.
+        let w = Write::ResolveThread {
+            number: 7,
+            thread_id: "PRRT_1".into(),
+            body: "x".into(),
+        };
+        assert!(rest_requests("acme/shop", &w).is_empty());
     }
 
     #[test]

@@ -613,6 +613,13 @@ pub fn review_threads(answer: &Value) -> Vec<ReviewThread> {
         .into_iter()
         .flatten()
         .map(|t| ReviewThread {
+            id: t["id"].as_str().unwrap_or_default().to_string(),
+            path: t["path"].as_str().unwrap_or_default().to_string(),
+            line: t["line"].as_u64(),
+            body: t["comments"]["nodes"][0]["body"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
             author: t["comments"]["nodes"][0]["author"]["login"]
                 .as_str()
                 .unwrap_or_default()
@@ -644,7 +651,7 @@ pub fn threads_must_be_resolved(rules: &Value) -> bool {
 pub const REVIEW_THREADS: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { \
     repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
     reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } \
-    nodes { isResolved comments(first: 1) { nodes { author { login } createdAt } } } } } } }";
+    nodes { id isResolved path line comments(first: 1) { nodes { author { login } createdAt body } } } } } } }";
 
 pub(crate) fn ends_with_pr_number(subject: &str) -> bool {
     subject

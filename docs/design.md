@@ -69,8 +69,9 @@ comments on the pull requests and read back. For every open pull request it deci
 | Unresolved threads | Green, but review threads of a review bot named in `review_bots` are unresolved. The default is no bot, so the class does not exist until a configuration names its bots (for all repositories at the top level, or per repository). They block auto-merge where the rules require resolved threads, so this holds even for a queued pull request (GitHub). |
 | Not reviewed | Green, but no comment of its author holds the configured code review marker (checked only when a repository configures one). |
 
-lineworker cannot fix the last two itself yet: act mode hands them to a person (one comment,
-one label). Repairing review threads belongs to the repair step. The report names the failed
+lineworker cannot fix "not reviewed" itself: act mode hands it to a person (one comment, one
+label). Unresolved threads are repaired with a model where a repository opts in (case
+`threads`, below); otherwise they are handed over too. The report names the failed
 checks of a red pull request and the number of open threads, and the failed checks of the
 newest commit of the default branch (reported only: one failed push run is no reason to stop).
 
@@ -465,7 +466,7 @@ fast_check = ["cargo", "check", "--locked"]     # required
 # model = "haiku"            # a run whose result reports another model is a failure
 # max_turns = 20
 # timeout_secs = 900
-# cases = ["conflict"]       # what the model repairs; ["conflict", "red"] adds failed checks
+# cases = ["conflict"]       # what the model repairs; "red" adds failed checks, "threads" review-bot threads
 # max_diff_bytes = 60000     # of the conflict diff (or the checks' logs) in the prompt; at most 65536
 # attempts_per_head = 1      # failed runs on one head before the hand-off
 # per_pull_per_day = 2
@@ -645,8 +646,33 @@ merge) is made on top of the head, pushed (never forced) under a claim, and one 
 records it with `case=red`, the files, the fast check's result and the usage line. lineworker
 runs the fast check, not the model: the model has no shell.
 
-Out of this case: a pull request the queue removed (class "removed"), review threads, and
-paths a repository marks as sensitive (a diagnosis only, planned).
+Out of this case: a pull request the queue removed (class "removed"), and paths a repository
+marks as sensitive (a diagnosis only, planned).
+
+**Review threads (`cases = ["threads"]`, GitHub only, local runner only).** For a green pull
+request held by unresolved threads of the `review_bots` (class "unresolved threads"; "not
+reviewed" stays a hand-off), the model gets, for each of at most 10 threads, its file, line and
+the text of its first comment, between the same `BEGIN DATA` / `END DATA` fence as data (the text
+is cut to `max_diff_bytes` shared among the threads; a thread's node id is never in the prompt).
+Per thread the model either fixes the code, or leaves it and says why the finding is no problem,
+with one answer line `LINEWORKER: THREAD <n> FIXED <what changed>` or
+`LINEWORKER: THREAD <n> NOT-A-PROBLEM <why>`, and ends with `LINEWORKER: RESOLVED` (or
+`UNRESOLVED` and the reason). Everything else is as for red checks: one attempt per head, the
+same `per_pull_per_day` / `per_day` / `[model] repairs_per_day` budgets, claim, isolation,
+`deny_paths`, the fast check run by lineworker, the marker `model-repair case=threads`
+(a hand-off made before the case existed, `no automatic fix`, does not hold the model back).
+If the model changed files, one commit is pushed on the head (only if the fast check passes and
+the paths are allowed); if it changed nothing, no check runs and nothing is pushed. After that
+lineworker, not the model, resolves a thread through GraphQL (`addPullRequestReviewThreadReply`
+with the evidence, then `resolveReviewThread`) only when its answer line is there and carries
+evidence: `FIXED` counts only after a push, `NOT-A-PROBLEM` also without one. A failed run
+resolves nothing. Threads left open are named with their text in the result comment, and the
+pull request is handed over as before once the head's attempt is spent. Gitea has no review
+threads, so the case does nothing there, and a repository with a Kubernetes Job runner hands the
+threads over as before (the Job path does not carry threads yet). The reply is posted with the
+model's evidence without `@` pings and rendered links, and the token or App needs write access to
+pull requests (a reply and a resolve are pull request writes). At most 10 threads go into one
+run: with more, the rest stay open for a person once the head's attempt is spent.
 
 **Checked against real runs** (Claude Code 2.1.322, `haiku`, 2026-12-12; fixtures in
 `src/testdata/claude_result_*.json`, ids replaced). Every flag above, `--max-turns` included,

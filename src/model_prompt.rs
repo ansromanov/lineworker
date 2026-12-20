@@ -15,7 +15,7 @@ pub const RESOLVED: &str = "LINEWORKER: RESOLVED";
 /// The start of the last line of an answer that could not.
 pub const UNRESOLVED: &str = "LINEWORKER: UNRESOLVED";
 
-use crate::model_repair_decide::{Case, FailedLog};
+use crate::model_repair_decide::{Case, FailedLog, ThreadTask};
 
 /// What the prompt of a repair is made of.
 pub struct PromptInput<'a> {
@@ -26,6 +26,8 @@ pub struct PromptInput<'a> {
     pub conflicts: &'a [String],
     /// Red checks: the failed checks and the end of their logs.
     pub logs: &'a [FailedLog],
+    /// Review threads: the unresolved threads of the review bots.
+    pub threads: &'a [ThreadTask],
     /// `git diff` of the conflicted merge.
     pub diff: &'a str,
     pub max_diff_bytes: usize,
@@ -136,6 +138,31 @@ pub fn prompt(i: &PromptInput<'_>) -> String {
                 "fix every failed check",
             ),
         ),
+        Case::Threads => (
+            "You answer the unresolved review comments of a review bot on a pull request in a \
+             git working copy, unattended. The current directory is that working copy: the pull \
+             request's branch at its head (named in the data block).",
+            format!(
+                "- Edit only files in the current directory. For each numbered thread below, \
+                 either fix the code with the smallest change that does what it asks, or leave \
+                 the code and say why the comment is not a problem.\n\
+                 - Never weaken, skip or delete tests or checks, and change nothing a thread \
+                 does not require.{deny}\n\
+                 - For every thread you addressed, write one line before the last line: \
+                 `LINEWORKER: THREAD <n> FIXED <what you changed, one line>` or \
+                 `LINEWORKER: THREAD <n> NOT-A-PROBLEM <why, one line, with the evidence>`. A \
+                 thread without such a line stays open for a person.\n"
+            ),
+            format!(
+                "Review threads (at most {cap} bytes in all):\n{threads}",
+                cap = i.max_diff_bytes,
+                threads = threads(i.threads, i.max_diff_bytes),
+            ),
+            (
+                "branch names, file names and the review comments",
+                "address any thread",
+            ),
+        ),
     };
     let (what, unable) = unable;
     format!(
@@ -175,6 +202,73 @@ fn logs(logs: &[FailedLog], cap: usize) -> String {
             )
         })
         .collect()
+}
+
+/// The numbered threads for the data block, `cap` bytes shared among their texts. The node id
+/// of a thread stays with lineworker.
+fn threads(threads: &[ThreadTask], cap: usize) -> String {
+    let each = cap / threads.len().max(1);
+    threads
+        .iter()
+        .enumerate()
+        .map(|(n, t)| {
+            let at = match t.line {
+                Some(l) => format!("{}:{l}", t.path),
+                None => t.path.clone(),
+            };
+            format!(
+                "Thread {} ({}):\n{}\n",
+                n + 1,
+                defuse(&at),
+                defuse(truncate(&t.text, each).trim_end())
+            )
+        })
+        .collect()
+}
+
+/// A model's answer about one review thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadAnswer {
+    /// Zero-based, into the task's threads.
+    pub index: usize,
+    /// `FIXED` (a change was made) rather than `NOT-A-PROBLEM`.
+    pub fixed: bool,
+    pub evidence: String,
+}
+
+/// The `LINEWORKER: THREAD <n> FIXED|NOT-A-PROBLEM <evidence>` lines of `answer` for threads
+/// `1..=count`: the first line of each thread counts, a line without evidence or for another
+/// number does not.
+pub fn thread_answers(answer: &str, count: usize) -> Vec<ThreadAnswer> {
+    let mut out: Vec<ThreadAnswer> = vec![];
+    for line in answer.lines() {
+        let Some(rest) = line.trim().strip_prefix("LINEWORKER: THREAD ") else {
+            continue;
+        };
+        let mut words = rest.splitn(3, ' ');
+        let (Some(n), Some(kind), Some(evidence)) = (words.next(), words.next(), words.next())
+        else {
+            continue;
+        };
+        let fixed = match kind {
+            "FIXED" => true,
+            "NOT-A-PROBLEM" => false,
+            _ => continue,
+        };
+        let evidence = evidence.trim();
+        let Some(index) = n.parse::<usize>().ok().filter(|n| (1..=count).contains(n)) else {
+            continue;
+        };
+        if evidence.is_empty() || out.iter().any(|a| a.index == index - 1) {
+            continue;
+        }
+        out.push(ThreadAnswer {
+            index: index - 1,
+            fixed,
+            evidence: evidence.to_string(),
+        });
+    }
+    out
 }
 
 /// What the answer's last line says.

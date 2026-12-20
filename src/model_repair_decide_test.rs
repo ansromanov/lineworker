@@ -384,7 +384,11 @@ fn only_conflicts_go_to_the_model_unless_the_repository_names_red_checks() {
     let parsed = file("cases = [\"conflict\", \"red\"]\n").unwrap();
     let m = parsed.repair_for("acme/shop").unwrap().model.unwrap();
     assert_eq!(m.cases, vec![Case::Conflict, Case::RedChecks]);
-    assert!(file("cases = [\"threads\"]\n").is_err());
+    assert!(file("cases = [\"nope\"]\n").is_err());
+    let parsed = file("cases = [\"threads\"]\n").unwrap();
+    let m = parsed.repair_for("acme/shop").unwrap().model.unwrap();
+    assert_eq!(m.cases, vec![Case::Threads]);
+    assert_eq!(Case::Threads.class(), Class::UnresolvedThreads);
 }
 
 #[test]
@@ -607,4 +611,80 @@ fn the_portfolio_is_what_is_left_of_the_limit() {
         portfolio(Some(3), Err("broken".into())),
         Portfolio::Unreadable
     );
+}
+
+#[test]
+fn unresolved_bot_threads_go_to_the_model_only_where_threads_are_opted_in() {
+    let f = facts();
+    let on = ModelRepairSection {
+        cases: Some(vec![Case::Threads]),
+        ..Default::default()
+    }
+    .config("acme/shop")
+    .unwrap();
+    let pr = pull(T);
+    assert_eq!(
+        model_repair_decision(&pr, &on, Case::Threads, None, T, &f),
+        ModelDecision::Repair
+    );
+    assert_eq!(
+        model_repair_decision(&pr, &config(), Case::Threads, None, T, &f),
+        ModelDecision::Skip(ModelSkip::CaseOff)
+    );
+    // A hand-off from before the model took threads does not hold it back.
+    let mut handed = pull(T);
+    handed.history.handed = vec![Handed {
+        head: handed.head.clone(),
+        class: Some("threads".into()),
+    }];
+    assert_eq!(
+        model_repair_decision(&handed, &on, Case::Threads, None, T, &f),
+        ModelDecision::Repair
+    );
+    // The budgets are the other cases': one attempt per head.
+    let mut tried = pull(T);
+    tried.history.model_repairs = vec![record("h1", None, None, T - 10)];
+    tried.head = "h1".into();
+    assert_eq!(
+        model_repair_decision(&tried, &on, Case::Threads, None, T, &f),
+        ModelDecision::Skip(ModelSkip::AttemptsSpent)
+    );
+}
+
+#[test]
+fn the_threads_of_a_prompt_are_the_open_threads_of_the_review_bots_and_bounded() {
+    use crate::classify::Rules;
+    use crate::model::ReviewThread;
+    let rules = Rules {
+        review_bots: vec!["kilo-code-bot".into()],
+        ..Rules::default()
+    };
+    let t = |id: &str, author: &str, resolved: bool| ReviewThread {
+        id: id.into(),
+        author: author.into(),
+        resolved,
+        path: "src/lib.rs".into(),
+        line: Some(3),
+        body: format!("fix {id}"),
+        ..Default::default()
+    };
+    let mut pr = pull(T);
+    pr.review_threads = vec![
+        t("a", "kilo-code-bot", false),
+        t("b", "kilo-code-bot", true),
+        t("c", "ann", false),
+    ];
+    assert_eq!(
+        thread_tasks(&pr, &rules),
+        vec![ThreadTask {
+            id: "a".into(),
+            path: "src/lib.rs".into(),
+            line: Some(3),
+            text: "fix a".into()
+        }]
+    );
+    pr.review_threads = (0..MAX_THREADS + 3)
+        .map(|i| t(&i.to_string(), "kilo-code-bot", false))
+        .collect();
+    assert_eq!(thread_tasks(&pr, &rules).len(), MAX_THREADS);
 }

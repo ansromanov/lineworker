@@ -79,12 +79,19 @@ pub enum Queue {
 }
 
 /// A review thread of a pull request: who opened it and whether it is resolved.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReviewThread {
+    /// The forge's node id, which resolves it (GitHub).
+    pub id: String,
     pub author: String,
     pub resolved: bool,
     /// When its first comment was written.
     pub created_at: Option<Time>,
+    /// The file it is on and the line (none for a thread on the whole file or an outdated one).
+    pub path: String,
+    pub line: Option<u64>,
+    /// The text of its first comment.
+    pub body: String,
 }
 
 /// One repair lineworker ran, read back from its marked comment.

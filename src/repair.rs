@@ -43,6 +43,8 @@ pub struct Task {
     pub case: crate::model_repair_decide::Case,
     /// With [`crate::model_repair_decide::Case::RedChecks`]: the failed checks' logs.
     pub logs: Vec<crate::model_repair_decide::FailedLog>,
+    /// With [`crate::model_repair_decide::Case::Threads`]: the unresolved threads.
+    pub threads: Vec<crate::model_repair_decide::ThreadTask>,
     /// The branch is claimed before the repair starts and released after it (a model repair
     /// under `repair_coordination`), not only around the push.
     pub claim_first: bool,

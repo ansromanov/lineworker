@@ -156,6 +156,7 @@ impl From<ModelOutcome> for JobOutcome {
     fn from(o: ModelOutcome) -> JobOutcome {
         match o {
             ModelOutcome::Pushed { commit } => JobOutcome::Ready { commit },
+            ModelOutcome::Answered => failed("model", "an unexpected verdict"),
             ModelOutcome::Unresolved { why } => JobOutcome::Unresolved { why },
             ModelOutcome::UsageLimit { until, read } => JobOutcome::UsageLimit { until, read },
             ModelOutcome::Unauthenticated { why } => JobOutcome::Unauthenticated { why },
@@ -302,6 +303,7 @@ pub fn model(
         case: task.case,
         conflicts: &state.conflicts,
         logs: &task.logs,
+        threads: &[],
         diff: &state.diff,
         max_diff_bytes: m.max_diff_bytes,
         fast_check: &task.fast_check,

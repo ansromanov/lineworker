@@ -302,6 +302,7 @@ fn task(case: Case) -> Task {
         config,
         case,
         logs: vec![],
+        threads: vec![],
         claim_first: CLAIM_FIRST.get(),
     }
 }

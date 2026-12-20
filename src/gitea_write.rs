@@ -83,6 +83,7 @@ pub fn requests(
             json!({"Do": method, "merge_when_checks_succeed": true, "head_commit_id": head}),
         )],
         Write::Rerun { .. } => return Err("Gitea cannot rerun a job through its API".into()),
+        Write::ResolveThread { .. } => return Err("Gitea has no review threads to resolve".into()),
         Write::Notice { .. } => return Err(crate::github_write::NOT_A_FORGE_WRITE.into()),
         Write::Label {
             number,

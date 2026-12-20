@@ -51,6 +51,12 @@ pub enum Write {
         number: u64,
         body: String,
     },
+    /// Reply to a review thread with `body` and resolve it (GitHub only: Gitea has no threads).
+    ResolveThread {
+        number: u64,
+        thread_id: String,
+        body: String,
+    },
     /// Tell someone through the notifier (not the forge). When a `required` notice fails, the
     /// writes after it are not made; any other notice failing is reported and the rest go on.
     Notice {
@@ -506,7 +512,10 @@ pub fn after_refusal(
     let class = match refused {
         Write::Queue { .. } => Class::NotQueued,
         Write::Rerun { .. } => Class::Red,
-        Write::Label { .. } | Write::Comment { .. } | Write::Notice { .. } => return None,
+        Write::Label { .. }
+        | Write::Comment { .. }
+        | Write::ResolveThread { .. }
+        | Write::Notice { .. } => return None,
     };
     Some(handoff(
         pr,
@@ -654,6 +663,7 @@ pub fn describe(write: &Write) -> String {
                 .join(", ")
         ),
         Write::Label { label, .. } => format!("add the label {label:?}"),
+        Write::ResolveThread { .. } => "reply to and resolve a review thread".into(),
         Write::Comment { body, .. } => format!(
             "comment {:?}",
             body.lines().nth(1).unwrap_or_default().trim()
