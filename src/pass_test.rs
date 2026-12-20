@@ -51,6 +51,35 @@ fn conflict(number: u64) -> PullRequest {
     pr
 }
 
+struct SessionLookup {
+    answer: Result<Option<String>, String>,
+    asked: RefCell<Vec<(String, String)>>,
+}
+
+impl SessionLookup {
+    fn with(answer: Result<Option<&str>, &str>) -> Self {
+        Self {
+            answer: answer
+                .map(|session| session.map(str::to_string))
+                .map_err(str::to_string),
+            asked: RefCell::default(),
+        }
+    }
+}
+
+impl crate::notify::Notifier for SessionLookup {
+    fn working_session(&self, project: &str, branch: &str) -> Result<Option<String>, String> {
+        self.asked
+            .borrow_mut()
+            .push((project.into(), branch.into()));
+        self.answer.clone()
+    }
+
+    fn notice(&self, _notice: &crate::notify::Notice) -> Result<Sent, String> {
+        Ok(Sent::Nobody)
+    }
+}
+
 /// An executor that records what it is given and can refuse.
 #[derive(Default)]
 struct Recording {
@@ -99,14 +128,20 @@ fn the_planner_finds_the_work_and_writes_nothing() {
 fn a_fake_forge_populates_live_owner_rows_with_digest_off_and_clears_resolved_pulls() {
     let repo_name = "acme/needs-owner-test";
     let mut handed = conflict(7);
+    handed.head_repo = Some(repo_name.into());
     handed.history.handed.push(crate::model::Handed {
         head: handed.head.clone(),
         class: Some("conflict".into()),
     });
     let config = Config {
+        notify: Some(crate::decide::NotifyTo {
+            project: "shop".into(),
+            repo: repo_name.into(),
+        }),
         owner_digest: false,
         ..Config::default()
     };
+    let notifier = SessionLookup::with(Ok(Some("dev-1")));
     plan_with(
         &Repo(Snapshot {
             repo: repo_name.into(),
@@ -116,7 +151,7 @@ fn a_fake_forge_populates_live_owner_rows_with_digest_off_and_clears_resolved_pu
             can_queue: true,
             warnings: vec![],
         }),
-        None,
+        Some(&notifier),
         repo_name,
         LATER,
         &config,
@@ -134,6 +169,12 @@ fn a_fake_forge_populates_live_owner_rows_with_digest_off_and_clears_resolved_pu
     assert_eq!(owners[0].repo, repo_name);
     assert_eq!(owners[0].number, 7);
     assert!(owners[0].reason.contains("conflict"));
+    assert!(owners[0].reason.contains("active branch session"));
+    assert!(!owners[0].reason.contains("dev-1"));
+    assert_eq!(
+        notifier.asked.borrow().as_slice(),
+        [("shop".into(), "fix/7".into())]
+    );
 
     plan_with(
         &Repo(Snapshot {
@@ -160,6 +201,104 @@ fn a_fake_forge_populates_live_owner_rows_with_digest_off_and_clears_resolved_pu
             .owners
             .is_empty()
     );
+}
+
+#[test]
+fn owner_rows_show_no_session_and_lookup_errors_from_the_fake_notifier() {
+    for (suffix, answer, expected) in [
+        ("none", Ok(None), "no active branch session"),
+        (
+            "error",
+            Err("session service down"),
+            "branch-session lookup failed: session service down",
+        ),
+    ] {
+        let repo_name = format!("acme/owner-session-{suffix}");
+        let mut handed = conflict(7);
+        handed.head_repo = Some(repo_name.clone());
+        handed.history.handed.push(crate::model::Handed {
+            head: handed.head.clone(),
+            class: Some("conflict".into()),
+        });
+        let config = Config {
+            notify: Some(crate::decide::NotifyTo {
+                project: "shop".into(),
+                repo: repo_name.clone(),
+            }),
+            ..Config::default()
+        };
+        let notifier = SessionLookup::with(answer);
+        plan_with(
+            &Repo(Snapshot {
+                repo: repo_name.clone(),
+                default_branch: "main".into(),
+                pulls: vec![handed],
+                main: MainInput::default(),
+                can_queue: true,
+                warnings: vec![],
+            }),
+            Some(&notifier),
+            &repo_name,
+            LATER,
+            &config,
+            true,
+            None,
+            Portfolio::Off,
+        )
+        .unwrap();
+        let row = crate::stats::global().repo(&repo_name).unwrap().owners[0].clone();
+        assert!(row.reason.contains(expected), "{}", row.reason);
+        assert_eq!(notifier.asked.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn owner_rows_explain_unconfigured_or_fork_session_lookup_without_querying() {
+    for (suffix, configured, fork, expected) in [
+        ("off", false, false, "session lookup not configured"),
+        ("fork", true, true, "fork: session lookup skipped"),
+    ] {
+        let repo_name = format!("acme/owner-session-skip-{suffix}");
+        let mut handed = conflict(7);
+        handed.head_repo = Some(if fork {
+            "outside/fork".into()
+        } else {
+            repo_name.clone()
+        });
+        handed.history.handed.push(crate::model::Handed {
+            head: handed.head.clone(),
+            class: Some("conflict".into()),
+        });
+        let config = Config {
+            notify: configured.then(|| crate::decide::NotifyTo {
+                project: "shop".into(),
+                repo: repo_name.clone(),
+            }),
+            ..Config::default()
+        };
+        let notifier = SessionLookup::with(Ok(Some("dev-1")));
+        plan_with(
+            &Repo(Snapshot {
+                repo: repo_name.clone(),
+                default_branch: "main".into(),
+                pulls: vec![handed],
+                main: MainInput::default(),
+                can_queue: true,
+                warnings: vec![],
+            }),
+            Some(&notifier),
+            &repo_name,
+            LATER,
+            &config,
+            true,
+            None,
+            Portfolio::Off,
+        )
+        .unwrap();
+        let row = crate::stats::global().repo(&repo_name).unwrap().owners[0].clone();
+        assert!(row.reason.contains(expected), "{}", row.reason);
+        assert!(notifier.asked.borrow().is_empty());
+    }
 }
 
 #[test]

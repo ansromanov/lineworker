@@ -20,19 +20,10 @@ pub fn owner_stage(pr: &PullRequest, config: &Config) -> Option<OwnerStage> {
     if !handed_in(pr, class) {
         return None;
     }
-    let session = if pr.author_session.is_some() && pr.history.notified_author_at.is_some() {
-        "branch session reported for this pass after prior notification"
-    } else if pr.author_session.is_some() {
-        "branch session reported for this pass"
-    } else if pr.history.notified_author_at.is_some() {
-        "branch session was previously notified; current status unknown"
-    } else {
-        "branch-session status not recorded"
-    };
     Some(OwnerStage {
         class,
         since,
-        reason: format!("{}; {}; {}", class.slug(), session, current_head_repair(pr)),
+        reason: current_head_repair(pr),
     })
 }
 
@@ -111,23 +102,7 @@ mod tests {
         });
 
         let reason = owner_stage(&pr, &Config::default()).unwrap().reason;
-        assert!(reason.contains("conflict"));
-        assert!(reason.contains("branch session reported for this pass"));
         assert!(reason.contains("repair from this head ended: unfit"));
-    }
-
-    #[test]
-    fn missing_session_lookup_is_reported_as_unknown() {
-        let mut pr = crate::model::tests::pull(1_800_000_000);
-        pr.mergeable = Mergeable::Conflict;
-        pr.history.handed.push(Handed {
-            head: pr.head.clone(),
-            class: Some("conflict".into()),
-        });
-
-        let reason = owner_stage(&pr, &Config::default()).unwrap().reason;
-        assert!(reason.contains("branch-session status not recorded"));
-        assert!(!reason.contains("no branch session was found"));
     }
 
     #[test]
