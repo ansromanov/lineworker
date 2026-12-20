@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use super::*;
 use crate::act::{Write, Writer};
+use crate::model_access::Share;
 use crate::model_repair_decide::{Case, FailedLog, ModelRepairSection, ThreadTask};
+use crate::model_share::Windows;
 use crate::model_usage::{ModelReport, Usage};
 use crate::repair_decide::RepairSection;
 use crate::workspace::{Ran, Remote, Seal, Workspace, Workspaces};
@@ -554,6 +556,101 @@ fn after_a_usage_limit_the_next_planned_repair_does_not_run_the_model() {
     assert!(second.line.starts_with("left out "), "{}", second.line);
     // Nothing is written for the skipped one.
     assert_eq!(forge.1.borrow().len(), comments);
+}
+
+/// A runner that reads the subscription's usage as `usage` says and counts its runs.
+struct Shared {
+    usage: Result<Windows, String>,
+    runs: RefCell<usize>,
+}
+
+impl ModelRunner for Shared {
+    fn usage(&self, model: &str) -> Result<Windows, String> {
+        assert_eq!(model, "haiku");
+        self.usage.clone()
+    }
+    fn run(&self, _run: &ModelRun<'_>) -> Result<ModelReport, String> {
+        *self.runs.borrow_mut() += 1;
+        Err("the model was not meant to answer".into())
+    }
+    fn scan(&self, _dir: &Path) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+}
+
+fn shared_run(usage: Result<Windows, String>, share: bool) -> (Report, usize, usize) {
+    let log: Log = Rc::default();
+    let forge = Forge(log.clone(), RefCell::default(), None);
+    let runner = Shared {
+        usage,
+        runs: RefCell::new(0),
+    };
+    let mut t = task();
+    if share {
+        t.config
+            .model
+            .as_mut()
+            .unwrap()
+            .access
+            .subscription_max_share_5h = Some(Share(800_000));
+    }
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let r = run(
+        &Open(Fake::new(&log)),
+        &runner,
+        &forge,
+        None,
+        &remote,
+        &t,
+        "lineworker@test",
+        T,
+        &crate::model_repair_decide::Gate::default(),
+    )
+    .unwrap();
+    let (runs, comments) = (*runner.runs.borrow(), forge.1.borrow().len());
+    (r, runs, comments)
+}
+
+fn five(utilization: f64) -> Result<Windows, String> {
+    Ok(Windows {
+        five_hour: Some(crate::model_share::Window {
+            utilization,
+            resets_at: 1_800_007_200,
+        }),
+        week: None,
+    })
+}
+
+#[test]
+fn a_window_over_its_share_leaves_the_repair_out_before_anything_is_claimed_or_written() {
+    let (r, runs, comments) = shared_run(five(0.9), true);
+    assert_eq!((runs, comments, r.pushed.as_deref()), (0, 0, None));
+    assert!(!r.spent && r.record.is_none());
+    assert!(r.line.starts_with("left out "), "{}", r.line);
+    assert!(
+        r.line.contains("five-hour") && r.line.contains("2027-"),
+        "{}",
+        r.line
+    );
+}
+
+#[test]
+fn unreadable_usage_with_a_share_set_leaves_the_repair_out() {
+    let (r, runs, comments) = shared_run(Err("no reading".into()), true);
+    assert_eq!((runs, comments), (0, 0));
+    assert!(
+        r.line.contains("unknown") && r.line.contains("no reading"),
+        "{}",
+        r.line
+    );
+}
+
+#[test]
+fn room_in_the_window_or_no_share_lets_the_model_run() {
+    for (usage, share) in [(five(0.1), true), (Err("never asked".into()), false)] {
+        let (_, runs, _) = shared_run(usage, share);
+        assert_eq!(runs, 1);
+    }
 }
 
 #[test]

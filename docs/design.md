@@ -1406,8 +1406,9 @@ repositories still use `GITEA_TOKEN`. `lineworker scan` reads no configuration f
   (`store_file`), see [A daily limit across repositories](#a-daily-limit-across-repositories).
 - When the model reports a usage limit, nothing starts until the reset time it reports (built;
   one hour when it cannot be read).
-- With a subscription, no run starts above configured shares of the five-hour and weekly limits,
-  so that the owner's own sessions keep room.
+- With a subscription, no run starts at or above the configured shares of the five-hour and
+  weekly limits, so that the owner's own sessions keep room (built, #182; see
+  [Shares of a subscription's limits](#shares-of-a-subscriptions-limits)).
 
 ## Usage accounting
 
@@ -1467,6 +1468,8 @@ auth = "api_key"                  # the default: ANTHROPIC_API_KEY, or the key i
 # auth = "subscription"
 # personal_use = true             # required: you state it is individual use
 # subscription_authors = ["me"]   # required: only these authors' pull requests use it
+# subscription_max_share_5h = 0.8    # keep 20 % of the five-hour window free for me
+# subscription_max_share_week = 0.9  # and 10 % of the weekly one
 
 # Optional: model repairs across every repository within 24 hours, counted in a file.
 # repairs_per_day = 20
@@ -1483,6 +1486,40 @@ subscription by mistake. The subscription token is read from `token_file`, else
 `CLAUDE_CODE_OAUTH_TOKEN`; `token_file` next to an API key is refused. Check [Anthropic's terms](https://www.anthropic.com/legal/consumer-terms)
 for your plan.
 
+### Shares of a subscription's limits
+
+With `auth = "subscription"`, `subscription_max_share_5h` and `subscription_max_share_week`
+(0 < x <= 1, refused with an API key, checked at start) keep room for the owner's own sessions:
+a model repair does not start while that window's usage is at or above the share.
+
+```toml
+subscription_max_share_5h = 0.8     # unset: no guard on the five-hour window
+subscription_max_share_week = 0.9
+```
+
+- **Where the usage comes from.** Claude Code's `--output-format json` result carries no limit
+  information. `--output-format stream-json --verbose` emits a `rate_limit_event` whose
+  `rate_limit_info.unifiedWindows.five_hour` and `.seven_day` hold `utilization` (the fraction
+  used) and `resetsAt` (unix seconds), read from the `anthropic-ratelimit-unified-*` headers
+  (checked against Claude Code 2.1.337 with a real subscription run; the fixture is
+  `src/testdata/claude_stream_rate_limit.jsonl`). The event is sent with a model response, so
+  lineworker reads it with one tiny probe turn (`ModelRunner::usage`, "Reply with the word ok.",
+  the configured model, one turn) right before a repair, and uses it only for that decision:
+  nothing is stored, so a stale reading cannot hold or release a run. The probe costs a few
+  tokens of the subscription per repair that gets that far.
+- **The decision** is the pure `model_share::may_start(usage, shares)`: each configured share
+  must have room; if not, the run waits for the window's reset (the later one when both are
+  full). It is left out like a usage limit: no claim, no comment, no attempt counted, the report
+  says why.
+- **Fail closed.** With a share set, a probe that fails, times out, prints no event, or reports
+  no window for a configured share holds the run (the report says "unknown" and why).
+- **Not covered.** A repair in a Kubernetes Job runs the model in the cluster and cannot read the
+  usage: the configuration is refused at start when shares are set and a repository uses the
+  Job runner. The usage is account-wide, so the owner's own interactive sessions are what it
+  sees. Not verified here: the exact set of Claude Code versions and plans whose event carries
+  `unifiedWindows` (an older version fails closed), and the probe through the real `LocalClaude`
+  with a `setup-token` credential (the same command line was run with the owner's login).
+
 ## Known gaps
 
 What a public tool needs and lineworker does not have yet. Each is a direction, not a promise.
@@ -1497,8 +1534,8 @@ without a model, and other conflicts with Claude Code headless, where the reposi
 failing checks are handed over (their repair with a model is the next step of #34). The repair
 with a model was not run against a real model yet. The budgets of a repository's repairs are
 counted over its open pull requests only; the model repairs of the whole installation can be
-capped with `[model] repairs_per_day` (a file store, one process per file), and there are no
-shares of a subscription's five-hour and weekly limits; a usage-limit reset seen in one
+capped with `[model] repairs_per_day` (a file store, one process per file), and a subscription's
+five-hour and weekly limits can keep a share free (local runner only); a usage-limit reset seen in one
 repository holds the others only within one process. The model and the fast check run as
 lineworker's own user, in its working copy, with no isolation beyond Claude Code's
 `--restricted` mode and the scrubbed environment; a Kubernetes Job per attempt is built

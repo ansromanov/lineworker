@@ -174,6 +174,20 @@ fn a_runner_that_is_mistyped_or_incomplete_is_a_configuration_error() {
 }
 
 #[test]
+fn a_subscription_share_cannot_guard_a_job_runner() {
+    let shared = TOML.replace(
+        "api_key_file = \"/etc/lineworker/anthropic-key\"",
+        "auth = \"subscription\"\n    personal_use = true\n    subscription_authors = [\"me\"]\n    subscription_max_share_5h = 0.8",
+    );
+    assert!(shared != TOML);
+    let e = error(&shared);
+    assert!(
+        e.contains("subscription_max_share") && e.contains("kubernetes-job"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_local_runner_takes_no_job_keys_and_a_model_secret_needs_a_model() {
     let local = TOML.replace("kind = \"kubernetes-job\"", "kind = \"local\"");
     assert!(
