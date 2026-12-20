@@ -33,6 +33,8 @@ pub const DEFAULT_LOG_PATTERNS: &[&str] = &[
     "the runner has received a shutdown signal",
     "lost communication with the server",
     "toomanyrequests",
+    "exit code 137",
+    "sccache: error",
 ];
 
 impl Default for InfraRules {
@@ -217,5 +219,18 @@ mod tests {
             Some("error: unused variable".into())
         });
         assert_eq!(asked, vec!["1".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod default_pattern_tests {
+    use super::*;
+
+    #[test]
+    fn known_runner_failures_are_named_by_default() {
+        let rules = InfraRules::default();
+        assert!(rules.names("Process completed with exit code 137."));
+        assert!(rules.names("sccache: error: Failed to create temp dir"));
+        assert!(!rules.names("error[E0308]: mismatched types"));
     }
 }

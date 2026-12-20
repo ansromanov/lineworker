@@ -20,7 +20,7 @@ fn a_problem_is_keyed_by_its_text_without_the_count_of_failed_writes() {
     for (error, key) in [
         (
             "acme/x: GET /repos/acme/x: HTTP 404 Not Found",
-            "acme/x: GET /repos/acme/x: HTTP 404 Not Found",
+            "GET /repos/*: HTTP 404 Not Found",
         ),
         (
             "acme/x:   HTTP 404\n Not Found ",
@@ -372,4 +372,34 @@ fn the_reason_of_a_failed_batch_is_the_error_the_executor_gave() {
     for (result, want) in cases {
         assert_eq!(reason_of(&result).as_deref(), want);
     }
+}
+
+#[test]
+fn the_same_error_of_many_repositories_is_one_problem_with_their_count() {
+    let errors: Vec<String> = (0..22)
+        .map(|i| format!("acme/r{i}: GET /repos/acme/r{i}: HTTP 401 invalid token"))
+        .collect();
+    let refs: Vec<&str> = errors.iter().map(String::as_str).collect();
+    let mut problems = BTreeMap::new();
+    track(&mut problems, &pass(10, &refs), 100);
+    track(&mut problems, &pass(20, &refs), 100);
+    assert_eq!(problems.len(), 1);
+    let p = problems.values().next().unwrap();
+    assert_eq!(p.passes, 2);
+    assert!(
+        p.text.contains("HTTP 401 invalid token (22 repositories"),
+        "{}",
+        p.text
+    );
+}
+
+#[test]
+fn one_server_error_is_not_a_problem_until_it_repeats() {
+    let e = "acme/x: GET /repos/acme/x: HTTP 503 No server is currently available";
+    let mut problems = BTreeMap::new();
+    track(&mut problems, &pass(10, &[e]), 100);
+    assert!(problem_rows(&problems, Some(10)).is_empty());
+    track(&mut problems, &pass(20, &[e]), 100);
+    track(&mut problems, &pass(30, &[e]), 100);
+    assert_eq!(problem_rows(&problems, Some(30)).len(), 1);
 }

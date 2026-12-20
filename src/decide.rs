@@ -12,6 +12,9 @@ use crate::model::{CheckState, OfferWent, PullRequest, Queue, RemovalReason, Tim
 
 const DAY: Time = 24 * 3600;
 
+/// How long after a push a failed check waits for the required checks still queued or running.
+const PENDING_CHECKS_WAIT_SECS: Time = 6 * 3600;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub rules: Rules,
@@ -169,6 +172,19 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
         State::Moving => return Decision::Nothing,
         State::Stuck { class, since } => (class, since),
     };
+
+    // A red check beside checks still queued or running is not judged yet: a CI queue can be
+    // long and a late result may change the picture. A check that is still pending long after the
+    // push is stuck itself, so the wait is capped.
+    if class == Class::Red
+        && now - pr.head_pushed_at < PENDING_CHECKS_WAIT_SECS
+        && pr
+            .checks
+            .iter()
+            .any(|c| c.required && c.state == CheckState::Pending)
+    {
+        return Decision::Nothing;
+    }
 
     // Stuck long enough, and the author has not shown life since.
     let quiet_since = since

@@ -20,12 +20,31 @@ pub struct Problem {
     pub last: Time,
     /// The passes it was seen in.
     pub passes: usize,
+    /// The repositories that had this error in the pass it was last seen in, when the error is the
+    /// same for many of them (a rejected token, a forge that is down).
+    pub repos: BTreeSet<String>,
+}
+
+/// How many passes a server error (5xx) must be seen in before it is a problem:
+/// one failed request that the next pass does not repeat is not.
+const TRANSIENT_PASSES: usize = 3;
+
+/// `acme/app: GET /repos/acme/app: HTTP 401 ...` is `("acme/app", "HTTP 401 ...")`: the error of
+/// one request about one repository, whose cause is what the repositories share.
+fn repo_error(error: &str) -> Option<(String, String)> {
+    let (repo, rest) = error.split_once(": GET /repos/")?;
+    let (path, cause) = rest.split_once(": ")?;
+    (path == repo && !repo.contains(' ') && cause.starts_with("HTTP "))
+        .then(|| (repo.to_string(), cause.to_string()))
 }
 
 /// What makes two errors the same problem: the text with its spacing collapsed, and without the
 /// count of `N write(s) or notice(s) failed`, which changes from pass to pass.
 pub fn problem_key(error: &str) -> String {
     let text = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((_, cause)) = repo_error(&text) {
+        return format!("GET /repos/*: {cause}");
+    }
     const FAILED: &str = " write(s) or notice(s) failed";
     if let Some(head) = text.strip_suffix(FAILED)
         && let Some((repo, count)) = head.rsplit_once(' ')
@@ -40,15 +59,33 @@ pub fn problem_key(error: &str) -> String {
 /// Adds the errors of `pass` to `problems` (each once per pass), keeping at most `max`: the ones
 /// seen most recently.
 pub fn track(problems: &mut BTreeMap<String, Problem>, pass: &PassRecord, max: usize) {
-    let keys: BTreeMap<String, &String> = pass.errors.iter().map(|e| (problem_key(e), e)).collect();
-    for (key, text) in keys {
+    let mut keys: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+    for e in &pass.errors {
+        keys.entry(problem_key(
+            &e.split_whitespace().collect::<Vec<_>>().join(" "),
+        ))
+        .or_default()
+        .push(e);
+    }
+    for (key, texts) in keys {
         let p = problems.entry(key).or_insert(Problem {
             text: String::new(),
             first: pass.at,
             last: pass.at,
             passes: 0,
+            repos: BTreeSet::new(),
         });
-        p.text = short(text, 300);
+        p.repos = texts
+            .iter()
+            .filter_map(|t| repo_error(t).map(|(repo, _)| repo))
+            .collect();
+        p.text = match (p.repos.len(), texts.first().and_then(|t| repo_error(t))) {
+            (n, Some((_, cause))) if n > 1 => short(
+                &format!("{cause} ({n} repositories, e.g. {})", example(&p.repos)),
+                300,
+            ),
+            _ => short(texts[0], 300),
+        };
         p.last = pass.at;
         p.passes += 1;
     }
@@ -62,6 +99,16 @@ pub fn track(problems: &mut BTreeMap<String, Problem>, pass: &PassRecord, max: u
         };
         problems.remove(&oldest);
     }
+}
+
+fn example(repos: &BTreeSet<String>) -> String {
+    repos.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+}
+
+/// A server error seen in few passes: the next request may well have worked.
+fn transient(p: &Problem) -> bool {
+    p.passes < TRANSIENT_PASSES && p.text.starts_with("HTTP 5")
+        || p.passes < TRANSIENT_PASSES && p.text.contains(": HTTP 5")
 }
 
 /// The errors of `current` that `previous` did not have (all of them without a previous pass).
@@ -223,7 +270,7 @@ pub fn problem_rows(
     problems: &BTreeMap<String, Problem>,
     last_pass: Option<Time>,
 ) -> Vec<Vec<String>> {
-    let mut list: Vec<&Problem> = problems.values().collect();
+    let mut list: Vec<&Problem> = problems.values().filter(|p| !transient(p)).collect();
     list.sort_by_key(|p| (std::cmp::Reverse(p.last), std::cmp::Reverse(p.passes)));
     list.iter()
         .map(|p| {
