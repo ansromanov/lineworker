@@ -161,6 +161,74 @@ fn a_working_author_is_told_first_and_given_time() {
 }
 
 #[test]
+fn a_green_pull_request_nobody_queued_is_queued_on_the_next_pass() {
+    let mut pr = pull(T);
+    pr.queue = Queue::NotQueued;
+    assert_eq!(
+        decide_now(&pr, &MainState::default(), T + 60),
+        Decision::Act(Action::Queue)
+    );
+}
+
+#[test]
+fn an_infrastructure_rerun_is_immediate_but_a_model_repair_keeps_the_quiet_window() {
+    let mut pr = pull(T);
+    let mut infra = check("test", CheckState::Failure, Some(T));
+    infra.infrastructure = true;
+    pr.checks = vec![infra];
+    assert_eq!(
+        decide_now(&pr, &MainState::default(), T + 1),
+        Decision::Act(Action::RerunInfrastructure {
+            checks: vec!["test".into()]
+        })
+    );
+
+    let mut pr = pull(T);
+    pr.queue = Queue::Removed {
+        at: T,
+        head: "h1".into(),
+        reason: RemovalReason::FailedCheck,
+        failure: None,
+    };
+    pr.checks = vec![{
+        let mut check = check("test", CheckState::Failure, Some(T));
+        check.infrastructure = true;
+        check
+    }];
+    assert_eq!(
+        decide_now(&pr, &MainState::default(), T + 1),
+        Decision::Act(Action::RerunInfrastructure {
+            checks: vec!["test".into()]
+        })
+    );
+
+    let mut pr = pull(T);
+    let mut infra = check("test", CheckState::Failure, Some(T + 1000));
+    infra.infrastructure = true;
+    pr.checks = vec![infra];
+    pr.history.reruns.push("h1".into());
+    assert_eq!(
+        decide_now(&pr, &MainState::default(), T + 1300),
+        Decision::Wait {
+            class: Class::Red,
+            until: Some(T + 1600),
+            why: WaitReason::TooRecent
+        }
+    );
+
+    let mut pr = pull(T);
+    pr.checks = vec![check("test", CheckState::Failure, Some(T))];
+    assert_eq!(
+        decide_now(&pr, &MainState::default(), T + 300),
+        Decision::Wait {
+            class: Class::Red,
+            until: Some(T + 600),
+            why: WaitReason::TooRecent
+        }
+    );
+}
+
+#[test]
 fn a_green_pull_request_that_nobody_queued_is_queued() {
     let mut pr = pull(T);
     pr.queue = Queue::NotQueued;
@@ -655,6 +723,24 @@ fn a_red_check_beside_running_checks_waits_until_they_finish_but_not_forever() {
         decide_now(&pr, &MainState::default(), T + 3 * 3600),
         Decision::Nothing
     ));
+}
+
+#[test]
+fn an_explicit_short_not_queued_wait_keeps_the_global_minimum() {
+    let mut pr = pull(T);
+    pr.queue = Queue::NotQueued;
+    let config = Config {
+        not_queued_after_secs: Some(300),
+        ..Config::default()
+    };
+    assert_eq!(
+        decide(&pr, &MainState::default(), T + 600, &config),
+        Decision::Wait {
+            class: Class::NotQueued,
+            until: Some(T + 660),
+            why: WaitReason::TooRecent
+        }
+    );
 }
 
 #[test]

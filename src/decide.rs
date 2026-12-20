@@ -200,10 +200,11 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
     let wait = match class {
         Class::NotQueued => config
             .not_queued_after_secs
-            .unwrap_or(config.act_after_secs),
+            .map(|wait| wait.max(config.act_after_secs))
+            .unwrap_or(0),
+        Class::Red | Class::RemovedFromQueue if infrastructure_rerun_checks(pr).is_some() => 0,
         _ => config.act_after_secs,
-    }
-    .max(config.act_after_secs);
+    };
     if now - quiet_since < wait {
         return Decision::Wait {
             class,
@@ -296,25 +297,26 @@ fn act_alone(
 }
 
 fn repair_failure(pr: &PullRequest, class: Class, now: Time, config: &Config) -> Decision {
-    // An infrastructure failure gets one rerun per head, without a model; only when every
-    // failed required check is one, since a rerun cannot fix a failure of the change.
-    let failed: Vec<_> = pr
-        .checks
-        .iter()
-        .filter(|c| c.required && c.state == CheckState::Failure)
-        .collect();
-    if !pr.history.reruns.contains(&pr.head)
-        && !failed.is_empty()
-        && failed.iter().all(|c| c.infrastructure)
-    {
-        return Decision::Act(Action::RerunInfrastructure {
-            checks: failed.iter().map(|c| c.name.clone()).collect(),
-        });
+    if let Some(checks) = infrastructure_rerun_checks(pr) {
+        return Decision::Act(Action::RerunInfrastructure { checks });
     }
     match budget(pr, now, config) {
         Some(why) => Decision::HandToOwner { class, why },
         None => Decision::Act(Action::RepairFailure { class }),
     }
+}
+
+/// Failed required checks eligible for the one infrastructure rerun, if any.
+fn infrastructure_rerun_checks(pr: &PullRequest) -> Option<Vec<String>> {
+    let failed: Vec<_> = pr
+        .checks
+        .iter()
+        .filter(|c| c.required && c.state == CheckState::Failure)
+        .collect();
+    (!pr.history.reruns.contains(&pr.head)
+        && !failed.is_empty()
+        && failed.iter().all(|c| c.infrastructure))
+    .then(|| failed.iter().map(|c| c.name.clone()).collect())
 }
 
 /// What comes before a hand-over to a person.
