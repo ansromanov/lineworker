@@ -96,6 +96,9 @@ may vanish.
 
 `/` is server-rendered HTML with no script (it refreshes itself every 30 seconds) and shows:
 
+- **Summary cards** at the top: how many pull requests are stuck now (and by class), how long ago
+  the last pass ran and whether repositories failed in it, what lineworker did and failed in the last
+  24 hours (and how many it handed to a person), counted from the last 200 actions kept, and how many problems are open.
 - **Needs attention now**: every open pull request that is stuck (red, in conflict, not queued,
   ...) as of the last read of its repository, stuck longest first: its title, class, how long it
   has been in that class, the last thing lineworker did about it (with the reason when it
