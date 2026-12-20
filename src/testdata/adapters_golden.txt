@@ -70,7 +70,7 @@ acme/shop · default branch main: green
     },
     Comment {
         number: 3,
-        body: "<!-- lineworker: offered head=head3000000 class=threads -->\n**lineworker** offered this pull request to the project's developers, since nobody works on its branch (green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet). It hands it to a person at 14:00 UTC unless a new push comes first.",
+        body: "<!-- lineworker: offered head=head3000000 class=threads -->\n**lineworker** offered this pull request to whoever can take it (its author's session is asked to resume, or the project's developers are offered it), since nobody works on its branch (green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet). It hands it to a person at 14:00 UTC unless a new push comes first.",
     },
 ]
 -- #4
@@ -95,7 +95,7 @@ acme/shop · default branch main: green
     },
     Comment {
         number: 4,
-        body: "<!-- lineworker: offered head=head4000000 class=red -->\n**lineworker** offered this pull request to the project's developers, since nobody works on its branch (red for 1 h; repairing it needs a model, and model repair is not set up for this repository ([repository.repair.model])). It hands it to a person at 14:00 UTC unless a new push comes first.",
+        body: "<!-- lineworker: offered head=head4000000 class=red -->\n**lineworker** offered this pull request to whoever can take it (its author's session is asked to resume, or the project's developers are offered it), since nobody works on its branch (red for 1 h; repairing it needs a model, and model repair is not set up for this repository ([repository.repair.model])). It hands it to a person at 14:00 UTC unless a new push comes first.",
     },
 ]
 -- #5
@@ -206,7 +206,7 @@ acme/infra · default branch main: green
     },
     Comment {
         number: 3,
-        body: "<!-- lineworker: offered head=head3000000 class=threads -->\n**lineworker** offered this pull request to the project's developers, since nobody works on its branch (green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet). It hands it to a person at 14:00 UTC unless a new push comes first.",
+        body: "<!-- lineworker: offered head=head3000000 class=threads -->\n**lineworker** offered this pull request to whoever can take it (its author's session is asked to resume, or the project's developers are offered it), since nobody works on its branch (green, blocked by unresolved review threads for 1 h; lineworker cannot fix this itself yet). It hands it to a person at 14:00 UTC unless a new push comes first.",
     },
 ]
 -- #4
@@ -231,7 +231,7 @@ acme/infra · default branch main: green
     },
     Comment {
         number: 4,
-        body: "<!-- lineworker: offered head=head4000000 class=red -->\n**lineworker** offered this pull request to the project's developers, since nobody works on its branch (red for 1 h; repairing it needs a model, and model repair is not set up for this repository ([repository.repair.model])). It hands it to a person at 14:00 UTC unless a new push comes first.",
+        body: "<!-- lineworker: offered head=head4000000 class=red -->\n**lineworker** offered this pull request to whoever can take it (its author's session is asked to resume, or the project's developers are offered it), since nobody works on its branch (red for 1 h; repairing it needs a model, and model repair is not set up for this repository ([repository.repair.model])). It hands it to a person at 14:00 UTC unless a new push comes first.",
     },
 ]
 -- #5
