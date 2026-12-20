@@ -1146,6 +1146,11 @@ url_file = "/secrets/webhook-url"   # the URL often holds a secret: it is read f
 # digest_secs = 86400   # also POST the /digest text once a day
 ```
 
+`[chappe] digest_secs` does the same for chappe: a notice to the owner with the reason `digest`, no pull
+and no head, whose `what` is "N pull request(s) stuck, M open problem(s); details at the stats page" and
+whose `why` is the last-24-hours line (300 and 200 characters at most). chappe takes one a day per bot
+(20 hours); a refusal is printed and tried again on the next pass.
+
 The body is `{event, repository, pull, head, reason, what, why, link, text}` (`text` is `what` and
 `why` joined, ready for a chat). It sends only **hand-overs**: they already carry one marker
 comment per head, so a repeat on the next run writes nothing. A webhook cannot answer "told

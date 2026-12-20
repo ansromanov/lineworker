@@ -98,10 +98,10 @@ use crate::classify::{OWN, Rules};
 use crate::decide::{Config, NotifyTo};
 use crate::mainline::DirectPushRules;
 
-use crate::config_sections::{project_of, valid_project};
+use crate::config_sections::{digest_period_ok, project_of, valid_project};
 
 pub use crate::config_sections::{
-    AppSection, ChappeSection, GiteaSection, GithubSection, WebhookSection,
+    AppSection, ChappeSection, GiteaSection, GithubSection, WebhookSection, digest_project,
 };
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -365,9 +365,7 @@ impl File {
             if w.wait_secs.is_some_and(|s| !(0..=86_400).contains(&s)) {
                 return Err("the webhook section's wait_secs is from 0 to 86400 (a day)".into());
             }
-            if w.digest_secs
-                .is_some_and(|s| !(3_600..=604_800).contains(&s))
-            {
+            if !digest_period_ok(w.digest_secs) {
                 return Err(
                     "the webhook section's digest_secs is from 3600 (an hour) to 604800 (a week)"
                         .into(),
@@ -375,6 +373,12 @@ impl File {
             }
         }
         if let Some(c) = &file.chappe {
+            if !digest_period_ok(c.digest_secs) {
+                return Err(
+                    "the chappe section's digest_secs is from 3600 (an hour) to 604800 (a week)"
+                        .into(),
+                );
+            }
             if !(c.url.starts_with("https://") || c.url.starts_with("http://")) {
                 return Err(format!(
                     "the chappe url is an http(s) address, not {:?}",

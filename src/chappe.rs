@@ -266,6 +266,38 @@ fn shaped(n: &Notice, to: &str) -> Result<(String, String, String, Option<String
     Ok(("owner".to_string(), what, why, None))
 }
 
+/// `what` (at most 300 characters) and `why` (at most 200) of a digest notice, squeezed from the
+/// plain text of [`crate::stats::digest`]: the counts of what is stuck and of open problems, and
+/// the line of the last 24 hours. The details stay on the stats page.
+pub fn squeeze_digest(text: &str) -> (String, String) {
+    let count = |tail: &str| {
+        text.lines()
+            .find(|l| l.ends_with(tail))
+            .and_then(|l| l.split_whitespace().next()?.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let what = format!(
+        "{} pull request(s) stuck, {} open problem(s); details at the stats page",
+        count("pull request(s) stuck:"),
+        count("open problem(s):")
+    );
+    let why = text
+        .lines()
+        .find(|l| l.starts_with("Last 24 h"))
+        .unwrap_or("lineworker's periodic digest");
+    (shorten(&what, 300), shorten(why, 200))
+}
+
+/// The body of the digest notice: to the owner, reason `digest`, no pull and no head (chappe
+/// refuses both for it).
+pub fn digest_body(handle: &str, text: &str) -> Value {
+    let (what, why) = squeeze_digest(text);
+    json!({
+        "handle": handle, "kind": "notice", "to": "owner",
+        "what": what, "why": why, "reason": "digest"
+    })
+}
+
 /// The chappe notifier.
 pub struct Chappe<H> {
     http: H,
@@ -310,6 +342,23 @@ impl<H: Http> Chappe<H> {
                 "name": STEWARD_NAME, "name_by_hand": true
             }),
         )
+    }
+
+    /// Sends the digest (the text of `/digest`) to the owner as a notice with the reason
+    /// `digest`, from the steward session of `project`. chappe takes one per bot per 20 hours
+    /// (`429`, code `steward-digest`): that is an error for the caller to report.
+    pub fn digest(&self, project: &str, text: &str) -> Result<(), String> {
+        let mut body = digest_body(&self.steward(project)?, text);
+        let mut answer = self.call("POST", "/v1/messages", Some(&body))?;
+        if matches!(answer.0, 404 | 410) {
+            self.steward.set(None);
+            body["handle"] = json!(self.steward(project)?);
+            answer = self.call("POST", "/v1/messages", Some(&body))?;
+        }
+        match answer.0 {
+            201 => Ok(()),
+            status => Err(refused("POST /v1/messages", status, &answer.1)),
+        }
     }
 
     /// Registers a steward session (which ends lineworker's earlier one) and keeps its handle.

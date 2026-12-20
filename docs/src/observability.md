@@ -101,8 +101,9 @@ may vanish.
   24 hours (and how many it handed to a person), counted from the last 200 actions kept, and how many problems are open.
 - **`/digest`**: the same state as plain text for one reader (what is stuck, grouped by repository,
   what was done and failed in the last 24 hours, open problems), so a timer or an agent can fetch
-  one message a day instead of reading a comment per event. Sending it is not built in: chappe's
-  notice reasons are a closed list.
+  one message a day instead of reading a comment per event. `[webhook] digest_secs` posts it to a
+  URL; `[chappe] digest_secs` sends the owner a one-line summary (counts of stuck pull requests and
+  open problems, and the last 24 hours) as a chappe notice with the reason `digest`.
 - **Needs attention now**: every open pull request that is stuck (red, in conflict, not queued,
   ...) as of the last read of its repository, stuck longest first: its title, class, how long it
   has been in that class, the last thing lineworker did about it (with the reason when it

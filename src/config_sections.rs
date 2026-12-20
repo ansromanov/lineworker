@@ -46,6 +46,9 @@ pub struct ChappeSection {
     /// How long an offered pull request has no new push before the hand-over (default 14400;
     /// 0 adds no wait beyond the `offer_secs` grace).
     pub handover_after_secs: Option<i64>,
+    /// Also send the digest (what `/digest` serves, squeezed) to the owner this often, in
+    /// seconds (an hour to a week; the first one a period after the start). Unset: no digest.
+    pub digest_secs: Option<i64>,
 }
 
 /// The `[webhook]` section: where hand-overs are POSTed.
@@ -59,6 +62,17 @@ pub struct WebhookSection {
     /// Also POST the plain-text digest (what `/digest` serves) this often, in seconds (an hour to
     /// a week; the first one a period after the start). Unset: no digest.
     pub digest_secs: Option<i64>,
+}
+
+/// Whether `secs` is a digest period: an hour to a week.
+pub(crate) fn digest_period_ok(secs: Option<i64>) -> bool {
+    secs.is_none_or(|s| (3_600..=604_800).contains(&s))
+}
+
+/// The chappe project the digest comes from: that of the first repository named without a `*`.
+pub fn digest_project(repositories: &[crate::config::Repository]) -> Option<String> {
+    let r = repositories.iter().find(|r| !r.name.contains('*'))?;
+    Some(project_of(&r.name, r.chappe_project.as_deref()))
 }
 
 /// Whether chappe would take `name` as a project: lowercase letters, digits and `-`, at most
