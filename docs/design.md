@@ -14,8 +14,9 @@ comments as state that other accounts cannot forge, state in a GitHub check run,
 requests with `cache_file`, rate-limit backoff, Prometheus metrics, `serve` with a stats page,
 deployment examples, the repair of a conflict in regenerable files without a model (opt-in
 per repository), and the repair of other conflicts and of failed required checks with Claude
-Code headless (opt-in per repository and per case; not yet run against a real model). Not
-built: review.
+Code headless (opt-in per repository and per case; not yet run against a real model). Review
+(opt-in per repository): built as a vertical slice, see [Review](#review-optional).
+Not built: a review as a GitHub review with inline comments, and a review of a fork.
 [Known gaps](#known-gaps) lists what a public tool still lacks.
 
 The core depends on no particular merge queue, notifier or review bot. It asks three small
@@ -1034,11 +1035,59 @@ minted against GitHub.
 
 ### Review (optional)
 
-Once per head commit: the same workspace, a read-only tool list, a prompt that asks for findings a
-reader can act on (correctness, broken rules of the repository's `AGENTS.md`), each with a file, a
-line and a confidence, at most ten, no style remarks a linter already makes. Posted as one review of
-type "comment" by a separate account: it never approves or requests changes, so it cannot block the
-queue. Repair does not act on review findings.
+Built: opt-in with `review = true` on a `[[repository]]` (default off); `src/review.rs`.
+
+Once per head commit of an open pull request that is not a draft, not Dependabot's, not a release
+(a title that starts with one of the repository's `release_titles`, `wip:`, `draft:`) and has no
+label that keeps lineworker away (`lineworker: off`). The pull request's branch is checked out
+at its head in the clean workspace of the repair, and a model gets `git diff origin/BASE...HEAD`
+(cut at `max_diff_bytes`, in the data block, with the title and the branch names) and the three
+tools `Read`, `Glob`, `Grep`: no shell, no network, nothing that writes. The prompt asks for
+findings a reader can act on (a bug, a security problem, a broken rule of the repository's
+`AGENTS.md` or `CLAUDE.md`), each as a line `LINEWORKER: FINDING <high|medium|low> <path>:<line>
+<text>`, at most ten, no style remark a linter already makes, and not to read or quote files
+under the `deny_paths`. Lines with another confidence, an absolute path or a `..` path are
+dropped. An answer ends with `LINEWORKER: RESOLVED` (reviewed; no finding line means none was
+found) or `LINEWORKER: UNRESOLVED <why>`.
+
+It is written as one ordinary comment of lineworker's account (the only forge write the step
+has, [`Write::Comment`]), so it cannot approve, request changes or block anything, and repair never
+reads it. The comment starts with a marker `<!-- lineworker: review head=SHA findings=N -->`;
+the next pass reads it back and reviews no head that has one. The model's words are scrubbed of
+lines that look like secrets and of pings and links, as a repair's thread replies are.
+
+What it reuses, and so what limits it: `[repository.repair.model]` for the model, `max_turns`,
+`timeout_secs`, `max_diff_bytes`, `deny_paths`, `per_day` and the subscription rule of `[model]`
+(`personal_use`, `subscription_authors`); `[model]` for the credential and for `repairs_per_day`,
+`tokens_per_day` and `cost_usd_per_day`, which count reviews like repairs (a review's run is
+recorded in the store and its tokens and cost in the repair log, with `case` `review`); the usage
+limit (a review hitting it is noted in a marker `why=usage-limit until=T`, which is not a review of
+the head, so the head is reviewed after the reset); the isolation of the child, the allow-listed
+environment and the search of the working copy for the credential (a copy that holds it discards
+the review). The circuit breaker of the repository (`disable_after_failures`) holds reviews, and
+reviews do not count in its streak, so a failing review never switches repair off. A configuration
+that cannot review (`review = true` without `[repository.repair.model]` or `[model]`; a repair on a
+Job runner, since the review runs only in lineworker's process) is refused at start or reported
+every pass as a configuration problem.
+
+Decisions made where the issue left room, each the smallest safe choice:
+
+- A head is reviewed once whatever came of it. A run that gave no review (a timeout, `UNRESOLVED`,
+  another model, a leaked credential) is noted in the same marker with `why=failed`, so a paid
+  run is not repeated on the head. A run that failed before the model started (checkout, diff)
+  writes nothing and is tried again next pass: it cost nothing.
+- The workspace holds the pull request's head, not the default branch: a read-only model needs
+  the changed files at their new state, and the diff alone does not show the callers.
+- The review is a comment of the issue kind, not a GitHub pull request review with inline
+  comments: the marker must be readable as history on every forge, and a line the model gets
+  wrong would make the whole inline review fail. Findings carry `path:line` in text.
+- A fork's pull request is not reviewed (the repository's token cannot fetch it).
+- There is no claim and no notice to the author's session: nothing is pushed, so nothing can
+  race with a person.
+- One extra read of the repository per pass; a pass without `apply` only says what it would
+  review.
+
+Not verified against a real model or a real repository: see the pull request.
 
 ## The first slice
 

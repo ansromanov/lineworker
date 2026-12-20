@@ -56,6 +56,9 @@
 //! # The chappe project of the repository, when chappe is configured (default: the repository's
 //! # name in lowercase).
 //! chappe_project = "deploy"
+//! # Optional: a model reviews each head once, in one advisory comment; needs [model] and
+//! # [repository.repair.model] below, whose model and limits it uses (default false).
+//! # review = true
 //!
 //! # Optional: repair a conflict that is only in files the repository regenerates, without a
 //! # model (off without this section). Commands are argv, never a shell.
@@ -277,6 +280,9 @@ pub struct Repository {
     pub release_titles: Option<Vec<String>>,
     pub release_labels: Option<Vec<String>>,
     pub review_marker: Option<String>,
+    /// A model reviews each head once, in one advisory comment (`src/review.rs`); off by default.
+    /// Takes its model and limits from `[repository.repair.model]` and needs `[model]`.
+    pub review: Option<bool>,
     /// The chappe project of the repository; default its name in lowercase.
     pub chappe_project: Option<String>,
     /// Repairing a conflict in regenerable files without a model; off without it.
@@ -333,6 +339,7 @@ impl File {
         }
         file.check_forges()?;
         file.check_coordination()?;
+        file.check_review()?;
         match file.state.as_deref() {
             None | Some("comments") => {}
             Some("checks") => {

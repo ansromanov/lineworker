@@ -741,4 +741,31 @@ fn the_webhook_digest_period_is_an_hour_to_a_week() {
         );
         assert_eq!(File::parse(&text).is_ok(), ok, "{v}");
     }
+
+fn review_is_off_by_default_and_needs_the_model_repair_section_and_the_model() {
+    let base = r#"
+        [model]
+        [[repository]]
+        name = "acme/shop"
+        review = true
+        [repository.repair]
+        fast_check = ["cargo", "check"]
+        [repository.repair.model]
+
+        [[repository]]
+        name = "acme/web"
+        "#;
+    let file = File::parse(base).unwrap();
+    assert!(file.review_for("ACME/shop"));
+    assert!(!file.review_for("acme/web"));
+    assert!(!file.review_for("acme/other"));
+    // `review = false` is off, like leaving it out.
+    let off = File::parse(&base.replace("review = true", "review = false")).unwrap();
+    assert!(!off.review_for("acme/shop"));
+    // The review takes its model and limits from the model repair: without it, or without
+    // `[model]`, the file is refused at start rather than quietly reviewing nothing.
+    let no_section = base.replace("        [repository.repair.model]\n", "");
+    assert!(File::parse(&no_section).unwrap_err().contains("review"));
+    let no_model = base.replace("        [model]\n", "");
+    assert!(File::parse(&no_model).unwrap_err().contains("[model]"));
 }

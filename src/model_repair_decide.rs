@@ -17,7 +17,7 @@ use crate::model::{CheckState, PullRequest, Time};
 use crate::model_access::ModelSection;
 use crate::repair_decide::safe_branch;
 
-const DAY: Time = 24 * 3600;
+pub(crate) const DAY: Time = 24 * 3600;
 
 /// The most of the conflict diff a prompt may hold (and a workspace reads).
 pub const MAX_DIFF_CAP: usize = 64 * 1024;

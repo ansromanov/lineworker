@@ -556,6 +556,7 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
             &config,
             repair.as_ref(),
         );
+        let pass_ok = result.is_ok();
         match result {
             Ok(outcome) => {
                 print!("{}", outcome.report);
@@ -581,6 +582,41 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
                         "forge {}, owner {}: the token was rejected (HTTP 401); the owner's other repositories are skipped in this pass",
                         owner.0, owner.1
                     ));
+                }
+            }
+        }
+        // The review step: opt-in, one advisory comment per head, after the repair.
+        if pass_ok && file.review_for(repo.name.trim()) {
+            let reviewed = match (&repair, &claude) {
+                (Some(repair), Some(claude)) => lineworker::review::pass(
+                    a.as_ref(),
+                    a.as_ref(),
+                    &lineworker::workspace::LocalGits,
+                    claude,
+                    store.as_ref(),
+                    repo.name.trim(),
+                    now(),
+                    &config,
+                    repair,
+                    apply,
+                ),
+                _ => Err("review = true, but its repair section or [model] is not usable".into()),
+            };
+            match reviewed {
+                Ok(outcome) => {
+                    print!("{}", outcome.report);
+                    if outcome.failures > 0 {
+                        let e =
+                            format!("{}: {} review write(s) failed", repo.name, outcome.failures);
+                        eprintln!("lineworker: {e}");
+                        errors.push(e);
+                        failed += 1;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("lineworker: {}: {e}", repo.name);
+                    errors.push(format!("{}: {e}", repo.name));
+                    failed += 1;
                 }
             }
         }
