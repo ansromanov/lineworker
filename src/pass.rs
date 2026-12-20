@@ -683,13 +683,7 @@ pub fn run_with_pending(
                 } else {
                     let mut executable = Vec::with_capacity(writes.len());
                     for write in writes {
-                        if let Write::OwnerDigest(entry) = write {
-                            if let Some(pending) = pending.as_deref_mut() {
-                                pending.record(entry.clone());
-                            } else {
-                                crate::owner_digest::record(entry.clone());
-                            }
-                        } else {
+                        if !matches!(write, Write::OwnerDigest(_)) {
                             executable.push(write.clone());
                         }
                     }
@@ -699,6 +693,7 @@ pub fn run_with_pending(
                     sent = crate::stats_view::sent_of(&executable, &result);
                     match result {
                         Ok((done, failed)) => {
+                            queue_owner_entries(writes, &mut pending);
                             failures += failed;
                             let _ = store.record(&key(&planned.repo, pr.number, "writes"), now);
                             done.join("; ")
@@ -721,6 +716,7 @@ pub fn run_with_pending(
                                 }
                                 match again {
                                     Ok((done, failed)) => {
+                                        queue_owner_entries(&fallback, &mut pending);
                                         failures += failed;
                                         line.push_str(&done.join("; "));
                                     }
@@ -754,6 +750,19 @@ pub fn run_with_pending(
         &lines
     });
     Ok(Outcome { report, failures })
+}
+
+fn queue_owner_entries(writes: &[Write], pending: &mut Option<&mut crate::owner_digest::Pending>) {
+    for write in writes {
+        let Write::OwnerDigest(entry) = write else {
+            continue;
+        };
+        if let Some(pending) = pending.as_deref_mut() {
+            pending.record(entry.clone());
+        } else {
+            crate::owner_digest::record(entry.clone());
+        }
+    }
 }
 
 #[cfg(test)]

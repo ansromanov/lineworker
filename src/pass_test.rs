@@ -272,6 +272,39 @@ fn a_pass_collects_multiple_owner_stage_pulls_without_per_pull_notices() {
 }
 
 #[test]
+fn a_failed_handover_does_not_add_its_pull_to_the_owner_digest() {
+    let exec = Recording {
+        refuse: true,
+        ..Recording::default()
+    };
+    let store = MemoryStore::default();
+    let mut pending = crate::owner_digest::Pending::default();
+    let config = Config {
+        notify: Some(crate::decide::NotifyTo {
+            project: "shop".into(),
+            repo: "acme/shop".into(),
+        }),
+        ..Config::default()
+    };
+
+    let out = run_with_pending(
+        &repo(vec![conflict(7)]),
+        &exec,
+        None,
+        &store,
+        true,
+        "acme/shop",
+        LATER,
+        &config,
+        None,
+        Some(&mut pending),
+    )
+    .unwrap();
+
+    assert!(pending.snapshot().is_empty(), "{}", out.report);
+}
+
+#[test]
 fn a_decision_names_its_class_for_metrics() {
     use crate::classify::{Class, SkipReason};
     use crate::decide::{Action, Decision};
