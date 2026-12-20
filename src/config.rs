@@ -34,6 +34,9 @@
 //! quiet_secs = 1800
 //! # A green pull request nobody queued waits this long (default: quiet_secs).
 //! not_queued_secs = 3600
+//! # Red-main hand-over and repair proposal (default off); wait after the branch notice.
+//! main_red_enabled = true
+//! main_red_wait_secs = 600
 //! # Title prefixes of pull requests lineworker leaves alone, added to "WIP:", "Draft:" and
 //! # those of release pull requests.
 //! skip_title_prefixes = ["deploy:"]
@@ -158,9 +161,13 @@ pub struct File {
     pub repair_ask_secs: Option<i64>,
     pub repair_offer_secs: Option<i64>,
     pub repair_idle_secs: Option<i64>,
+    /// Red-main hand-over and proposal flow; disabled unless a repository opts in.
+    pub main_red_enabled: Option<bool>,
+    /// Wait after the main-red branch notice before a repair proposal is eligible.
+    pub main_red_wait_secs: Option<i64>,
 }
 
-fn default_forge() -> String {
+pub(crate) fn default_forge() -> String {
     "github".into()
 }
 
@@ -251,66 +258,19 @@ impl MergeQueue {
     }
 }
 
-/// What one repository changes from the defaults.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Repository {
-    /// `owner/name`, compared without case.
-    pub name: String,
-    /// The name of a `[[forge]]`, or `github` / `gitea` for the default of that kind.
-    #[serde(default = "default_forge")]
-    pub forge: String,
-    /// The queue to queue into: `none`, `forge` (GitHub's auto-merge or merge queue; the
-    /// default for GitHub), `gitea-mq` (Gitea only; Gitea's default is `none`) or `label`.
-    pub merge_queue: Option<MergeQueue>,
-    /// The label that puts a pull request into the queue; required by `merge_queue = "label"`
-    /// and only allowed with it.
-    pub queue_label: Option<String>,
-    #[serde(default)]
-    pub direct_push_authors: Vec<String>,
-    #[serde(default)]
-    pub direct_push_subjects: Vec<String>,
-    pub infrastructure_fast_failure_secs: Option<i64>,
-    /// How long a pull request stays in one class, with no push or comment of its author, before
-    /// lineworker acts (default 600). Longer where nobody tells lineworker who works on a branch.
-    pub quiet_secs: Option<i64>,
-    /// How long a green pull request nobody queued stays alone before lineworker queues it
-    /// (never less than `quiet_secs`); a merge queue or a slow CI may need longer than a failure does.
-    pub not_queued_secs: Option<i64>,
-    #[serde(default)]
-    pub infrastructure_jobs: Vec<String>,
-    #[serde(default)]
-    pub infrastructure_log_patterns: Vec<String>,
-    #[serde(default)]
-    pub skip_title_prefixes: Vec<String>,
-    /// Overrides the file's `merge_method` for this repository.
-    pub merge_method: Option<String>,
-    /// Replaces the default review bots.
-    pub review_bots: Option<Vec<String>>,
-    /// Replace the top level's (or the default) release titles and labels.
-    pub release_titles: Option<Vec<String>>,
-    pub release_labels: Option<Vec<String>>,
-    pub review_marker: Option<String>,
-    /// A model reviews each head once, in one advisory comment (`src/review.rs`); off by default.
-    /// Takes its model and limits from `[repository.repair.model]` and needs `[model]`.
-    pub review: Option<bool>,
-    /// With `review`: on GitHub post the findings that sit on a line of the diff as inline
-    /// comments of a pull request review (event COMMENT); off by default.
-    pub review_inline: Option<bool>,
-    /// The chappe project of the repository; default its name in lowercase.
-    pub chappe_project: Option<String>,
-    /// Repairing a conflict in regenerable files without a model; off without it.
-    pub repair: Option<crate::repair_decide::RepairSection>,
-    /// Override the top level's `repair_coordination` and durations for this repository.
-    pub repair_coordination: Option<crate::repair_coord::Mode>,
-    pub repair_ask_secs: Option<i64>,
-    pub repair_offer_secs: Option<i64>,
-    pub repair_idle_secs: Option<i64>,
-}
+pub use crate::config_repository::Repository;
 
 impl File {
     pub fn parse(text: &str) -> Result<File, String> {
         let file: File = toml::from_str(text).map_err(|e| format!("the configuration: {e}"))?;
+        if file.main_red_wait_secs.is_some_and(|secs| secs < 0)
+            || file
+                .repositories
+                .iter()
+                .any(|r| r.main_red_wait_secs.is_some_and(|secs| secs < 0))
+        {
+            return Err("the configuration has a negative main_red_wait_secs".into());
+        }
         if file.label.as_deref().is_some_and(|l| l.trim().is_empty()) {
             return Err("the configuration has an empty label".into());
         }
@@ -727,6 +687,8 @@ impl File {
             .owner_digest
             .as_ref()
             .is_some_and(|o| o.enabled == Some(true));
+        config.main_red_enabled = self.main_red_enabled.unwrap_or(false);
+        config.main_red_wait_secs = self.main_red_wait_secs.unwrap_or(config.author_wait_secs);
         if let Some(c) = &self.chappe {
             let project = project_of(repo, named.and_then(|r| r.chappe_project.as_deref()));
             config.notify = valid_project(&project).then(|| NotifyTo {
@@ -773,6 +735,8 @@ impl File {
                 config.act_after_secs = secs;
             }
             config.not_queued_after_secs = r.not_queued_secs;
+            config.main_red_enabled = r.main_red_enabled.unwrap_or(config.main_red_enabled);
+            config.main_red_wait_secs = r.main_red_wait_secs.unwrap_or(config.main_red_wait_secs);
             // A queue of the wrong kind (a pattern entry matching another forge) is ignored.
             if let Some(q) = r.merge_queue
                 && kind.is_none_or(|k| q.fits(k))

@@ -16,6 +16,11 @@ deployment examples, the repair of a conflict in regenerable files without a mod
 per repository), and the repair of other conflicts and of failed required checks with Claude
 Code headless (opt-in per repository and per case; not yet run against a real model). Review
 (opt-in per repository): built as a vertical slice, see [Review](#review-optional).
+The red-default-branch flow is opt-in per repository. It routes `main-red` to the merged pull
+request's branch session, waits `main_red_wait_secs` (600 seconds by default), then can open a
+model-generated repair proposal from the recorded default-branch head. It is GitHub-only; it
+fails closed without merged-pull facts, failed-check logs, or a fresh default-branch head. An
+infrastructure failure gets one recorded rerun before the branch notice.
 Not built: a review of a fork. The review in a Kubernetes Job is built (not run in a cluster).
 [Known gaps](#known-gaps) lists what a public tool still lacks.
 
@@ -316,6 +321,10 @@ sent and the report says why. Without chappe the report alone says the default b
 
 chappe does not let a steward address a role or a whole project (`@dev`, `project:`), so "a
 notice to the project's developers" reaches only whoever works on the default branch.
+The GitHub Actions `run_attempt` (including an in-progress retry) is the durable infrastructure-rerun marker. The proposal branch
+`lineworker/main-red-<head>` is the durable repair-attempt marker, even without a configured state
+store; if the branch ref cannot be read, lineworker does not start another model proposal. An
+infrastructure failure with no identified merged pull request is reported without rerunning it.
 
 ### Claiming a branch during a repair
 
@@ -1259,6 +1268,8 @@ review_marker = "<!-- code-review: done -->" # an author's comment once reviewed
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
 quiet_secs = 600                       # wait before repairs and hand-overs
+main_red_enabled = false               # opt in to red default-branch hand-over and proposal
+main_red_wait_secs = 600               # wait after the red head before a model proposal
 not_queued_secs = 3600                 # optional longer wait before queueing a green pull request
 infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 is off
 infrastructure_jobs = ["*setup*"]                     # check names that only prepare a runner

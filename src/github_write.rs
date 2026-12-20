@@ -12,6 +12,14 @@ use crate::github::GitHub;
 /// A REST request: method, path, body.
 pub type Request = (&'static str, String, Value);
 
+pub fn proposal_request(repo: &str, branch: &str, base: &str, title: &str, body: &str) -> Request {
+    (
+        "POST",
+        format!("/repos/{repo}/pulls"),
+        json!({ "head": branch, "base": base, "title": title, "body": body }),
+    )
+}
+
 /// The REST requests of a label or a comment; a queue goes through GraphQL and a rerun through
 /// the workflow runs ([`rerun_requests`]).
 pub fn rest_requests(repo: &str, write: &Write) -> Vec<Request> {
@@ -139,6 +147,18 @@ pub fn graphql_errors(answer: &Value) -> Option<String> {
 }
 
 impl Writer for GitHub {
+    fn create_proposal(
+        &self,
+        repo: &str,
+        branch: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(), String> {
+        let (method, path, body) = proposal_request(repo, branch, base, title, body);
+        self.send(method, &path, &body).map(|_| ())
+    }
+
     fn write(&self, repo: &str, write: &Write) -> Result<(), String> {
         if let Write::Queue {
             number,
@@ -217,6 +237,18 @@ impl Writer for GitHub {
         }))
     }
 
+    fn branch_head(&self, repo: &str, branch: &str) -> Option<Result<String, String>> {
+        Some(
+            self.get(&format!("/repos/{repo}/commits/{branch}"))
+                .and_then(|commit| {
+                    commit["sha"]
+                        .as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| "the branch has no readable head commit".to_string())
+                }),
+        )
+    }
+
     fn pull_head(&self, repo: &str, number: u64) -> Option<Result<String, String>> {
         Some(
             self.get(&format!("/repos/{repo}/pulls/{number}"))
@@ -250,6 +282,21 @@ pub fn web_of(api: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_red_main_proposal_opens_a_pr_from_the_repair_branch_into_default() {
+        let request = super::proposal_request(
+            "acme/shop",
+            "lineworker/main-red-deadbeef1234",
+            "main",
+            "fix: repair red default branch at deadbee",
+            "Proposed repair for red default branch head `deadbeef`.\n",
+        );
+        assert_eq!(request.0, "POST");
+        assert_eq!(request.1, "/repos/acme/shop/pulls");
+        assert_eq!(request.2["head"], "lineworker/main-red-deadbeef1234");
+        assert_eq!(request.2["base"], "main");
+    }
+
     #[test]
     fn an_unlabel_deletes_the_label_by_its_encoded_name() {
         let write = Write::Unlabel {

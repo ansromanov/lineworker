@@ -35,6 +35,12 @@ pub trait Forge {
     fn check_log(&self, _repo: &str, _check: &Check) -> Option<String> {
         None
     }
+
+    /// Whether a branch exists. `None` means the forge could not establish this; callers that
+    /// use branch existence for deduplication must fail closed in that case.
+    fn branch_exists(&self, _repo: &str, _branch: &str) -> Option<bool> {
+        None
+    }
 }
 
 /// Whether an error of a request says the forge rejected the token (HTTP 401): every other

@@ -53,7 +53,14 @@ new commit or comment from its author. A green pull request nobody queued and an
 infrastructure rerun act on the next pass; `not_queued_secs` can set a longer queueing wait.
 lineworker checks the default branch first, so that one broken `main` is not mistaken for many
 broken pull requests, and it reports commits that reached the default branch without going through
-the queue.
+the queue. With `main_red_enabled = true` for a repository, a red default-branch head is traced
+to its merged pull request and sent through the branch-session `main-red` hand-over. After
+`main_red_wait_secs` (600 seconds by default) with no open fix pull request, GitHub can open a
+model-generated repair proposal. This opt-in path is GitHub-only and fails closed when the
+merged pull request, failed-check logs, or current branch head cannot be read.
+The proposal branch name is the durable per-head dedupe marker; an unreadable branch ref blocks
+another attempt. GitHub's Actions run attempt also records an infrastructure rerun, so this guard
+does not depend on the optional state store.
 
 **It never merges, approves, force-pushes or changes branch protection, and it resolves a
 review thread only after a model fixed or answered it (opt-in).** Whatever it cannot fix goes to a person as one label, one comment and (with an optional notifier such as

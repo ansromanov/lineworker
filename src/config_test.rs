@@ -816,3 +816,20 @@ fn the_owner_digest_is_off_unless_the_section_enables_it() {
     assert_eq!(on.owner_digest.as_ref().unwrap().issue, Some(5));
     assert!(File::parse("[owner_digest]\nbogus = 1\n[[repository]]\nname = \"a/b\"\n").is_err());
 }
+
+#[test]
+fn main_red_is_off_by_default_and_wait_is_repository_configurable() {
+    let off = File::parse("[[repository]]\nname = \"a/b\"\n").unwrap();
+    let config = off.for_repository("a/b");
+    assert!(!config.main_red_enabled);
+    assert_eq!(config.main_red_wait_secs, 600);
+
+    let on = File::parse(
+        "[[repository]]\nname = \"a/b\"\nmain_red_enabled = true\nmain_red_wait_secs = 900\n",
+    )
+    .unwrap();
+    let config = on.for_repository("a/b");
+    assert!(config.main_red_enabled);
+    assert_eq!(config.main_red_wait_secs, 900);
+    assert!(File::parse("[[repository]]\nname = \"a/b\"\nmain_red_wait_secs = -1\n").is_err());
+}

@@ -36,6 +36,51 @@ pub struct MainCommit {
     pub touches_code: Option<bool>,
 }
 
+/// A recently merged pull request, as read from the forge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergedPull {
+    pub number: u64,
+    pub merge_commit: String,
+    pub head_branch: String,
+    pub merged_at: Time,
+}
+
+/// The newest completed CI workflow run that reported on the default branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletedRun {
+    pub head_sha: String,
+    pub conclusion: String,
+    pub completed_at: Time,
+    /// GitHub increments this when an Actions run is rerun. Missing on older forge APIs means
+    /// the initial attempt.
+    pub attempt: u64,
+}
+
+/// The merged pull request most likely to have made the default branch red.
+/// Prefer a PR whose merge commit is the current head; otherwise choose the first known merge
+/// in the red window, anchored after the last scheduled green commit when known.
+pub fn likely_cause<'a>(
+    head_sha: &str,
+    red_since: Time,
+    green_anchor: Option<&str>,
+    commits: &[MainCommit],
+    merged: &'a [MergedPull],
+) -> Option<&'a MergedPull> {
+    if let Some(pull) = merged.iter().find(|pull| pull.merge_commit == head_sha) {
+        return Some(pull);
+    }
+    let first_red = green_anchor
+        .and_then(|green| commits.iter().position(|commit| commit.sha == green))
+        .and_then(|at| commits.get(at + 1))
+        .or_else(|| {
+            commits
+                .iter()
+                .filter(|commit| commit.at >= red_since)
+                .min_by_key(|commit| commit.at)
+        });
+    first_red.and_then(|commit| merged.iter().find(|pull| pull.merge_commit == commit.sha))
+}
+
 /// Whose direct pushes to the default branch are expected, so they are not bypass merges: for
 /// example the image updates an automation pushes straight to `main`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,6 +165,12 @@ pub struct MainInput {
     /// The commit the last passing scheduled run ran on: the failure began after it.
     pub scheduled_green_sha: Option<String>,
     pub commits: Vec<MainCommit>,
+    /// Recently merged pull requests that may explain a red default branch.
+    pub merged_pulls: Vec<MergedPull>,
+    /// Newest completed workflow run on the default branch, if the forge exposed one.
+    pub latest_ci: Option<CompletedRun>,
+    /// A workflow retry can be running while `latest_ci` still describes its failed attempt.
+    pub in_progress_ci: Option<(String, u64)>,
     /// The checks of the newest commit of the default branch.
     pub head_checks: Vec<crate::model::Check>,
     /// When the last "main is red" issue was closed.
@@ -523,5 +574,77 @@ mod tests {
         assert_eq!(state.head_red_since, Some(T + 10));
         // Reported, not a reason to stop every pull request.
         assert_eq!(state.red, None);
+    }
+
+    #[test]
+    fn red_main_cause_prefers_merge_at_head_then_earliest_merge_in_red_window() {
+        let merged = vec![
+            MergedPull {
+                number: 10,
+                merge_commit: "old".into(),
+                head_branch: "fix/old".into(),
+                merged_at: T - 20,
+            },
+            MergedPull {
+                number: 11,
+                merge_commit: "red-first".into(),
+                head_branch: "fix/first".into(),
+                merged_at: T + 1,
+            },
+            MergedPull {
+                number: 12,
+                merge_commit: "head".into(),
+                head_branch: "fix/head".into(),
+                merged_at: T + 2,
+            },
+        ];
+        let commits = vec![
+            MainCommit {
+                sha: "old".into(),
+                at: T - 20,
+                subject: "Merge pull request #10".into(),
+                authors: vec![],
+                via_queue: true,
+                touches_code: Some(true),
+            },
+            MainCommit {
+                sha: "red-first".into(),
+                at: T + 1,
+                subject: "Merge pull request #11".into(),
+                authors: vec![],
+                via_queue: true,
+                touches_code: Some(true),
+            },
+            MainCommit {
+                sha: "head".into(),
+                at: T + 2,
+                subject: "Merge pull request #12".into(),
+                authors: vec![],
+                via_queue: true,
+                touches_code: Some(true),
+            },
+        ];
+        assert_eq!(
+            likely_cause("head", T, None, &commits, &merged)
+                .unwrap()
+                .number,
+            12
+        );
+        assert_eq!(
+            likely_cause("unknown", T, None, &commits, &merged)
+                .unwrap()
+                .number,
+            11
+        );
+        assert_eq!(
+            likely_cause("unknown", T + 3, None, &commits, &merged),
+            None
+        );
+        assert_eq!(
+            likely_cause("unknown", T + 3, Some("old"), &commits, &merged)
+                .unwrap()
+                .number,
+            11
+        );
     }
 }

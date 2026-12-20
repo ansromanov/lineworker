@@ -28,6 +28,7 @@ fn task(case: Case) -> Task {
         logs: vec![],
         threads: vec![],
         claim_first: false,
+        proposal: false,
     }
 }
 

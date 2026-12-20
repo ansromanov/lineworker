@@ -16,9 +16,13 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::forge::{Forge, Snapshot};
-use crate::mainline::{MainCommit, MainInput, touches_code};
+pub use crate::github_main::{
+    latest_completed_run, latest_in_progress_run, main_commits, main_commits_with, merged_pulls,
+    scheduled_run, scheduled_streak,
+};
+use crate::mainline::MainInput;
 use crate::markers;
-use crate::model::{Check, CheckState, Failure, Mergeable, PullRequest, Queue, ReviewThread, Time};
+use crate::model::{Check, CheckState, Mergeable, PullRequest, Queue, ReviewThread, Time};
 use crate::time::parse_rfc3339;
 
 const API: &str = "https://api.github.com";
@@ -223,6 +227,13 @@ impl Forge for GitHub {
         let threads_required = threads_must_be_resolved(&rules);
         let mut warnings = Vec::new();
         let commits = self.get(&format!("{r}/commits?sha={default_branch}&per_page=30"))?;
+        let merged_pulls = self
+            .get(&format!(
+                "{r}/pulls?state=closed&per_page=100&sort=updated&direction=desc"
+            ))
+            .ok()
+            .map(|pulls| merged_pulls(&pulls))
+            .unwrap_or_default();
         let base_moved_at = commits[0]["commit"]["committer"]["date"]
             .as_str()
             .and_then(parse_rfc3339)
@@ -232,6 +243,12 @@ impl Forge for GitHub {
                 "{r}/actions/runs?branch={default_branch}&event=schedule&per_page=20"
             ))
             .ok();
+        let all_runs = self
+            .get(&format!(
+                "{r}/actions/runs?branch={default_branch}&per_page=100"
+            ))
+            .ok();
+        let latest_ci = all_runs.clone().and_then(latest_completed_run);
         let scheduled = runs.as_ref().and_then(scheduled_run);
         let (scheduled_streak_since, scheduled_green_sha) =
             runs.as_ref().map(scheduled_streak).unwrap_or_default();
@@ -318,7 +335,7 @@ impl Forge for GitHub {
 
         Ok(Snapshot {
             repo: repo.to_string(),
-            default_branch,
+            default_branch: default_branch.clone(),
             // GitHub refuses auto-merge on a pull request that is ready to merge (unless a merge
             // queue takes it), so enabling it never merges at once; it needs auto-merge allowed.
             can_queue: info["allow_auto_merge"] == true,
@@ -331,6 +348,9 @@ impl Forge for GitHub {
                 scheduled_streak_since,
                 scheduled_green_sha,
                 commits: main_commits(&commits),
+                merged_pulls,
+                latest_ci,
+                in_progress_ci: all_runs.as_ref().and_then(latest_in_progress_run),
                 red_issue_closed_at: None,
             },
         })
@@ -355,6 +375,15 @@ impl Forge for GitHub {
         }
         let tail = read_tail(res.body_mut().as_reader(), LOG_TAIL).ok()?;
         Some(String::from_utf8_lossy(&tail).into_owned())
+    }
+
+    fn branch_exists(&self, repo: &str, branch: &str) -> Option<bool> {
+        let encoded = branch.replace('/', "%2F");
+        match self.get(&format!("/repos/{repo}/git/ref/heads/{encoded}")) {
+            Ok(_) => Some(true),
+            Err(error) if error.contains("HTTP 404") => Some(false),
+            Err(_) => None,
+        }
     }
 }
 
@@ -481,102 +510,6 @@ pub fn changes_requested(reviews: &Value) -> bool {
         }
     }
     latest.iter().any(|(_, s)| *s == "CHANGES_REQUESTED")
-}
-
-/// The latest scheduled run of the default branch: its time and its failure.
-pub fn scheduled_run(runs: &Value) -> Option<(Time, Option<Failure>)> {
-    // A cancelled run says nothing about the default branch: the one before it counts.
-    let run = runs["workflow_runs"]
-        .as_array()?
-        .iter()
-        .find(|r| r["conclusion"] != "cancelled")?;
-    if run["status"] != "completed" {
-        return None;
-    }
-    let at = run["updated_at"].as_str().and_then(parse_rfc3339)?;
-    let failed = !matches!(
-        run["conclusion"].as_str(),
-        Some("success" | "skipped" | "neutral")
-    );
-    let failure = failed.then(|| Failure {
-        job: run["name"].as_str().unwrap_or("scheduled run").to_string(),
-        first_error: format!(
-            "the scheduled run {}",
-            run["conclusion"].as_str().unwrap_or("failed")
-        ),
-    });
-    Some((at, failure))
-}
-
-/// How the current streak of failed scheduled runs began: when its first failed run finished and
-/// the commit the last passing run ran on. Both are `None` when no passing run is in `runs`
-/// (the streak is longer than the history read). Cancelled and unfinished runs say nothing.
-pub fn scheduled_streak(runs: &Value) -> (Option<Time>, Option<String>) {
-    let mut first_failed = None;
-    for run in runs["workflow_runs"].as_array().into_iter().flatten() {
-        if run["conclusion"] == "cancelled" || run["status"] != "completed" {
-            continue;
-        }
-        match run["conclusion"].as_str() {
-            Some("success" | "skipped" | "neutral") => {
-                let green = run["head_sha"].as_str().map(str::to_string);
-                return (first_failed, green);
-            }
-            _ => first_failed = run["updated_at"].as_str().and_then(parse_rfc3339),
-        }
-    }
-    (None, None)
-}
-
-/// The recent commits of the default branch, oldest first, along the first parents only: the
-/// commits of a branch that a merge commit brought in are not commits of the default branch.
-/// A commit that came from a pull request (a squash `... (#12)` or a merge `Merge pull request
-/// #12`) counts as via the queue.
-pub fn main_commits(commits: &Value) -> Vec<MainCommit> {
-    main_commits_with(commits, |subject| {
-        subject.starts_with("Merge pull request #") || ends_with_pr_number(subject)
-    })
-}
-
-/// [`main_commits`] with the forge's own idea of a commit that came from a pull request.
-pub fn main_commits_with(commits: &Value, from_pull: fn(&str) -> bool) -> Vec<MainCommit> {
-    let list: Vec<&Value> = commits.as_array().into_iter().flatten().collect();
-    let by_sha = |sha: &str| list.iter().copied().find(|c| c["sha"] == sha);
-    let mut out = Vec::new();
-    let mut next = list.first().copied();
-    while let Some(c) = next {
-        let message = c["commit"]["message"].as_str().unwrap_or_default();
-        let subject = message.lines().next().unwrap_or_default();
-        if let (Some(sha), Some(at)) = (
-            c["sha"].as_str(),
-            c["commit"]["committer"]["date"]
-                .as_str()
-                .and_then(parse_rfc3339),
-        ) {
-            let authors = [
-                &c["author"]["login"],
-                &c["commit"]["author"]["name"],
-                &c["commit"]["author"]["email"],
-            ]
-            .iter()
-            .filter_map(|v| v.as_str())
-            .filter(|a| !a.is_empty())
-            .map(str::to_string)
-            .collect();
-            out.push(MainCommit {
-                sha: sha.to_string(),
-                at,
-                subject: subject.to_string(),
-                authors,
-                via_queue: from_pull(subject),
-                // Gitea's list has the files; GitHub's does not, they are read later if needed.
-                touches_code: commit_files(c).map(|f| touches_code(&f)),
-            });
-        }
-        next = c["parents"][0]["sha"].as_str().and_then(by_sha);
-    }
-    out.reverse();
-    out
 }
 
 /// How much of the end of a log is searched for an infrastructure failure.
