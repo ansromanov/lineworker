@@ -152,3 +152,4 @@ week; 0 adds no wait beyond the `offer_secs` grace, as before). A claim on a rep
 | `api_key_file` | environment | A file with the API key (`api_key` only); without it `ANTHROPIC_API_KEY` is read. |
 | `token_file` | environment | A file with the token of `claude setup-token` (`subscription` only); without it `CLAUDE_CODE_OAUTH_TOKEN` is read. |
 | `personal_use`, `subscription_authors` | off | Required for `subscription`: you state it is individual use and name the authors whose pull requests may use it. |
+| `subscription_max_share_5h`, `subscription_max_share_week` | unset | Only with `subscription`: 0 < x <= 1. No model repair starts while that window of the subscription is at or above the share (read with one tiny probe turn before a repair); unknown usage holds the run. Local runner only. |

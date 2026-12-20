@@ -14,6 +14,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::model_access::{Auth, ModelSection};
+use crate::model_share::{PROBE_PROMPT, Windows, parse_windows};
 use crate::model_usage::{ModelReport, parse_report};
 
 pub use crate::model_prompt::TOOLS;
@@ -38,6 +39,11 @@ pub trait ModelRunner {
     fn ready(&self) -> Result<(), String> {
         Ok(())
     }
+    /// The subscription's usage windows right now (see [`crate::model_share`]). `Err` when this
+    /// runner cannot read them, which holds a run that depends on them.
+    fn usage(&self, _model: &str) -> Result<Windows, String> {
+        Err("this runner cannot read the subscription's usage".into())
+    }
     /// The run's final result; `Err` when it gave none (it could not start, timed out, or
     /// printed no result).
     fn run(&self, run: &ModelRun<'_>) -> Result<ModelReport, String>;
@@ -53,11 +59,16 @@ pub trait ModelRunner {
 /// instruction files or MCP servers (`--restricted`, `--safe-mode`, `--strict-mcp-config`).
 /// The prompt is not among them: it goes on standard input.
 pub fn claude_args(run: &ModelRun<'_>) -> Vec<String> {
+    args(run, &["json"])
+}
+
+/// [`claude_args`] with the output format (and what it needs) of `format`.
+fn args(run: &ModelRun<'_>, format: &[&str]) -> Vec<String> {
     let tools = run.tools.join(",");
-    [
+    let mut args: Vec<String> = [
         "-p",
         "--output-format",
-        "json",
+        format[0],
         "--model",
         run.model,
         "--max-turns",
@@ -74,7 +85,9 @@ pub fn claude_args(run: &ModelRun<'_>) -> Vec<String> {
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect()
+    .collect();
+    args.extend(format[1..].iter().map(|s| s.to_string()));
+    args
 }
 
 /// A model credential and the variable it is given in.
@@ -187,6 +200,36 @@ impl Drop for Home {
 }
 
 impl LocalClaude {
+    /// Runs `claude` with `format` and the credential; its redacted output, and how it ended
+    /// (for an error message).
+    fn exec(&self, run: &ModelRun<'_>, format: &[&str]) -> Result<(String, String), String> {
+        let cred = self.credential()?;
+        let home = Home::new()?;
+        let mut cmd = Command::new(&self.program);
+        cmd.args(args(run, format)).env_clear();
+        let rustup = std::env::var_os("RUSTUP_HOME").map(PathBuf::from);
+        cmd.envs(child_env(&home.0, rustup, &cred));
+        // The probe has no working copy: it runs in the empty home.
+        let dir = if run.dir == Path::new(".") {
+            &home.0
+        } else {
+            run.dir
+        };
+        let raw =
+            crate::process::spawn_raw(cmd, dir, run.timeout, Some(run.prompt.as_bytes().to_vec()))?;
+        let redact = |b: &[u8]| String::from_utf8_lossy(b).replace(cred.value(), "***");
+        if raw.timed_out {
+            return Err(format!("timed out after {} s", run.timeout.as_secs()));
+        }
+        let stderr = redact(&raw.stderr);
+        let last = stderr.trim().lines().last().unwrap_or_default().to_string();
+        let context = match raw.code {
+            Some(code) => format!("exit status {code}: {last}"),
+            None => format!("killed: {last}"),
+        };
+        Ok((redact(&raw.stdout), context))
+    }
+
     fn credential(&self) -> Result<Credential, String> {
         let read = |p: &str| {
             std::fs::read_to_string(p)
@@ -201,31 +244,23 @@ impl ModelRunner for LocalClaude {
         self.credential().map(drop)
     }
 
+    fn usage(&self, model: &str) -> Result<Windows, String> {
+        let run = ModelRun {
+            dir: Path::new("."),
+            prompt: PROBE_PROMPT,
+            model,
+            tools: &["Read"],
+            max_turns: 1,
+            timeout: Duration::from_secs(120),
+        };
+        // stream-json is the format that carries the rate-limit event; it needs --verbose.
+        let (out, context) = self.exec(&run, &["stream-json", "--verbose"])?;
+        parse_windows(&out).map_err(|e| format!("{e} ({context})"))
+    }
+
     fn run(&self, run: &ModelRun<'_>) -> Result<ModelReport, String> {
-        let cred = self.credential()?;
-        let home = Home::new()?;
-        let mut cmd = Command::new(&self.program);
-        cmd.args(claude_args(run)).env_clear();
-        let rustup = std::env::var_os("RUSTUP_HOME").map(PathBuf::from);
-        cmd.envs(child_env(&home.0, rustup, &cred));
-        let raw = crate::process::spawn_raw(
-            cmd,
-            run.dir,
-            run.timeout,
-            Some(run.prompt.as_bytes().to_vec()),
-        )?;
-        let redact = |b: &[u8]| String::from_utf8_lossy(b).replace(cred.value(), "***");
-        if raw.timed_out {
-            return Err(format!("timed out after {} s", run.timeout.as_secs()));
-        }
-        parse_report(&redact(&raw.stdout)).map_err(|e| {
-            let stderr = redact(&raw.stderr);
-            let last = stderr.trim().lines().last().unwrap_or_default().to_string();
-            match raw.code {
-                Some(code) => format!("{e} (exit status {code}: {last})"),
-                None => format!("{e} (killed: {last})"),
-            }
-        })
+        let (out, context) = self.exec(run, &["json"])?;
+        parse_report(&out).map_err(|e| format!("{e} ({context})"))
     }
 
     fn scan(&self, dir: &Path) -> Result<Option<String>, String> {

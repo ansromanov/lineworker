@@ -234,6 +234,9 @@ pub fn run(
             record: None,
         });
     }
+    if let Some(left_out) = crate::model_share::hold(runner, task.config.model.as_ref()) {
+        return Ok(left_out);
+    }
     let held = match claim_before(writer, notifier, task, agent, now) {
         Ok(held) => held,
         Err(why) => {

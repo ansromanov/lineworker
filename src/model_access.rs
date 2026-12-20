@@ -45,6 +45,12 @@ pub struct ModelSection {
     pub tokens_per_day: Option<u64>,
     /// The same for the cost the model reports (list-price dollars); unset: no such limit.
     pub cost_usd_per_day: Option<Usd>,
+    /// With a subscription: no model run starts when the five-hour window is at or above this
+    /// share of its limit (0 < x <= 1), so the owner's own sessions keep room; unset: no such
+    /// guard. See [`crate::model_share`].
+    pub subscription_max_share_5h: Option<Share>,
+    /// The same for the weekly window.
+    pub subscription_max_share_week: Option<Share>,
     /// The file of the state store ([`crate::store::FileStore`]); the daily limits need it.
     pub store_file: Option<String>,
 }
@@ -61,6 +67,23 @@ impl<'de> Deserialize<'de> for Usd {
         } else {
             Err(serde::de::Error::custom(
                 "cost_usd_per_day must be above 0; remove it to turn the limit off",
+            ))
+        }
+    }
+}
+
+/// A share of a limit, 0 < x <= 1, as whole millionths so that the section stays comparable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Share(pub u32);
+
+impl<'de> Deserialize<'de> for Share {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Share, D::Error> {
+        let v = f64::deserialize(d)?;
+        if v.is_finite() && v > 0.0 && v <= 1.0 {
+            Ok(Share((v * 1e6).round().max(1.0) as u32))
+        } else {
+            Err(serde::de::Error::custom(
+                "a subscription share is above 0 and at most 1; remove it to turn the guard off",
             ))
         }
     }
@@ -97,12 +120,12 @@ impl ModelSection {
                 if self.personal_use
                     || !self.subscription_authors.is_empty()
                     || self.token_file.is_some()
+                    || self.subscription_max_share_5h.is_some()
+                    || self.subscription_max_share_week.is_some()
                 {
-                    return Err(
-                        "personal_use, subscription_authors and token_file belong to auth = \
-                         \"subscription\""
-                            .into(),
-                    );
+                    return Err("personal_use, subscription_authors, token_file and the \
+                         subscription_max_share_* keys belong to auth = \"subscription\""
+                        .into());
                 }
             }
             Auth::Subscription => {
@@ -131,6 +154,14 @@ impl ModelSection {
             }
         }
         Ok(())
+    }
+
+    /// The shares of the subscription's windows that must stay free.
+    pub fn shares(&self) -> (Option<Share>, Option<Share>) {
+        (
+            self.subscription_max_share_5h,
+            self.subscription_max_share_week,
+        )
     }
 
     /// Whether the model may work on a pull request by `author`.
@@ -235,6 +266,25 @@ mod tests {
         }
         let none = model("").unwrap();
         assert_eq!((none.tokens_per_day, none.cost_usd_per_day), (None, None));
+    }
+
+    #[test]
+    fn the_shares_are_above_zero_and_at_most_one_and_belong_to_a_subscription() {
+        let sub = "auth = \"subscription\"\npersonal_use = true\nsubscription_authors = [\"me\"]\n";
+        let m = model(&format!(
+            "{sub}subscription_max_share_5h = 0.8\nsubscription_max_share_week = 1\n"
+        ))
+        .unwrap();
+        assert_eq!(m.shares(), (Some(Share(800_000)), Some(Share(1_000_000))));
+        assert_eq!(model(sub).unwrap().shares(), (None, None));
+        for bad in ["0", "1.01", "-0.5"] {
+            let e = model(&format!("{sub}subscription_max_share_5h = {bad}\n")).unwrap_err();
+            assert!(e.contains("share"), "{bad}: {e}");
+        }
+        for key in ["subscription_max_share_5h", "subscription_max_share_week"] {
+            let e = model(&format!("{key} = 0.5\n")).unwrap_err();
+            assert!(e.contains("subscription_max_share_"), "{e}");
+        }
     }
 
     #[test]

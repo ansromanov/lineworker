@@ -472,6 +472,19 @@ impl File {
                 );
                 let runner = repair.config(&r.name)?.runner;
                 crate::repair_job::check_forge(&runner, &r.name, kind == ForgeKind::Gitea, app)?;
+                if repair.model.is_some()
+                    && matches!(runner, crate::repair_job::RepairRunner::KubernetesJob(_))
+                    && file
+                        .model
+                        .as_ref()
+                        .is_some_and(|m| m.shares() != (None, None))
+                {
+                    return Err(format!(
+                        "the repair of {:?} runs its model in a kubernetes-job, which cannot read \
+                         the subscription's usage: remove subscription_max_share_*",
+                        r.name
+                    ));
+                }
                 if repair.model.is_some() && file.model.is_none() {
                     return Err(format!(
                         "the repair of {:?} has a model section but the file has no [model]",
