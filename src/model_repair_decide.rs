@@ -25,14 +25,17 @@ pub const MAX_DIFF_CAP: usize = 64 * 1024;
 /// What a model's change may never touch unless a repository says otherwise.
 pub const DEFAULT_DENY: &[&str] = &[".github/", "**/*.pem", "**/.env*"];
 
-/// What a model may repair: a conflict (`"conflict"`), or the failed required checks of a
-/// pull request's head (`"red"`).
+/// What a model may repair: a conflict (`"conflict"`), the failed required checks of a
+/// pull request's head (`"red"`), or the unresolved review-bot threads (`"threads"`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Case {
     #[serde(rename = "conflict")]
     Conflict,
     #[serde(rename = "red")]
     RedChecks,
+    /// The unresolved threads of the review bots on a green pull request (GitHub only).
+    #[serde(rename = "threads")]
+    Threads,
 }
 
 impl Case {
@@ -41,8 +44,49 @@ impl Case {
         match self {
             Case::Conflict => Class::Conflict,
             Case::RedChecks => Class::Red,
+            Case::Threads => Class::UnresolvedThreads,
         }
     }
+}
+
+impl Case {
+    /// What the repair of this case is, for people.
+    pub fn repair_label(self) -> &'static str {
+        match self {
+            Case::Conflict => "repair the conflict with a model",
+            Case::RedChecks => "repair the failed checks with a model",
+            Case::Threads => "repair the review threads with a model",
+        }
+    }
+}
+
+/// The most review threads one prompt holds; the rest stay open for a person.
+pub const MAX_THREADS: usize = 10;
+
+/// One unresolved review thread a model is asked to fix or answer.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ThreadTask {
+    /// The forge's node id; the model never sees it, lineworker resolves with it.
+    pub id: String,
+    pub path: String,
+    pub line: Option<u64>,
+    /// The text of the thread's first comment.
+    pub text: String,
+}
+
+/// The unresolved threads of the review bots of `pr`, at most [`MAX_THREADS`], oldest first.
+pub fn thread_tasks(pr: &PullRequest, rules: &crate::classify::Rules) -> Vec<ThreadTask> {
+    crate::classify::bot_threads(pr, rules)
+        .into_iter()
+        .filter(|t| !t.id.is_empty())
+        .take(MAX_THREADS)
+        .map(|t| ThreadTask {
+            id: t.id.clone(),
+            path: t.path.clone(),
+            line: t.line,
+            text: t.body.clone(),
+        })
+        .collect()
 }
 
 /// The most failed required checks whose logs one prompt holds.
@@ -96,7 +140,7 @@ pub struct ModelRepairSection {
     pub allowed_paths: Option<Vec<String>>,
     /// Paths it may never touch; replaces [`DEFAULT_DENY`].
     pub deny_paths: Option<Vec<String>>,
-    /// What the model repairs (default `["conflict"]`; `"red"` adds failed checks).
+    /// What the model repairs (default `["conflict"]`; `"red"` adds failed checks, `"threads"` review-bot threads).
     pub cases: Option<Vec<Case>>,
 }
 
@@ -343,9 +387,12 @@ pub fn model_repair_decision(
     if from_head.iter().any(|r| r.pushed_head.is_some()) {
         return skip(ModelSkip::AlreadyPushed);
     }
-    if h.handed
-        .iter()
-        .any(|x| x.head == pr.head && x.class.as_deref().is_none_or(|c| c == case.class().slug()))
+    // Threads were handed over before a model could take them (`no automatic fix`): the attempt
+    // budgets bound the model, not that old hand-off.
+    if case != Case::Threads
+        && h.handed.iter().any(|x| {
+            x.head == pr.head && x.class.as_deref().is_none_or(|c| c == case.class().slug())
+        })
     {
         return skip(ModelSkip::Handed);
     }

@@ -432,6 +432,7 @@ mod tests {
             author: "review-bot".into(),
             resolved: false,
             created_at: None,
+            ..Default::default()
         }];
         pr.history.offered.push(crate::model::Offered {
             head: "h1".into(),
@@ -540,6 +541,7 @@ mod tests {
                 author: "kilo-code-bot".into(),
                 resolved: false,
                 created_at: None,
+                ..Default::default()
             };
             3
         ];

@@ -44,6 +44,7 @@ pub struct RepairRecord {
 pub fn outcome(o: &ModelOutcome) -> &'static str {
     match o {
         ModelOutcome::Pushed { .. } => "pushed",
+        ModelOutcome::Answered => "answered",
         ModelOutcome::Unresolved { .. } => "unresolved",
         ModelOutcome::UsageLimit { .. } => "usage_limit",
         ModelOutcome::Unauthenticated { .. } => "unauthenticated",
@@ -76,6 +77,7 @@ pub fn record_of(task: &Task, a: &ModelAttempt) -> RepairRecord {
         case: match task.case {
             Case::Conflict => "conflict",
             Case::RedChecks => "red",
+            Case::Threads => "threads",
         }
         .into(),
         model: reported

@@ -409,6 +409,7 @@ mod tests {
             author: author.into(),
             resolved,
             created_at: None,
+            ..Default::default()
         }
     }
 

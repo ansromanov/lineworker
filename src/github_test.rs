@@ -358,21 +358,25 @@ fn markers_of_other_accounts_are_not_trusted() {
 fn review_threads_and_the_author_s_comments_are_read() {
     // Trimmed from the GraphQL answer of `REVIEW_THREADS`.
     let answer = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
-        {"isResolved": false, "comments": {"nodes": [{"author": {"login": "kilo-code-bot"}, "createdAt": "2026-11-19T06:00:00Z"}]}},
+        {"id": "PRRT_1", "isResolved": false, "path": "src/lib.rs", "line": 12, "comments": {"nodes": [{"author": {"login": "kilo-code-bot"}, "createdAt": "2026-11-19T06:00:00Z", "body": "Possible overflow"}]}},
         {"isResolved": true, "comments": {"nodes": [{"author": {"login": "ann"}}]}}
     ]}}}}});
     assert_eq!(
         review_threads(&answer),
         vec![
             ReviewThread {
+                id: "PRRT_1".into(),
                 author: "kilo-code-bot".into(),
                 resolved: false,
-                created_at: parse_rfc3339("2026-11-19T06:00:00Z")
+                created_at: parse_rfc3339("2026-11-19T06:00:00Z"),
+                path: "src/lib.rs".into(),
+                line: Some(12),
+                body: "Possible overflow".into(),
             },
             ReviewThread {
                 author: "ann".into(),
                 resolved: true,
-                created_at: None
+                ..Default::default()
             }
         ]
     );

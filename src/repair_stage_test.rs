@@ -164,6 +164,7 @@ fn task(case: Case, with_model: bool) -> JobTask {
         } else {
             vec![]
         },
+        threads: vec![],
         claim_first: false,
     };
     job_task(

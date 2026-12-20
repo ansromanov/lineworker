@@ -22,9 +22,12 @@ use std::time::Duration;
 use crate::act::{Write, Writer};
 use crate::markers::marker;
 use crate::model::Time;
-use crate::model_prompt::{PromptInput, TOOLS, Verdict, prompt, verdict};
+use crate::model_prompt::{
+    PromptInput, TOOLS, ThreadAnswer, Verdict, prompt, thread_answers, verdict,
+};
 use crate::model_repair_decide::{Case, Gate, ModelRepairConfig};
 use crate::model_run::{ModelRun, ModelRunner};
+use crate::model_threads::{left_open, resolve_threads};
 use crate::model_usage::{
     LIMIT_BACKOFF, Limit, ModelReport, PRICES_UPDATED, estimate, limit_of, model_matches,
     usage_line,
@@ -42,6 +45,9 @@ pub enum ModelOutcome {
     Pushed {
         commit: String,
     },
+    /// Review threads only: the model changed nothing, and answered the threads it thinks are no
+    /// problem.
+    Answered,
     /// The model said it could not resolve the conflict: a person must.
     Unresolved {
         why: String,
@@ -74,6 +80,8 @@ pub struct ModelAttempt {
     pub check: Option<(bool, String)>,
     /// What the model run reported, when it ran and reported.
     pub report: Option<ModelReport>,
+    /// Review threads: what the model said about each, by its lines in the answer.
+    pub answers: Vec<ThreadAnswer>,
 }
 
 /// The model config of `task`; the decision plans a model repair only with one.
@@ -97,6 +105,7 @@ pub fn describe(task: &Task) -> String {
         case: task.case,
         conflicts: &[],
         logs: &task.logs,
+        threads: &task.threads,
         diff: "",
         max_diff_bytes: m.max_diff_bytes,
         fast_check: &task.config.fast_check,
@@ -119,6 +128,11 @@ pub fn describe(task: &Task) -> String {
             format!("the end of the logs of {}", checks(task)),
             "one commit on the head",
         ),
+        Case::Threads => (
+            "the text of the review threads".to_string(),
+            "one commit on the head if the model changed anything, then reply to and resolve \
+             the threads it addressed",
+        ),
     };
     format!(
         "{what}: claude -p with {model}, tools {tools}, at most {turns} turns and {secs} s, a \
@@ -137,10 +151,7 @@ pub fn describe(task: &Task) -> String {
 
 /// What the repair of `task` is, for people.
 fn what(task: &Task) -> &'static str {
-    match task.case {
-        Case::Conflict => "repair the conflict with a model",
-        Case::RedChecks => "repair the failed checks with a model",
-    }
+    task.case.repair_label()
 }
 
 /// The failed checks of `task`, quoted.
@@ -175,7 +186,7 @@ fn prepare(
 ) -> Result<(Vec<String>, String, crate::workspace::Seal), ModelOutcome> {
     ws.checkout(remote, &task.branch, &task.head, &task.base)
         .map_err(|e| failed("checkout", e))?;
-    if task.case == Case::RedChecks {
+    if task.case != Case::Conflict {
         let seal = ws.seal().map_err(|e| failed("checkout", e))?;
         return Ok((vec![], String::new(), seal));
     }
@@ -304,12 +315,14 @@ pub(crate) fn record(
         _ => None,
     };
     let what = what(task);
+    let resolved = resolve_threads(writer, task, a);
     let line = match &a.outcome {
         ModelOutcome::Pushed { commit } => format!(
-            "did {what}: pushed {} ({})",
+            "did {what}: pushed {} ({}){resolved}",
             short(commit),
             a.files.join(", ")
         ),
+        ModelOutcome::Answered => format!("did {what}: nothing was pushed{resolved}"),
         ModelOutcome::Unresolved { .. } => {
             format!("tried to {what}: the model could not do it; nothing was pushed")
         }
@@ -344,6 +357,7 @@ pub(crate) fn record(
 fn outcome_label(o: &ModelOutcome) -> &'static str {
     match o {
         ModelOutcome::Pushed { .. } => "pushed",
+        ModelOutcome::Answered => "answered",
         ModelOutcome::Unresolved { .. } => "unresolved",
         ModelOutcome::UsageLimit { .. } => "usage_limit",
         ModelOutcome::Unauthenticated { .. } => "unauthenticated",
@@ -372,6 +386,7 @@ fn attempt(
         files: vec![],
         check: None,
         report: None,
+        answers: vec![],
     };
     let m = match model_of(task) {
         Ok(m) => m,
@@ -409,6 +424,7 @@ fn attempt(
         case: task.case,
         conflicts: &conflicts,
         logs: &task.logs,
+        threads: &task.threads,
         diff: &diff,
         max_diff_bytes: m.max_diff_bytes,
         fast_check: &task.config.fast_check,
@@ -433,6 +449,22 @@ fn attempt(
     if let Some(o) = judge_scanned(runner.scan(&dir), &m.model, &report, now) {
         a.outcome = o;
         return a;
+    }
+    if task.case == Case::Threads {
+        a.answers = thread_answers(&report.result, task.threads.len());
+        // Nothing changed: only answers that need no change can count, and nothing needs the
+        // fast check or a push.
+        match ws.changes(&seal) {
+            Ok(c) if c.is_empty() => {
+                a.outcome = ModelOutcome::Answered;
+                return a;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                a.outcome = failed("fast check", e);
+                return a;
+            }
+        }
     }
     // The repository's command runs the pull request's code: with the cleaned environment,
     // never the model's credential.
@@ -556,6 +588,11 @@ pub(crate) fn commit_message(task: &Task, model: &str, files: &[String]) -> Stri
             branch = task.branch,
             checks = checks(task).replace('`', ""),
         ),
+        Case::Threads => format!(
+            "Address the review comments of {branch}\n\nlineworker fixed what the review bot's \
+             threads asked with a model ({model}); `{check}` passed.\n\nFiles: {files}",
+            branch = task.branch,
+        ),
     }
 }
 
@@ -639,6 +676,7 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
     let mut fields = match task.case {
         Case::Conflict => vec![],
         Case::RedChecks => vec![("case", "red")],
+        Case::Threads => vec![("case", "threads")],
     };
     fields.push(("from", task.head.as_str()));
     match &a.outcome {
@@ -654,9 +692,9 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
                 ("until", &until),
             ]);
         }
-        ModelOutcome::Failed { .. } | ModelOutcome::Unauthenticated { .. } => {
-            fields.push(("pushed", "none"))
-        }
+        ModelOutcome::Answered
+        | ModelOutcome::Failed { .. }
+        | ModelOutcome::Unauthenticated { .. } => fields.push(("pushed", "none")),
     }
     let files = if a.files.is_empty() {
         "none".to_string()
@@ -671,8 +709,18 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
     let subject = match task.case {
         Case::Conflict => "the conflict".to_string(),
         Case::RedChecks => format!("the failed checks {}", checks(task)),
+        Case::Threads => "the review threads".to_string(),
     };
     let mut what = match &a.outcome {
+        ModelOutcome::Pushed { commit } if task.case == Case::Threads => format!(
+            "**lineworker** answered {subject} with a model: it changed {files}, and one commit \
+             ({}) was pushed on top of this branch's head after the fast check `{check}` passed.",
+            short(commit)
+        ),
+        ModelOutcome::Answered => format!(
+            "**lineworker** asked a model about {subject}: it changed nothing, so nothing was \
+             pushed."
+        ),
         ModelOutcome::Pushed { commit } if task.case == Case::RedChecks => format!(
             "**lineworker** repaired {subject} with a model: the model changed {files}, and one \
              commit ({}) was pushed on top of this branch's head after the fast check `{check}` \
@@ -717,6 +765,18 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
             scrub(why)
         ),
     };
+    let left = left_open(task, a);
+    if !left.is_empty() && task.case == Case::Threads {
+        what.push_str("\n\nLeft open for a person:");
+        for t in left {
+            let at = t.line.map_or(t.path.clone(), |l| format!("{}:{l}", t.path));
+            what.push_str(&format!(
+                "\n- `{}`: {}",
+                at.replace('`', "'"),
+                scrub(&last_lines(&t.text, 3)).replace('\n', " ")
+            ));
+        }
+    }
     if let Some((false, out)) = &a.check {
         let shown = scrub(out);
         if !shown.trim().is_empty() {

@@ -450,6 +450,7 @@ fn a_hand_off_holds_for_its_class_only() {
         author: "kilo-code-bot".into(),
         resolved: false,
         created_at: None,
+        ..Default::default()
     }];
     let writes = plan_now(&pr, ALL);
     let body = comment_of(&writes).to_string();

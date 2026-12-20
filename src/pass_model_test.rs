@@ -686,3 +686,93 @@ fn a_model_repair_is_logged_in_the_store_counted_in_the_metrics_and_shown_on_the
             .any(|x| x.repo == repo && x.number == 5)
     );
 }
+
+/// A green pull request held by two unresolved threads of the review bot.
+fn threaded(number: u64) -> PullRequest {
+    let mut pr = pull(T);
+    pr.number = number;
+    pr.head = format!("h{number}");
+    pr.head_branch = format!("fix/{number}");
+    pr.queue = crate::model::Queue::NotQueued;
+    pr.review_threads = ["PRRT_1", "PRRT_2"]
+        .iter()
+        .map(|id| crate::model::ReviewThread {
+            id: id.to_string(),
+            author: "kilo-code-bot".into(),
+            path: "src/lib.rs".into(),
+            line: Some(3),
+            body: format!("finding {id}"),
+            ..Default::default()
+        })
+        .collect();
+    pr
+}
+
+fn threads_pass(pulls: Vec<PullRequest>, repair: &RepairConfig) -> (Recording, Outcome) {
+    let exec = Recording::default();
+    let snapshot = Snapshot {
+        repo: "acme/shop".into(),
+        default_branch: "main".into(),
+        pulls,
+        main: MainInput::default(),
+        can_queue: true,
+        warnings: vec![],
+    };
+    let mut config = Config::default();
+    config.rules.review_bots = vec!["kilo-code-bot".into()];
+    let out = run_with(
+        &Repo(snapshot),
+        &exec,
+        None,
+        &MemoryStore::default(),
+        true,
+        "acme/shop",
+        LATER,
+        &config,
+        Some(repair),
+    )
+    .unwrap();
+    (exec, out)
+}
+
+fn threads_config(on: bool) -> RepairConfig {
+    let mut c = config(false);
+    if on {
+        c.model.as_mut().unwrap().cases = vec![crate::model_repair_decide::Case::Threads];
+    }
+    c
+}
+
+#[test]
+fn unresolved_bot_threads_go_to_the_model_with_their_text_where_opted_in() {
+    let (exec, out) = threads_pass(vec![threaded(5)], &threads_config(true));
+    let tasks = exec.model_repairs.borrow();
+    assert_eq!(tasks.len(), 1, "{}", out.report);
+    assert_eq!(tasks[0].case, crate::model_repair_decide::Case::Threads);
+    assert_eq!(
+        tasks[0]
+            .threads
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["PRRT_1", "PRRT_2"]
+    );
+    assert_eq!(tasks[0].threads[0].text, "finding PRRT_1");
+    assert!(!handed(&exec), "{}", out.report);
+}
+
+#[test]
+fn without_the_opt_in_the_threads_go_to_a_person_as_before() {
+    let (exec, out) = threads_pass(vec![threaded(5)], &threads_config(false));
+    assert!(exec.model_repairs.borrow().is_empty(), "{}", out.report);
+    assert!(handed(&exec), "{}", out.report);
+}
+
+#[test]
+fn threads_the_model_already_tried_on_this_head_go_to_a_person() {
+    let mut tried = threaded(5);
+    model_run(&mut tried, None, None);
+    let (exec, out) = threads_pass(vec![tried], &threads_config(true));
+    assert!(exec.model_repairs.borrow().is_empty(), "{}", out.report);
+    assert!(handed(&exec), "{}", out.report);
+}

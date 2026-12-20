@@ -150,6 +150,7 @@ fn task() -> Task {
         .unwrap(),
         case: crate::model_repair_decide::Case::Conflict,
         logs: vec![],
+        threads: vec![],
         claim_first: false,
     }
 }

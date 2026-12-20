@@ -17,7 +17,8 @@ use crate::model_repair_decide::{
 };
 use crate::notify::{Notice, Notifier};
 use crate::pass_coord::{
-    Step, claiming, model_facts, repair_class, spend, step, task_of, wants_model,
+    Step, ThreadsPlan, claiming, is_thread_handoff, model_facts, plan_threads, repair_class, spend,
+    step, task_of, wants_model,
 };
 use crate::repair::{Report, Task};
 use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
@@ -231,7 +232,7 @@ pub fn plan_with(
                 repairs_today,
             };
             let live = pr.author_session.as_deref();
-            let task = || task_of(&snapshot, pr, config, rc, Case::Conflict, vec![]);
+            let task = || task_of(&snapshot, pr, config, rc, Case::Conflict, vec![], vec![]);
             // A repository that regenerates nothing leaves every conflict to the model.
             let mut no_model = if rc.regenerable.is_empty() {
                 RepairDecision::Skip(Skip::Unfit)
@@ -341,7 +342,15 @@ pub fn plan_with(
                             items.push(Item::ModelRepair {
                                 pr: Box::new(pr.clone()),
                                 task: claiming(
-                                    task_of(&snapshot, pr, config, rc, Case::RedChecks, logs),
+                                    task_of(
+                                        &snapshot,
+                                        pr,
+                                        config,
+                                        rc,
+                                        Case::RedChecks,
+                                        logs,
+                                        vec![],
+                                    ),
                                     config,
                                 ),
                             });
@@ -379,6 +388,32 @@ pub fn plan_with(
                         class: Class::Red,
                         why: HandReason::ModelDeclined,
                     };
+                }
+            }
+        }
+        if let Some(rc) = repair
+            && is_thread_handoff(&decision)
+        {
+            let facts = model_facts(&snapshot, rc, model_runs, blocked, portfolio);
+            match plan_threads(&snapshot, pr, config, rc, &facts, down.is_some(), now) {
+                ThreadsPlan::Leave => {}
+                ThreadsPlan::Skip => continue,
+                ThreadsPlan::Hand(d) => decision = d,
+                ThreadsPlan::Offer(writes) => {
+                    items.push(Item::Pull {
+                        pr: Box::new(pr.clone()),
+                        writes,
+                    });
+                    continue;
+                }
+                ThreadsPlan::Run(task) => {
+                    model_runs += 1;
+                    spend(&mut portfolio);
+                    items.push(Item::ModelRepair {
+                        pr: Box::new(pr.clone()),
+                        task,
+                    });
+                    continue;
                 }
             }
         }
@@ -433,6 +468,7 @@ pub fn action_of(write: &Write) -> String {
         Write::Queue { .. } => "queue".into(),
         Write::Rerun { .. } => "rerun".into(),
         Write::Label { .. } => "label".into(),
+        Write::ResolveThread { .. } => "resolve_thread".into(),
         Write::Notice { .. } => "notice".into(),
         Write::Comment { body, .. } => match crate::markers::kind_of(body) {
             Some(kind) => format!("record_{kind}"),
@@ -576,11 +612,7 @@ pub fn run_with(
             Item::Repair { pr, task } | Item::ModelRepair { pr, task } => {
                 let model = matches!(item, Item::ModelRepair { .. });
                 let (action, short) = if model {
-                    let short = match task.case {
-                        Case::Conflict => "repair the conflict with a model",
-                        Case::RedChecks => "repair the failed checks with a model",
-                    };
-                    ("model_repair", short)
+                    ("model_repair", task.case.repair_label())
                 } else {
                     ("repair", "repair the conflict without a model")
                 };

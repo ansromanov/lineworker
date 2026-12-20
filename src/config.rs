@@ -67,7 +67,7 @@
 //! # Optional, beside a top-level [model]: other conflicts go to Claude Code headless.
 //! [repository.repair.model]
 //! model = "haiku"   # max_turns = 20, timeout_secs = 900, per_day = 5, deny_paths = [...]
-//! # cases = ["conflict", "red"]   # also red checks; the default is ["conflict"]
+//! # cases = ["conflict", "red", "threads"]   # also red checks / review-bot threads (GitHub); default ["conflict"]
 //! # Optional: where the repair runs; "local" (lineworker's process) without it. A Kubernetes
 //! # Job needs lineworker in that cluster; elsewhere the repair fails closed.
 //! # [repository.repair.runner]

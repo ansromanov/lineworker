@@ -26,6 +26,7 @@ fn task(case: Case) -> Task {
         config,
         case,
         logs: vec![],
+        threads: vec![],
         claim_first: false,
     }
 }
@@ -95,6 +96,7 @@ fn a_record_carries_the_model_s_usage_and_cost_when_it_reported() {
         files: vec![],
         check: None,
         report: Some(report.clone()),
+        answers: vec![],
     };
     let r = record_of(&task(Case::RedChecks), &a);
     assert_eq!(

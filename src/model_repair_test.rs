@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::act::{Write, Writer};
-use crate::model_repair_decide::{Case, FailedLog, ModelRepairSection};
+use crate::model_repair_decide::{Case, FailedLog, ModelRepairSection, ThreadTask};
 use crate::model_usage::{ModelReport, Usage};
 use crate::repair_decide::RepairSection;
 use crate::workspace::{Ran, Remote, Seal, Workspace, Workspaces};
@@ -162,6 +162,13 @@ impl Writer for Forge {
         Some(Ok("main".into()))
     }
     fn write(&self, _repo: &str, write: &Write) -> Result<(), String> {
+        if let Write::ResolveThread {
+            thread_id, body, ..
+        } = write
+        {
+            self.0.borrow_mut().push(format!("resolve {thread_id}"));
+            self.1.borrow_mut().push(body.clone());
+        }
         if let Write::Comment { body, .. } = write {
             let first = body.lines().next().unwrap_or_default().to_string();
             self.0.borrow_mut().push(format!("comment {first}"));
@@ -194,6 +201,7 @@ fn task() -> Task {
         config,
         case: Case::Conflict,
         logs: vec![],
+        threads: vec![],
         claim_first: false,
     }
 }
@@ -742,6 +750,7 @@ fn only_a_failure_before_the_model_ran_spends_no_model_run() {
             files: vec![],
             check: None,
             report,
+            answers: vec![],
         };
         assert_eq!(spent(&a), want, "{outcome:?}");
     }
@@ -888,4 +897,105 @@ fn a_claim_the_notifier_refuses_keeps_the_model_from_running_at_all() {
             .any(|l| l.starts_with("checkout") || l.starts_with("model ")),
         "{log:?}"
     );
+}
+
+/// A repair of two unresolved review threads on `src/lib.rs`.
+fn threads_task() -> Task {
+    let mut t = task();
+    t.case = Case::Threads;
+    t.config.model.as_mut().unwrap().cases = vec![Case::Threads];
+    t.threads = vec![
+        ThreadTask {
+            id: "PRRT_1".into(),
+            path: "src/lib.rs".into(),
+            line: Some(3),
+            text: "overflow".into(),
+        },
+        ThreadTask {
+            id: "PRRT_2".into(),
+            path: "src/lib.rs".into(),
+            line: Some(9),
+            text: "rename this".into(),
+        },
+    ];
+    t
+}
+
+const BOTH: &str = "done\nLINEWORKER: THREAD 1 FIXED added a bounds check\n\
+                    LINEWORKER: THREAD 2 NOT-A-PROBLEM the name is the public API\n\
+                    LINEWORKER: RESOLVED";
+
+#[test]
+fn a_fix_is_pushed_and_then_lineworker_resolves_the_threads_the_model_addressed() {
+    let (r, log, comments) = attempt_on(&threads_task(), |_| {}, Ok(report(BOTH)));
+    assert_eq!(r.pushed.as_deref(), Some("beefcafe99"), "{log:?}");
+    let pos = |what: &str| log.iter().position(|l| l.starts_with(what)).unwrap();
+    assert!(pos("push") < pos("comment <!-- lineworker: model-repair"));
+    assert!(pos("comment <!-- lineworker: model-repair") < pos("resolve PRRT_1"));
+    assert!(pos("resolve PRRT_1") < pos("resolve PRRT_2"));
+    assert!(
+        log.contains(
+            &"comment <!-- lineworker: model-repair case=threads from=h1 pushed=beefcafe99 -->"
+                .to_string()
+        ),
+        "{log:?}"
+    );
+    let all = comments.join("\n---\n");
+    assert!(
+        all.contains("Fixed in beefcaf: added a bounds check"),
+        "{all}"
+    );
+    assert!(
+        all.contains("Not a problem: the name is the public API"),
+        "{all}"
+    );
+    assert!(r.line.contains("resolved 2 of 2 threads"), "{}", r.line);
+}
+
+#[test]
+fn an_answer_without_a_change_resolves_only_the_threads_it_says_are_no_problem() {
+    let (r, log, comments) = attempt_on(&threads_task(), |f| f.changed = vec![], Ok(report(BOTH)));
+    assert_eq!(r.pushed, None);
+    assert!(
+        !log.iter().any(|l| l == "commit" || l.starts_with("push")),
+        "{log:?}"
+    );
+    // The fast check has nothing to check without a change.
+    assert!(!log.iter().any(|l| l.starts_with("run ")), "{log:?}");
+    // "Fixed" with no change is not evidence: that thread stays open and is named for a person.
+    assert!(log.contains(&"resolve PRRT_2".to_string()), "{log:?}");
+    assert!(!log.contains(&"resolve PRRT_1".to_string()), "{log:?}");
+    let all = comments.join("\n---\n");
+    assert!(all.contains("pushed=none"), "{all}");
+    assert!(
+        all.contains("Left open") && all.contains("src/lib.rs:3") && all.contains("overflow"),
+        "{all}"
+    );
+    assert!(r.line.contains("resolved 1 of 2 threads"), "{}", r.line);
+}
+
+#[test]
+fn nothing_is_resolved_when_the_fix_fails_its_check_or_the_model_gives_up() {
+    for (change, answer) in [
+        (false, BOTH),
+        (true, "LINEWORKER: UNRESOLVED needs a design decision"),
+    ] {
+        let (r, log, _) = attempt_on(&threads_task(), |f| f.check_ok = change, Ok(report(answer)));
+        assert_eq!(r.pushed, None);
+        assert!(!log.iter().any(|l| l.starts_with("resolve")), "{log:?}");
+    }
+}
+
+#[test]
+fn a_thread_the_model_names_no_answer_for_stays_open() {
+    let (r, log, _) = attempt_on(
+        &threads_task(),
+        |_| {},
+        Ok(report(
+            "LINEWORKER: THREAD 1 FIXED added a check\nLINEWORKER: RESOLVED",
+        )),
+    );
+    assert!(r.pushed.is_some());
+    assert!(log.contains(&"resolve PRRT_1".to_string()));
+    assert!(!log.contains(&"resolve PRRT_2".to_string()), "{log:?}");
 }

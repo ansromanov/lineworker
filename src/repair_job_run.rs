@@ -318,7 +318,9 @@ fn rejudged(task: &Task, done: &Done, now: Time) -> Option<End> {
         ModelOutcome::UsageLimit { until, read } => End::UsageLimit(until, read),
         ModelOutcome::Unauthenticated { why } => End::Unauthenticated(why),
         ModelOutcome::Failed { stage, why } => End::Failed(stage, why),
-        ModelOutcome::Pushed { .. } => End::Failed("model", "an unexpected verdict".into()),
+        ModelOutcome::Pushed { .. } | ModelOutcome::Answered => {
+            End::Failed("model", "an unexpected verdict".into())
+        }
     })
 }
 
@@ -582,6 +584,7 @@ pub fn model_repair(
         files: d.files,
         check: d.check,
         report: d.report,
+        answers: vec![],
     };
     crate::model_repair::record(writer, task, gate, &a, d.unreleased)
         .map(|r| with_notes(r, &d.notes))

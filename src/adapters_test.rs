@@ -99,6 +99,7 @@ fn pulls(repo: &str) -> Vec<PullRequest> {
         author: "review-bot".into(),
         resolved: false,
         created_at: Some(T),
+        ..Default::default()
     }];
     let mut red = base(4, "feat/four");
     red.checks = vec![check("ci", CheckState::Failure, Some(T + 60))];
