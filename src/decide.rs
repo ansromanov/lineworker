@@ -143,6 +143,10 @@ pub enum Decision {
     Skip(SkipReason),
     /// Nothing is wrong.
     Nothing,
+    /// Only the review marker blocks this head: a notice to the branch at once, never the owner.
+    AwaitingReview {
+        target: crate::awaiting_review::Target,
+    },
     Wait {
         class: Class,
         until: Option<Time>,
@@ -163,6 +167,7 @@ impl Decision {
         match self {
             Decision::Skip(_) => "skipped",
             Decision::Nothing => "healthy",
+            Decision::AwaitingReview { .. } => Class::AwaitingReview.slug(),
             Decision::Wait { class, .. } | Decision::HandToOwner { class, .. } => class.slug(),
             Decision::Act(a) => match a {
                 Action::NotifyAuthor { class, .. } | Action::RepairFailure { class } => {
@@ -194,6 +199,12 @@ pub fn decide(pr: &PullRequest, main: &MainState, now: Time, config: &Config) ->
             .any(|c| c.required && c.state == CheckState::Pending)
     {
         return Decision::Nothing;
+    }
+
+    if class == Class::AwaitingReview {
+        return Decision::AwaitingReview {
+            target: crate::awaiting_review::target(class).expect("awaiting-review has a target"),
+        };
     }
 
     // Stuck long enough, and the author has not shown life since.
@@ -291,6 +302,9 @@ fn act_alone(
         Class::UnresolvedThreads | Class::NotReviewed => Decision::HandToOwner {
             class,
             why: HandReason::NoAutomaticFix,
+        },
+        Class::AwaitingReview => Decision::AwaitingReview {
+            target: crate::awaiting_review::Target::Coordinator,
         },
         Class::Conflict => match budget(pr, now, config) {
             Some(why) => Decision::HandToOwner { class, why },

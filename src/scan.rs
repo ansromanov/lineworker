@@ -186,6 +186,7 @@ pub fn class_name(class: Class) -> &'static str {
         Class::NotQueued => "green, not queued",
         Class::UnresolvedThreads => "green, blocked by unresolved review threads",
         Class::NotReviewed => "green, not reviewed by its author",
+        Class::AwaitingReview => "blocked by the missing code-review marker",
     }
 }
 
@@ -206,6 +207,11 @@ pub fn describe(decision: &Decision, since: Option<Time>, now: Time) -> String {
             }
         ),
         Decision::Nothing => "moving: nothing to do".into(),
+        Decision::AwaitingReview { target } => format!(
+            "awaiting review: notify {:?}; fallback {:?}",
+            target,
+            crate::awaiting_review::FALLBACK
+        ),
         Decision::Wait { class, until, why } => {
             let why = match why {
                 WaitReason::TooRecent => "not stuck long enough yet".to_string(),

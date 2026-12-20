@@ -235,6 +235,11 @@ pub fn plan(
                 _ => vec![],
             }
         }
+        // Only the review marker is missing: tell the branch at once, with no quiet window and
+        // no record. chappe takes one notice per pull request, head and reason (a repeat is
+        // `AlreadyTold`), routes it to the branch, the developers, then the coordinator, never
+        // the owner. A failed notice is sent again on the next pass.
+        Decision::AwaitingReview { .. } => awaiting_review_notice(pr, config, now),
         // Skipped, waiting and moving pull requests get nothing.
         Decision::Skip(_) | Decision::Nothing | Decision::Wait { .. } => vec![],
     }
@@ -321,6 +326,32 @@ fn notify_author(
             ),
         },
     ]
+}
+
+/// The notice for a pull request that only lacks its review marker; nothing without a notifier.
+fn awaiting_review_notice(pr: &PullRequest, config: &Config, now: Time) -> Vec<Write> {
+    let Some(to) = &config.notify else {
+        return vec![];
+    };
+    let (_, stuck) = stuck(pr, Class::AwaitingReview, config, now);
+    vec![Write::Notice {
+        number: pr.number,
+        notice: Notice {
+            project: to.project.clone(),
+            to: To::Branch(pr.head_branch.clone()),
+            pull: format!("{}#{}", to.repo, pr.number),
+            head: pr.head.clone(),
+            reason: Reason::AwaitingReview,
+            what: format!("pull request #{} {:?}: {stuck}", pr.number, title_of(pr)),
+            why: format!(
+                "its branch `{}` needs a code review and the review marker naming this head; \
+                 lineworker cannot give one and does not hand it to the owner",
+                pr.head_branch
+            ),
+            link: (!pr.url.is_empty()).then(|| pr.url.clone()),
+        },
+        required: false,
+    }]
 }
 
 /// Into a label queue: the record of the head first, so that a label the queue takes off is

@@ -161,6 +161,7 @@ fn label(reason: Reason) -> &'static str {
         Reason::MainRed => "the default branch went red after the merge",
         Reason::ReviewThreads => "review threads are unresolved",
         Reason::NotMerging => "green but not merging",
+        Reason::AwaitingReview => "only the review marker is missing",
         Reason::HandedOver => "the steward gives up on the pull request",
     }
 }

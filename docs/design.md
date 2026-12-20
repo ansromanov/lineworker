@@ -1451,7 +1451,7 @@ The metrics: `lineworker_build_info{version,mode}`, `lineworker_passes_total{out
 pass with no failed repository), `lineworker_pass_duration_seconds` (histogram),
 `lineworker_last_pass_success_timestamp_seconds`, `lineworker_repositories_failed`,
 `lineworker_pull_requests{repo,class}` (the classes are `healthy`, `skipped`, `conflict`,
-`removed`, `red`, `not-queued`, `threads`, `not-reviewed`; a repository that fails, or is
+`removed`, `red`, `not-queued`, `threads`, `not-reviewed`, `awaiting-review`; a repository that fails, or is
 removed from the configuration, has no series until it is read again), `lineworker_actions_total{action,outcome}` (`planned` in every pass, `done`, `failed`,
 `refused` or `skipped` when applying), `lineworker_forge_requests_total{forge,status,conditional}`,
 `lineworker_forge_requests_refused_total{forge,status,endpoint}` (the `403` and `404` answers; the
@@ -1703,3 +1703,20 @@ with comments kept for hand-overs. On Gitea, which has no check runs, comments s
 - How the fix of a red default branch gets ahead of the waiting pull requests: a priority the queue
   honours, pausing the queue, or a person merging it. lineworker does not merge in any case.
 - The exact read-only tool list for review on the pinned Claude Code version.
+
+### Awaiting review
+
+A pull request whose only blocker is the required `code-review` check, waiting for the review
+marker of its current head (the marker is configured, every other required check is green,
+pending or skipped), is class `awaiting-review`, not `red`: a code fix cannot produce a review,
+and the author's session has often exited. Another failed required check keeps it `red`.
+
+The decision skips the quiet window and the owner stage. The plan is one non-required notice
+`kind: notice`, `to: branch:<project>/<branch>`, reason `awaiting-review`, sent on the first
+pass, with no forge comment and no label. chappe takes one notice per pull request, head and
+reason (a repeat is `AlreadyTold`), so it is told once per head; a new push is a new notice.
+chappe routes it to the live session on the branch, the project's developers, then the
+coordinator, never the owner. A server older than the release that knows the reason refuses
+it: the error is logged, nothing is sent to the owner, and the notice is tried again on the
+next pass. Reviewing the head itself (`review: marker`, #233) and a repeat after a delay are not
+part of this class yet.
