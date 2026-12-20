@@ -5,6 +5,40 @@ use crate::decide::Config;
 use crate::executor::{Done, Refused};
 use crate::model::PullRequest;
 
+/// The owner label follows the forge facts of every open pull request, with no state kept.
+pub(crate) fn owner_label_items(
+    pulls: &[PullRequest],
+    main: &crate::mainline::MainState,
+    can: crate::act::Abilities,
+    config: &Config,
+    now: crate::model::Time,
+) -> Vec<crate::pass::Item> {
+    let mut items = Vec::new();
+    for pr in pulls {
+        let Some(write) = crate::act::owner_label_write(pr, config) else {
+            continue;
+        };
+        // A hand-over planned in this pass adds the label itself: do not take it off first.
+        let handing = matches!(write, Write::Unlabel { .. })
+            && crate::act::plan(
+                pr,
+                &crate::decide::decide(pr, main, now, config),
+                can,
+                config,
+                now,
+            )
+            .iter()
+            .any(|w| matches!(w, Write::Label { label, .. } if *label == config.label));
+        if !handing {
+            items.push(crate::pass::Item::Pull {
+                pr: Box::new(pr.clone()),
+                writes: vec![write],
+            });
+        }
+    }
+    items
+}
+
 /// The row of the stats page for a pull request that is stuck (not healthy, not skipped).
 pub(super) fn stuck_row(
     pr: &PullRequest,

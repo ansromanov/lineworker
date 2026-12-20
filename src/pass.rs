@@ -161,23 +161,13 @@ pub fn plan_with(
             notice: crate::notify::main_red(&snapshot.main, &main, &snapshot.default_branch, to),
         });
     }
-    // The owner label follows the forge facts of every open pull request, with no state kept.
-    for pr in &snapshot.pulls {
-        let Some(write) = crate::act::owner_label_write(pr, config) else {
-            continue;
-        };
-        // A hand-over planned in this pass adds the label itself: do not take it off first.
-        let handing = matches!(write, Write::Unlabel { .. })
-            && plan_writes(pr, &decide(pr, &main, now, config), can, config, now)
-                .iter()
-                .any(|w| matches!(w, Write::Label { label, .. } if *label == config.label));
-        if !handing {
-            items.push(Item::Pull {
-                pr: Box::new(pr.clone()),
-                writes: vec![write],
-            });
-        }
-    }
+    items.extend(crate::pass_report::owner_label_items(
+        &snapshot.pulls,
+        &main,
+        can,
+        config,
+        now,
+    ));
     for pr in &snapshot.pulls {
         let mut decision = decide(pr, &main, now, config);
         *classes.entry(decision.class_label()).or_insert(0) += 1;
