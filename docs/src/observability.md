@@ -103,7 +103,9 @@ may vanish.
   branch`, `owner: session <handle> is gone`, `nobody: no one to deliver to` or `nobody now: told
   before` (on a dry run or a failed notice, the planned addressee).
 - **Problems**: each distinct error of the passes once, with when it was first and last seen and
-  in how many passes (the count of `N write(s) or notice(s) failed` does not make a new problem).
+  in how many passes (the count of `N write(s) or notice(s) failed` does not make a new problem). The same HTTP error
+  of many repositories (a rejected token) is one line with their count; a server error (5xx) shows
+  only after it was seen in three passes.
   It keeps the 100 seen most recently.
 - **Recent passes**: when each of the last 50 started, how long it took, how many repositories
   were read and failed, and only the errors the pass before did not have.

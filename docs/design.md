@@ -76,7 +76,8 @@ newest commit of the default branch (reported only: one failed push run is no re
 
 Drafts, titles starting with `WIP:` or `Draft:`, and pull requests with a person's current
 "request changes" are skipped. A pull request is acted on after it has been in one class for a
-configured time (`quiet_secs` per repository, 10 minutes by default) with no new commit and no comment from its author.
+configured time (`quiet_secs` per repository, 10 minutes by default) with no new commit and no comment from its author. A head with a required check still queued or
+running is moving, even when another required check already failed: only finished checks make it red.
 
 ### The default branch first
 
@@ -105,7 +106,7 @@ it failed in less than a few seconds (2 by default: it never got to the reposito
 like Gitea's "Failing after 1s" after the action cache was cleaned; a policy check failing in 3 s
 is the change's), when its name matches a configured job that only prepares a runner, or when
 its summary or the end of its log contains a known text ("remote not found", "the runner has
-received a shutdown signal", "lost communication with the server", "toomanyrequests", plus
+received a shutdown signal", "lost communication with the server", "toomanyrequests", "exit code 137", "sccache: error", plus
 configured ones). A person cancelling a job cannot be told from the forge cancelling it; a
 cancelled job counts as the infrastructure's and gets its one rerun. The log is read only when the other signals do not settle
 it, and only for pull requests that are red or were removed from the queue. A timeout is not such a sign: a test can hang. Such a check is rerun once per head, and only
