@@ -864,8 +864,8 @@ fn an_oversized_owner_digest_is_rejected_before_any_request() {
     let error = Chappe::new(&fake).digest("shop", &text).unwrap_err();
 
     assert!(error.contains("owner digest"));
-    assert!(error.contains("https://example/17"));
-    assert!(error.contains("https://example/23"));
+    assert!(error.contains("acme/api#17"));
+    assert!(error.contains("acme/web#23"));
     assert!(fake.requests.borrow().is_empty());
 }
 
@@ -895,4 +895,14 @@ fn a_second_digest_within_the_period_is_an_error_to_report() {
     ]);
     let e = Chappe::new(&fake).digest("shop", DIGEST).unwrap_err();
     assert!(e.contains("HTTP 429"), "{e}");
+}
+
+#[test]
+fn an_oversized_digest_error_names_an_entry_with_an_empty_link() {
+    let text = format!(
+        "lineworker owner digest\nacme/api#17 (red): {} — ",
+        "reason".repeat(120)
+    );
+    let error = owner_digest_fields(&text).unwrap_err();
+    assert!(error.contains("acme/api#17"), "{error}");
 }

@@ -58,6 +58,24 @@ pub fn render(entries: impl IntoIterator<Item = Entry>) -> String {
     text
 }
 
+/// The digest text within `limit` characters. An entry that alone is too long keeps its
+/// `repo#number` and link and has the middle cut with an ellipsis, so it is always sent.
+pub fn render_within(entries: &[Entry], limit: usize) -> String {
+    let text = render(entries.iter().cloned());
+    if text.chars().count() <= limit || entries.len() != 1 {
+        return text;
+    }
+    let e = &entries[0];
+    let head = format!(
+        "lineworker owner digest\n{}#{} ({}): ",
+        e.repo, e.number, e.class
+    );
+    let tail = format!(" — {}", e.link);
+    let room = limit.saturating_sub(head.chars().count() + tail.chars().count());
+    let body = crate::chappe::shorten(&format!("{}; {}", e.session, e.repair), room);
+    format!("{head}{body}{tail}")
+}
+
 /// Whether `every` seconds have elapsed since the last successful digest.
 pub fn due(every: i64, last: i64, now: i64) -> bool {
     now.saturating_sub(last) >= every
@@ -114,7 +132,9 @@ pub fn acknowledge(entries: &[Entry]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHAPPE_PERIOD, Entry, Pending, due, fit, period, rate_limited, render};
+    use super::{
+        CHAPPE_PERIOD, Entry, Pending, due, fit, period, rate_limited, render, render_within,
+    };
 
     fn entry(repo: &str, number: u64, class: &str, why: &str, link: &str) -> Entry {
         Entry {
@@ -204,5 +224,21 @@ mod tests {
         assert_eq!(pending.snapshot(), vec![first.clone(), other.clone()]);
         pending.acknowledge(std::slice::from_ref(&first));
         assert_eq!(pending.snapshot(), vec![other]);
+    }
+
+    #[test]
+    fn a_single_oversize_entry_is_sent_truncated_and_keeps_its_name_and_link() {
+        let huge = entry("a/b", 9, "red", &"y".repeat(900), "https://example/9");
+        let sent = fit(vec![huge.clone()], 500);
+        let text = render_within(&sent, 500);
+        assert!(text.chars().count() <= 500, "{}", text.chars().count());
+        assert!(text.contains("a/b#9") && text.ends_with("— https://example/9"));
+        assert!(text.contains('…'));
+        let mut pending = Pending::default();
+        pending.record(huge);
+        pending.acknowledge(&sent);
+        assert!(pending.snapshot().is_empty());
+        let fits = vec![entry("a/b", 1, "red", "short", "https://example/1")];
+        assert_eq!(render_within(&fits, 500), render(fits.clone()));
     }
 }

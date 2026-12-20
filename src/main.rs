@@ -640,13 +640,11 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         if last == 0 {
             LAST.store(at, std::sync::atomic::Ordering::Relaxed);
         } else if od::due(every, last, at) {
-            let mut entries = od::snapshot();
-            if file.chappe.is_some() {
-                // chappe holds 500 characters: send what fits, the rest stays pending.
-                entries = od::fit(entries, 500);
-            }
+            // chappe holds 500 characters: send what fits, the rest stays pending.
+            let limit = file.chappe.as_ref().map(|_| 500);
+            let entries = od::fit(od::snapshot(), limit.unwrap_or(usize::MAX));
             if !entries.is_empty() {
-                let text = od::render(entries.clone());
+                let text = od::render_within(&entries, limit.unwrap_or(usize::MAX));
                 let sent = match (&chappe, &hook) {
                     (Some(c), _) => lineworker::config::digest_project(&file.repositories)
                         .ok_or_else(|| "no repository without `*` names the project".to_string())

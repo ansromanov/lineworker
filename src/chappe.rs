@@ -307,11 +307,12 @@ pub fn owner_digest_fields(text: &str) -> Result<(String, String), String> {
     if count > 500 {
         let links = text
             .lines()
-            .filter_map(|line| line.rsplit_once(" — ").map(|(_, link)| link))
+            .skip(1)
+            .filter_map(|line| line.split_whitespace().next())
             .collect::<Vec<_>>()
             .join(", ");
         return Err(format!(
-            "owner digest exceeds chappe's 300/200 character limits; not sent (links: {links})"
+            "owner digest exceeds chappe's 300/200 character limits; not sent (entries: {links})"
         ));
     }
     let split = text
