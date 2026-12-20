@@ -377,6 +377,14 @@ impl File {
             if w.wait_secs.is_some_and(|s| !(0..=86_400).contains(&s)) {
                 return Err("the webhook section's wait_secs is from 0 to 86400 (a day)".into());
             }
+            if w.digest_secs
+                .is_some_and(|s| !(3_600..=604_800).contains(&s))
+            {
+                return Err(
+                    "the webhook section's digest_secs is from 3600 (an hour) to 604800 (a week)"
+                        .into(),
+                );
+            }
         }
         if let Some(c) = &file.chappe {
             if !(c.url.starts_with("https://") || c.url.starts_with("http://")) {

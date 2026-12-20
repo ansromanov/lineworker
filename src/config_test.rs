@@ -727,3 +727,18 @@ fn not_queued_secs_is_a_per_repository_key() {
             .contains("not_queued_secs")
     );
 }
+
+#[test]
+fn the_webhook_digest_period_is_an_hour_to_a_week() {
+    for (v, ok) in [
+        (3599, false),
+        (3600, true),
+        (604_800, true),
+        (604_801, false),
+    ] {
+        let text = format!(
+            "[webhook]\nurl_file = \"/u\"\ndigest_secs = {v}\n[[repository]]\nname = \"a/b\"\n"
+        );
+        assert_eq!(File::parse(&text).is_ok(), ok, "{v}");
+    }
+}

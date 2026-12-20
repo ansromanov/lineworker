@@ -26,6 +26,16 @@ pub fn payload(notice: &Notice) -> Value {
     })
 }
 
+/// The body of the digest.
+pub fn digest_payload(text: &str) -> Value {
+    json!({ "event": "lineworker.digest", "text": text })
+}
+
+/// Whether a digest is due: `every` seconds since the last one (`last`).
+pub fn digest_due(every: i64, last: i64, now: i64) -> bool {
+    now - last >= every
+}
+
 /// Posts a JSON body; the network stays behind this.
 pub trait Post {
     /// The HTTP status of the answer.
@@ -39,6 +49,16 @@ pub struct Webhook<P> {
 impl<P: Post> Webhook<P> {
     pub fn new(post: P) -> Webhook<P> {
         Webhook { post }
+    }
+}
+
+impl<P: Post> Webhook<P> {
+    /// Posts the digest text.
+    pub fn digest(&self, text: &str) -> Result<(), String> {
+        match self.post.post(&digest_payload(text))? {
+            200..=299 => Ok(()),
+            status => Err(format!("the webhook answered HTTP {status}")),
+        }
     }
 }
 
@@ -103,6 +123,26 @@ mod tests {
     struct Fake {
         got: RefCell<Vec<Value>>,
         status: u16,
+    }
+
+    #[test]
+    fn the_digest_is_posted_as_its_own_event_and_is_due_after_a_period() {
+        let fake = Fake {
+            got: RefCell::new(vec![]),
+            status: 200,
+        };
+        Webhook::new(&fake).digest("2 stuck").unwrap();
+        assert_eq!(
+            fake.got.borrow()[0],
+            json!({"event": "lineworker.digest", "text": "2 stuck"})
+        );
+        let bad = Fake {
+            got: RefCell::new(vec![]),
+            status: 500,
+        };
+        assert!(Webhook::new(&bad).digest("x").is_err());
+        assert!(!digest_due(3600, 1000, 4599));
+        assert!(digest_due(3600, 1000, 4600));
     }
 
     impl Post for &Fake {

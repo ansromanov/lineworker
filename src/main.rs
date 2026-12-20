@@ -588,6 +588,20 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
     if let Some(Err(e)) = lineworker::cache::global().map(|c| c.save()) {
         eprintln!("lineworker: {e}");
     }
+    if let (Some(hook), Some(every)) = (&hook, file.webhook.as_ref().and_then(|w| w.digest_secs)) {
+        // The first digest comes a period after the start; a failed post is tried again next pass.
+        static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        let at = now();
+        let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
+        if last == 0 {
+            LAST.store(at, std::sync::atomic::Ordering::Relaxed);
+        } else if lineworker::webhook::digest_due(every, last, at) {
+            match hook.digest(&lineworker::stats::digest(at)) {
+                Ok(()) => LAST.store(at, std::sync::atomic::Ordering::Relaxed),
+                Err(e) => eprintln!("lineworker: webhook digest: {e}"),
+            }
+        }
+    }
     Ok(Pass {
         failed,
         errors,
