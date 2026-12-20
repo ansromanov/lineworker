@@ -474,7 +474,12 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         errors.push(e);
         failed += 1;
     }
+    // Forges that answered 401: their other repositories are not asked again in this pass.
+    let mut rejected: std::collections::BTreeSet<String> = Default::default();
     for repo in &targets {
+        if rejected.contains(&repo.forge) {
+            continue;
+        }
         let config = file.for_repository_on(&repo.name, &repo.forge);
         let a = match adapter_for(&file, repo, app.as_ref(), &apps) {
             Ok(Some(a)) => a,
@@ -553,6 +558,12 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
                 lineworker::stats::global().repo_failed(&repo.name, &e, now());
                 errors.push(format!("{}: {e}", repo.name));
                 failed += 1;
+                if lineworker::forge::token_rejected(&e) && rejected.insert(repo.forge.clone()) {
+                    errors.push(format!(
+                        "forge {}: the token was rejected (HTTP 401); its other repositories are skipped in this pass",
+                        repo.forge
+                    ));
+                }
             }
         }
     }

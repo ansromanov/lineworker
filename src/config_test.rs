@@ -714,3 +714,16 @@ fn repair_knows_a_gitea_forge_and_its_explicit_allowance() {
             .is_some_and(|r| r.on_gitea)
     );
 }
+
+#[test]
+fn not_queued_secs_is_a_per_repository_key() {
+    let file = File::parse("[[repository]]\nname = \"a/b\"\nnot_queued_secs = 3600\n").unwrap();
+    assert_eq!(file.for_repository("a/b").not_queued_after_secs, Some(3600));
+    assert_eq!(file.for_repository("x/y").not_queued_after_secs, None);
+    let negative = "[[repository]]\nname = \"a/b\"\nnot_queued_secs = -1\n";
+    assert!(
+        File::parse(negative)
+            .unwrap_err()
+            .contains("not_queued_secs")
+    );
+}

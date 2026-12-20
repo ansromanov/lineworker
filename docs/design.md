@@ -79,6 +79,9 @@ Drafts, titles starting with `WIP:` or `Draft:`, and pull requests with a person
 configured time (`quiet_secs` per repository, 10 minutes by default) with no new commit and no comment from its author. A red check beside required checks still queued or
 running is not acted on until they finish, for at most 6 hours after the push.
 
+A forge that answers a repository with HTTP 401 has its other repositories skipped in the same
+pass, with one problem line for the forge instead of one error per repository.
+
 ### The default branch first
 
 Before classifying pull requests, the detector checks the default branch:
@@ -1076,6 +1079,7 @@ review_marker = "<!-- code-review: done -->" # an author's comment once reviewed
 direct_push_authors = ["fluxcdbot"]                  # account, commit author name or e-mail
 direct_push_subjects = ["chore(*): update image to *"] # the whole subject; * is any text
 quiet_secs = 600                       # how long a pull request rests before lineworker acts
+not_queued_secs = 3600                 # a green pull request nobody queued waits this long (default: quiet_secs)
 infrastructure_fast_failure_secs = 1                  # less than; default 2, 0 is off
 infrastructure_jobs = ["*setup*"]                     # check names that only prepare a runner
 infrastructure_log_patterns = ["registry unavailable"] # added to the built-in texts

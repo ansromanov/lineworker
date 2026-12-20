@@ -32,6 +32,8 @@
 //! # How long a pull request stays in one class, with no push or comment of its author, before
 //! # lineworker acts (default 600).
 //! quiet_secs = 1800
+//! # A green pull request nobody queued waits this long (default: quiet_secs).
+//! not_queued_secs = 3600
 //! # Title prefixes of pull requests lineworker leaves alone, added to "WIP:", "Draft:" and
 //! # those of release pull requests.
 //! skip_title_prefixes = ["deploy:"]
@@ -258,6 +260,9 @@ pub struct Repository {
     /// How long a pull request stays in one class, with no push or comment of its author, before
     /// lineworker acts (default 600). Longer where nobody tells lineworker who works on a branch.
     pub quiet_secs: Option<i64>,
+    /// How long a green pull request nobody queued stays alone before lineworker queues it
+    /// (default: `quiet_secs`); a merge queue or a slow CI may need longer than a failure does.
+    pub not_queued_secs: Option<i64>,
     #[serde(default)]
     pub infrastructure_jobs: Vec<String>,
     #[serde(default)]
@@ -510,6 +515,12 @@ impl File {
                 }
                 _ => {}
             }
+            if r.not_queued_secs.is_some_and(|s| s < 0) {
+                return Err(format!(
+                    "the configuration of {:?} has a negative not_queued_secs",
+                    r.name
+                ));
+            }
             if r.quiet_secs.is_some_and(|s| s < 0) {
                 return Err(format!(
                     "the configuration of {:?} has a negative quiet_secs",
@@ -742,6 +753,7 @@ impl File {
             if let Some(secs) = r.quiet_secs {
                 config.act_after_secs = secs;
             }
+            config.not_queued_after_secs = r.not_queued_secs;
             // A queue of the wrong kind (a pattern entry matching another forge) is ignored.
             if let Some(q) = r.merge_queue
                 && kind.is_none_or(|k| q.fits(k))
