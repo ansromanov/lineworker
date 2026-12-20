@@ -1,8 +1,28 @@
 use std::sync::{Mutex, OnceLock};
 
-/// The owner digest interval in seconds. Unset uses one hour.
-pub fn period(configured: Option<i64>) -> i64 {
-    configured.unwrap_or(3_600)
+/// The owner digest interval in seconds. Unset uses `default`: one hour for a webhook, and
+/// chappe's own limit of one digest per 20 hours for chappe.
+pub fn period(configured: Option<i64>, default: i64) -> i64 {
+    configured.unwrap_or(default)
+}
+
+/// The default digest interval for chappe: it takes one digest per bot per 20 hours.
+pub const CHAPPE_PERIOD: i64 = 72_000;
+
+/// Whether a digest error is chappe's once-per-20-hours limit; the retry then waits a period.
+pub fn rate_limited(error: &str) -> bool {
+    error.contains("HTTP 429")
+}
+
+/// The leading entries whose rendered digest fits in `limit` characters (at least one, so a
+/// single long entry cannot block the queue). The rest stay pending for the next digest.
+pub fn fit(entries: Vec<Entry>, limit: usize) -> Vec<Entry> {
+    let entries = dedupe(entries);
+    let mut take = 1.min(entries.len());
+    while take < entries.len() && render(entries[..=take].to_vec()).chars().count() <= limit {
+        take += 1;
+    }
+    entries.into_iter().take(take).collect()
 }
 
 /// One pull request that reached the owner stage.
@@ -94,7 +114,7 @@ pub fn acknowledge(entries: &[Entry]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Pending, due, period, render};
+    use super::{CHAPPE_PERIOD, Entry, Pending, due, fit, period, rate_limited, render};
 
     fn entry(repo: &str, number: u64, class: &str, why: &str, link: &str) -> Entry {
         Entry {
@@ -135,9 +155,35 @@ mod tests {
     }
 
     #[test]
-    fn digest_interval_defaults_to_an_hour_and_accepts_configuration() {
-        assert_eq!(period(None), 3_600);
-        assert_eq!(period(Some(7_200)), 7_200);
+    fn digest_interval_takes_the_default_and_accepts_configuration() {
+        assert_eq!(period(None, 3_600), 3_600);
+        assert_eq!(period(None, CHAPPE_PERIOD), 72_000);
+        assert_eq!(period(Some(7_200), CHAPPE_PERIOD), 7_200);
+    }
+
+    #[test]
+    fn a_chappe_429_is_a_rate_limit() {
+        assert!(rate_limited(
+            "chappe digest: chappe: POST /v1/messages: HTTP 429 budget: one digest per 20 h"
+        ));
+        assert!(!rate_limited("chappe digest: HTTP 500"));
+    }
+
+    #[test]
+    fn fit_keeps_the_entries_that_fit_and_leaves_the_rest_pending() {
+        let long = |n| entry("acme/api", n, "red", &"x".repeat(150), "https://example/1");
+        let all = vec![long(1), long(2), long(3), long(4)];
+        let sent = fit(all.clone(), 500);
+        assert!(sent.len() < all.len() && !sent.is_empty());
+        assert!(render(sent.clone()).chars().count() <= 500);
+        let mut pending = Pending::default();
+        for e in all {
+            pending.record(e);
+        }
+        pending.acknowledge(&sent);
+        assert!(!pending.snapshot().is_empty());
+        let huge = entry("a/b", 9, "red", &"y".repeat(900), "https://example/9");
+        assert_eq!(fit(vec![huge.clone()], 500), vec![huge]);
     }
 
     #[test]
