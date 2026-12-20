@@ -684,8 +684,8 @@ fn posted(notice: &Notice) -> Value {
 }
 
 #[test]
-fn the_two_hand_over_notices_chappe_refused_in_production_now_fit() {
-    // 603 and 602 characters in production: the notices of two real pull requests.
+fn owner_stage_handover_does_not_send_a_per_pull_notice() {
+    // Long real pull request titles still go only into the batched owner digest.
     let real = [
         (
             819,
@@ -709,20 +709,12 @@ fn the_two_hand_over_notices_chappe_refused_in_production_now_fit() {
             (number, secs),
             None,
         );
-        assert_eq!(notices.len(), 1, "{notices:?}");
-        assert_eq!(notices[0].to, To::Branch(branch.into()));
-        let body = posted(&notices[0]);
-        assert!(
-            counted(&body) <= NOTICE_LIMIT,
-            "#{number}: {} characters",
-            counted(&body)
-        );
-        assert_eq!(body["link"], json!(url));
+        assert!(notices.is_empty(), "#{number}: {notices:?}");
     }
 }
 
 #[test]
-fn planned_notices_for_a_long_title_and_branch_fit_chappes_limit_with_the_link() {
+fn a_long_handover_does_not_send_a_per_pull_chappe_notice() {
     let title = format!(
         "fix(ядро): \"{}\" — «долгий» заголовок",
         "очень длинный ".repeat(22)
@@ -737,17 +729,8 @@ fn planned_notices_for_a_long_title_and_branch_fit_chappes_limit_with_the_link()
             (7, 7200),
             author,
         );
-        assert!(!notices.is_empty());
-        for n in notices {
-            let body = posted(&n);
-            assert!(
-                counted(&body) <= NOTICE_LIMIT,
-                "{:?}: {} characters",
-                n.to,
-                counted(&body)
-            );
-            assert_eq!(body["link"], json!(url));
-        }
+        assert!(notices.iter().all(|n| n.reason != Reason::HandedOver));
+        assert_eq!(notices.len(), usize::from(author.is_some()));
     }
 }
 
@@ -852,6 +835,17 @@ fn the_digest_is_squeezed_to_one_line_and_cut_on_character_boundaries() {
     let (what, why) = squeeze_digest(&long);
     assert!(what.chars().count() <= 300 && why.chars().count() == 200);
     assert!(why.ends_with('…'));
+}
+
+#[test]
+fn an_owner_digest_keeps_its_entries_in_the_notice() {
+    let text = "lineworker owner digest\nacme/api#17 (red): branch session wait expired; model repair failed — https://example/17";
+    let (what, why) = squeeze_digest(text);
+
+    let delivered = format!("{what} {why}");
+    assert!(delivered.contains("lineworker owner digest"));
+    assert!(delivered.contains("acme/api#17 (red)"));
+    assert!(delivered.contains("https://example/17"));
 }
 
 #[test]

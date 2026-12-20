@@ -8,8 +8,8 @@ use crate::act::Write;
 use crate::executor::{Done, Executor, Refused};
 use crate::forge::Snapshot;
 use crate::mainline::MainInput;
-use crate::model::Queue;
 use crate::model::tests::pull;
+use crate::model::{Mergeable, Queue};
 use crate::notify::Sent;
 use crate::store::MemoryStore;
 
@@ -38,6 +38,16 @@ fn repo(pulls: Vec<PullRequest>) -> Repo {
 fn green() -> PullRequest {
     let mut pr = pull(T);
     pr.queue = Queue::NotQueued;
+    pr
+}
+
+fn conflict(number: u64) -> PullRequest {
+    let mut pr = pull(T);
+    pr.number = number;
+    pr.head = format!("h{number}");
+    pr.head_branch = format!("fix/{number}");
+    pr.url = format!("https://github.com/acme/shop/pull/{number}");
+    pr.mergeable = Mergeable::Conflict;
     pr
 }
 
@@ -215,6 +225,50 @@ fn a_pass_counts_pull_requests_by_class_and_the_actions_it_plans_and_does() {
     assert_eq!(staged("conflict"), Some(0));
     assert!(before("planned") > planned0);
     assert!(before("done") > done0);
+}
+
+#[test]
+fn a_pass_collects_multiple_owner_stage_pulls_without_per_pull_notices() {
+    let exec = Recording::default();
+    let store = MemoryStore::default();
+    let mut pending = crate::owner_digest::Pending::default();
+    let config = Config {
+        notify: Some(crate::decide::NotifyTo {
+            project: "shop".into(),
+            repo: "acme/shop".into(),
+        }),
+        ..Config::default()
+    };
+
+    let out = run_with_pending(
+        &repo(vec![conflict(7), conflict(8)]),
+        &exec,
+        None,
+        &store,
+        true,
+        "acme/shop",
+        LATER,
+        &config,
+        None,
+        Some(&mut pending),
+    )
+    .unwrap();
+
+    let entries = pending.snapshot();
+    assert_eq!(entries.len(), 2, "{}", out.report);
+    assert_eq!(entries.iter().map(|e| e.number).collect::<Vec<_>>(), [7, 8]);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.link.starts_with("https://github.com/"))
+    );
+    assert!(
+        exec.got
+            .borrow()
+            .iter()
+            .flatten()
+            .all(|write| { !matches!(write, Write::Notice { .. } | Write::OwnerDigest(_)) })
+    );
 }
 
 #[test]

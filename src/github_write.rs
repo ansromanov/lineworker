@@ -20,7 +20,8 @@ pub fn rest_requests(repo: &str, write: &Write) -> Vec<Request> {
         Write::Queue { .. }
         | Write::Rerun { .. }
         | Write::ResolveThread { .. }
-        | Write::Notice { .. } => vec![],
+        | Write::Notice { .. }
+        | Write::OwnerDigest(_) => vec![],
         Write::Label { number, label } => vec![(
             "POST",
             format!("{r}/issues/{number}/labels"),

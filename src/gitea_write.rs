@@ -84,7 +84,9 @@ pub fn requests(
         )],
         Write::Rerun { .. } => return Err("Gitea cannot rerun a job through its API".into()),
         Write::ResolveThread { .. } => return Err("Gitea has no review threads to resolve".into()),
-        Write::Notice { .. } => return Err(crate::github_write::NOT_A_FORGE_WRITE.into()),
+        Write::Notice { .. } | Write::OwnerDigest(_) => {
+            return Err(crate::github_write::NOT_A_FORGE_WRITE.into());
+        }
         Write::Label {
             number,
             label: name,

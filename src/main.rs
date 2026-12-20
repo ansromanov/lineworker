@@ -627,8 +627,8 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         eprintln!("lineworker: {e}");
     }
     let digest_every = match (&file.chappe, &file.webhook) {
-        (Some(c), _) => c.digest_secs,
-        (_, Some(w)) => w.digest_secs,
+        (Some(c), _) => Some(lineworker::owner_digest::period(c.digest_secs)),
+        (_, Some(w)) => Some(lineworker::owner_digest::period(w.digest_secs)),
         _ => None,
     };
     if let Some(every) = digest_every {
@@ -638,19 +638,25 @@ fn pass(path: &str, apply: bool) -> Result<Pass, ()> {
         let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
         if last == 0 {
             LAST.store(at, std::sync::atomic::Ordering::Relaxed);
-        } else if lineworker::webhook::digest_due(every, last, at) {
-            let text = lineworker::stats::digest(at);
-            let sent = match (&chappe, &hook) {
-                (Some(c), _) => lineworker::config::digest_project(&file.repositories)
-                    .ok_or_else(|| "no repository without `*` names the project".to_string())
-                    .and_then(|project| c.digest(&project, &text))
-                    .map_err(|e| format!("chappe digest: {e}")),
-                (_, Some(h)) => h.digest(&text).map_err(|e| format!("webhook digest: {e}")),
-                _ => Ok(()),
-            };
-            match sent {
-                Ok(()) => LAST.store(at, std::sync::atomic::Ordering::Relaxed),
-                Err(e) => eprintln!("lineworker: {e}"),
+        } else if lineworker::owner_digest::due(every, last, at) {
+            let entries = lineworker::owner_digest::snapshot();
+            if !entries.is_empty() {
+                let text = lineworker::owner_digest::render(entries.clone());
+                let sent = match (&chappe, &hook) {
+                    (Some(c), _) => lineworker::config::digest_project(&file.repositories)
+                        .ok_or_else(|| "no repository without `*` names the project".to_string())
+                        .and_then(|project| c.digest(&project, &text))
+                        .map_err(|e| format!("chappe digest: {e}")),
+                    (_, Some(h)) => h.digest(&text).map_err(|e| format!("webhook digest: {e}")),
+                    _ => Ok(()),
+                };
+                match sent {
+                    Ok(()) => {
+                        lineworker::owner_digest::acknowledge(&entries);
+                        LAST.store(at, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Err(e) => eprintln!("lineworker: {e}"),
+                }
             }
         }
     }

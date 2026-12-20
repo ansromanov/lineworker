@@ -225,12 +225,13 @@ offers to the project's developers (`chappe take`), and waits `offer_secs` (an h
 until a new push; a repair with a model runs before that. Even then it hands over only a pull
 request that has had no new push for `handover_after_secs` (four hours by default), since developer
 sessions often repair it later; a push starts the offer over. When chappe has no developer to offer
-it to and gives it to the owner, the hand-over follows after that quiet time without a second message. A hand-over to a person also sends one
-chappe message (reason `handed-over`, so it needs chappe 0.10.0 or later), and a red default branch is
-one message about the merge it followed, once per red period.
+it to and gives it to the owner, the hand-over follows after that quiet time without a second message. A red default branch is one message about the merge it followed, once per red period.
 For conflict and red handovers, the decision sequence is branch session, model repair after the
-session notice wait, then owner digest. Until digest collection is wired, the existing transport
-still sends its legacy per-pull-request hand-over notice to the owner.
+session notice wait, then owner digest. Owner-stage pull requests are collected into one digest per
+interval; `digest_secs` defaults to 3600. Pending entries are kept in process memory until delivery
+succeeds, so restart loses them. Chappe accepts one digest per bot per 20 hours and limits its
+notice fields to 300 and 200 characters, so it cannot deliver hourly and long digests are cut off.
+Webhook supports the hourly default and full text.
 While lineworker changes a branch, its claim comment uses chappe's lock form
 (`<!-- agent-lock: claimed -->`); without chappe it is lineworker's own marker. A generic
 `[webhook]` notifier posts hand-overs as JSON instead (see

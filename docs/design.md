@@ -289,9 +289,13 @@ hand-over only, and the report says so ("failed to tell ...").
 
 For conflicts and red checks, the handover decision orders a live branch session first, then a
 model repair after the session notice wait, then an `OwnerDigest` target after repair attempts
-are spent. The pass and notifier interfaces do not yet collect those targets into one owner digest,
-so the existing transport still sends its legacy per-pull-request `handed-over` notice to the
-owner. Batching remains unbuilt.
+are spent. The pass collects owner-stage pull requests across repositories and sends one owner
+digest per interval. Each entry names the repository, pull request, class, session outcome, repair
+outcome and link. `digest_secs` defaults to 3600 seconds. Entries are deduplicated by repository
+and pull request, and remain in process memory until delivery succeeds; a restart loses them.
+Chappe accepts one digest per bot every 20 hours, so its transport cannot deliver the hourly
+default. Chappe also limits notice fields to 300 and 200 characters; long digests are truncated.
+The webhook accepts the full plain-text digest.
 
 A red default branch is one message, not one per pull request: a notice with the reason
 `main-red` about the merge it went red after (the commit the default branch was at when it
@@ -1203,13 +1207,13 @@ of the two notifiers):
 [webhook]
 url_file = "/secrets/webhook-url"   # the URL often holds a secret: it is read from a file
 # wait_secs = 600
-# digest_secs = 86400   # also POST the /digest text once a day
+# digest_secs = 3600    # send owner-stage pull requests once an hour (default)
 ```
 
-`[chappe] digest_secs` does the same for chappe: a notice to the owner with the reason `digest`, no pull
-and no head, whose `what` is "N pull request(s) stuck, M open problem(s); details at the stats page" and
-whose `why` is the last-24-hours line (300 and 200 characters at most). chappe takes one a day per bot
-(20 hours); a refusal is printed and tried again on the next pass.
+`[chappe] digest_secs` sends owner-stage entries as a notice with reason `digest`, no pull and no
+head. Empty intervals send no owner message. Chappe's daily limit is one per bot every 20 hours;
+a refusal is printed and retried on the next pass. Chappe's notice fields allow 300 and 200
+characters, so long owner digests are truncated.
 
 The body is `{event, repository, pull, head, reason, what, why, link, text}` (`text` is `what` and
 `why` joined, ready for a chat). It sends only **hand-overs**: they already carry one marker

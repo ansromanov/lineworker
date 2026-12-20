@@ -47,6 +47,7 @@ pub mod model_share;
 pub mod model_threads;
 pub mod model_usage;
 pub mod notify;
+pub mod owner_digest;
 pub mod pass;
 pub mod pass_coord;
 mod pass_report;

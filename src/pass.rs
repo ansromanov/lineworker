@@ -8,7 +8,7 @@
 use crate::act::{Abilities, Outcome, Write, after_refusal, describe, plan as plan_writes};
 use crate::classify::Class;
 use crate::decide::{Action, Config, Decision, HandReason, decide};
-use crate::executor::{Done, Executor, Refused};
+use crate::executor::Executor;
 use crate::forge::Forge;
 use crate::handover::{Target as HandoverTarget, target_for as handover_target};
 use crate::mainline::assess;
@@ -23,6 +23,7 @@ use crate::pass_coord::{
     repair_class, spend, step, task_of, wants_model,
 };
 pub use crate::pass_report::action_of;
+use crate::pass_report::{count_batch, key, outcome_of, stopped};
 use crate::repair::{Report, Task};
 use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
 use crate::scan;
@@ -465,55 +466,6 @@ pub fn plan_with(
     })
 }
 
-/// Counts what a batch of `writes` came to: one line per write attempted, in order (a part
-/// that failed without stopping the rest says so), then the write that stopped the rest.
-fn count_batch(writes: &[Write], result: &Result<Done, Refused<'_>>) {
-    let ((lines, _), refused) = match result {
-        Ok(done) => (done, None),
-        Err(r) => (&r.done, Some(r.write)),
-    };
-    for (w, line) in writes.iter().zip(lines) {
-        let outcome = if line.starts_with("failed to ") {
-            "failed"
-        } else if line.starts_with("left out ") {
-            "skipped"
-        } else {
-            "done"
-        };
-        crate::metrics::action(&action_of(w), outcome, 1);
-    }
-    if let Some(w) = refused {
-        crate::metrics::action(&action_of(w), "refused", 1);
-    }
-}
-
-/// The report of a batch the executor stopped: what was done, then what failed.
-fn stopped(refused: &Refused<'_>) -> String {
-    let mut parts = refused.done.0.clone();
-    parts.push(format!(
-        "failed to {}: {}",
-        describe(refused.write),
-        refused.error
-    ));
-    parts.join("; ")
-}
-
-/// How a line of the report ended, for the page.
-fn outcome_of(apply: bool, line: &str, failed: bool) -> &'static str {
-    if !apply {
-        "would"
-    } else if line.starts_with("did ") && !failed {
-        "did"
-    } else {
-        "failed"
-    }
-}
-
-/// A key for the store: one use of `kind` on a pull request.
-fn key(repo: &str, number: u64, kind: &str) -> String {
-    format!("{repo}#{number}:{kind}")
-}
-
 /// Plans, then (with `apply`) executes each item and records the writes done in `store`.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -543,6 +495,25 @@ pub fn run_with(
     now: Time,
     config: &Config,
     repair: Option<&RepairConfig>,
+) -> Result<Outcome, String> {
+    run_with_pending(
+        forge, executor, notifier, store, apply, repo, now, config, repair, None,
+    )
+}
+
+/// [`run_with`] with an explicit owner-digest queue, used by callers that own the pass lifetime.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_pending(
+    forge: &dyn Forge,
+    executor: &dyn Executor,
+    notifier: Option<&dyn Notifier>,
+    store: &dyn Store,
+    apply: bool,
+    repo: &str,
+    now: Time,
+    config: &Config,
+    repair: Option<&RepairConfig>,
+    mut pending: Option<&mut crate::owner_digest::Pending>,
 ) -> Result<Outcome, String> {
     let portfolio = portfolio_of(repair, store, now, repo);
     crate::stats::global().set_breaker(repo, portfolio == Portfolio::Disabled);
@@ -710,10 +681,22 @@ pub fn run_with(
                 let line = if !apply {
                     format!("would {}", what(writes))
                 } else {
-                    let result = executor.run(&planned.repo, writes);
-                    count_batch(writes, &result);
+                    let mut executable = Vec::with_capacity(writes.len());
+                    for write in writes {
+                        if let Write::OwnerDigest(entry) = write {
+                            if let Some(pending) = pending.as_deref_mut() {
+                                pending.record(entry.clone());
+                            } else {
+                                crate::owner_digest::record(entry.clone());
+                            }
+                        } else {
+                            executable.push(write.clone());
+                        }
+                    }
+                    let result = executor.run(&planned.repo, &executable);
+                    count_batch(&executable, &result);
                     reason = crate::stats_view::reason_of(&result);
-                    sent = crate::stats_view::sent_of(writes, &result);
+                    sent = crate::stats_view::sent_of(&executable, &result);
                     match result {
                         Ok((done, failed)) => {
                             failures += failed;

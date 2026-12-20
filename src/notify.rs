@@ -1,5 +1,6 @@
-//! Telling people, through a notifier: the author's working session first, the owner when
-//! lineworker gives up. A notifier is an optional adapter: [chappe](https://github.com/ansromanov/chappe)
+//! Telling people, through a notifier: the author's working session first, the owner in a
+//! batched digest when lineworker gives up. A notifier is an optional adapter:
+//! [chappe](https://github.com/ansromanov/chappe)
 //! (see [`crate::chappe`]) or a generic webhook (see [`crate::webhook`]); without one configured
 //! the notifier is `none` and lineworker works alone, writing only to the forge.
 //!

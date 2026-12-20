@@ -2,6 +2,7 @@
 
 use crate::act::Write;
 use crate::decide::Config;
+use crate::executor::{Done, Refused};
 use crate::model::PullRequest;
 
 /// The row of the stats page for a pull request that is stuck (not healthy, not skipped).
@@ -35,10 +36,59 @@ pub fn action_of(write: &Write) -> String {
         Write::Label { .. } => "label".into(),
         Write::ResolveThread { .. } => "resolve_thread".into(),
         Write::Notice { .. } => "notice".into(),
+        Write::OwnerDigest(_) => "owner_digest_entry".into(),
         Write::Review { .. } => "review".into(),
         Write::Comment { body, .. } => match crate::markers::kind_of(body) {
             Some(kind) => format!("record_{kind}"),
             None => "comment".into(),
         },
     }
+}
+
+/// Counts writes in one executor batch, including a write that stopped the batch.
+pub(crate) fn count_batch(writes: &[Write], result: &Result<Done, Refused<'_>>) {
+    let ((lines, _), refused) = match result {
+        Ok(done) => (done, None),
+        Err(r) => (&r.done, Some(r.write)),
+    };
+    for (write, line) in writes.iter().zip(lines) {
+        let outcome = if line.starts_with("failed to ") {
+            "failed"
+        } else if line.starts_with("left out ") {
+            "skipped"
+        } else {
+            "done"
+        };
+        crate::metrics::action(&action_of(write), outcome, 1);
+    }
+    if let Some(write) = refused {
+        crate::metrics::action(&action_of(write), "refused", 1);
+    }
+}
+
+/// The report of a batch the executor stopped: what was done, then what failed.
+pub(crate) fn stopped(refused: &Refused<'_>) -> String {
+    let mut parts = refused.done.0.clone();
+    parts.push(format!(
+        "failed to {}: {}",
+        crate::act::describe(refused.write),
+        refused.error
+    ));
+    parts.join("; ")
+}
+
+/// How a line of the report ended, for the page.
+pub(crate) fn outcome_of(apply: bool, line: &str, failed: bool) -> &'static str {
+    if !apply {
+        "would"
+    } else if line.starts_with("did ") && !failed {
+        "did"
+    } else {
+        "failed"
+    }
+}
+
+/// A key for the store: one use of `kind` on a pull request.
+pub(crate) fn key(repo: &str, number: u64, kind: &str) -> String {
+    format!("{repo}#{number}:{kind}")
 }

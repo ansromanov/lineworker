@@ -46,8 +46,8 @@ pub struct ChappeSection {
     /// How long an offered pull request has no new push before the hand-over (default 14400;
     /// 0 adds no wait beyond the `offer_secs` grace).
     pub handover_after_secs: Option<i64>,
-    /// Also send the digest (what `/digest` serves, squeezed) to the owner this often, in
-    /// seconds (an hour to a week; the first one a period after the start). Unset: no digest.
+    /// Send one digest to the owner this often, in seconds (default 3600; an hour to a week).
+    /// It includes pull requests that reached the owner stage since the last successful digest.
     pub digest_secs: Option<i64>,
 }
 
@@ -59,8 +59,8 @@ pub struct WebhookSection {
     pub url_file: String,
     /// How long to leave a pull request alone after a hand-over notice.
     pub wait_secs: Option<i64>,
-    /// Also POST the plain-text digest (what `/digest` serves) this often, in seconds (an hour to
-    /// a week; the first one a period after the start). Unset: no digest.
+    /// POST one plain-text digest this often, in seconds (default 3600; an hour to a week). It
+    /// includes pull requests that reached the owner stage since the last successful digest.
     pub digest_secs: Option<i64>,
 }
 

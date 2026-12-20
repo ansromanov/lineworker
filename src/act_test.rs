@@ -369,7 +369,7 @@ fn a_refused_record_stops_the_writes_that_depend_on_it() {
 }
 
 #[test]
-fn a_missing_label_keeps_neither_the_comment_nor_the_notice_back() {
+fn a_missing_label_does_not_send_an_owner_notice() {
     let bus = Bus::with(Ok(None), Sent::Owner);
     let writer = Fake {
         no_label: true,
@@ -381,13 +381,9 @@ fn a_missing_label_keeps_neither_the_comment_nor_the_notice_back() {
         "{}",
         out.report
     );
-    assert_eq!(bus.sent.borrow().len(), 1, "{}", out.report);
+    assert!(bus.sent.borrow().is_empty(), "{}", out.report);
     assert!(
-        out.report.contains("#7: did comment ")
-            && out
-                .report
-                .contains("; did tell whoever works on fix/something")
-            && !out.report.contains("tried to"),
+        out.report.contains("#7: did comment ") && !out.report.contains("tried to"),
         "{}",
         out.report
     );
@@ -658,12 +654,8 @@ fn an_idle_author_is_not_told_and_lineworker_acts_alone() {
     let bus = Bus::with(Ok(None), Sent::Session);
     let writer = Fake::default();
     let out = run_told(&writer, &bus, true, vec![conflict()]);
-    // No session is told; the hand-over's one message goes to the branch (or the owner).
     let sent = bus.sent.borrow();
-    assert!(
-        sent.iter().all(|n| matches!(n.to, To::Branch(_))) && sent.len() == 1,
-        "{sent:?}"
-    );
+    assert!(sent.is_empty(), "{sent:?}");
     assert!(
         comment_of(&writer.done.borrow()).contains("needs a person"),
         "{}",
@@ -787,37 +779,27 @@ fn red_main() -> MainInput {
 }
 
 #[test]
-fn a_hand_over_also_tells_whoever_works_on_the_branch_or_the_owner() {
+fn a_hand_over_adds_an_owner_digest_entry_instead_of_a_per_pull_notice() {
     let config = notifying();
     let mut pr = conflict();
     pr.url = "https://github.com/acme/shop/pull/7".into();
     let decision = decide(&pr, &Default::default(), LATER, &config);
     let writes = plan(&pr, &decision, ALL, &config, LATER);
     assert_eq!(writes.len(), 3, "{writes:?}");
-    // The record first, then the message, then the label.
+    // The record first, then the digest entry, then the label.
     assert!(comment_of(&writes[..1]).contains("needs a person"));
-    let Write::Notice {
-        notice,
-        required: false,
-        ..
-    } = &writes[1]
-    else {
+    let Write::OwnerDigest(entry) = &writes[1] else {
         panic!("{writes:?}")
     };
-    assert_eq!(notice.to, To::Branch("fix/something".into()));
-    assert_eq!(notice.reason, Reason::HandedOver);
-    assert_eq!(notice.pull, "acme/shop#7");
-    assert_eq!(notice.head, "h1");
-    assert!(notice.what.contains("conflict for 2 h"), "{}", notice.what);
-    assert!(notice.what.contains("needs a model"), "{}", notice.what);
+    assert_eq!(entry.repo, "acme/shop");
+    assert_eq!(entry.number, 7);
+    assert_eq!(entry.class, "conflict");
+    assert_eq!(entry.session, "no active branch session");
+    assert!(entry.repair.contains("needs a model"), "{}", entry.repair);
     assert!(
-        notice.why.contains("lineworker: needs a person"),
+        entry.link == "https://github.com/acme/shop/pull/7",
         "{}",
-        notice.why
-    );
-    assert_eq!(
-        notice.link.as_deref(),
-        Some("https://github.com/acme/shop/pull/7")
+        entry.link
     );
     assert!(matches!(writes[2], Write::Label { .. }));
     // A fork's branch is nobody's here: the forge comment alone.
@@ -831,15 +813,14 @@ fn a_hand_over_also_tells_whoever_works_on_the_branch_or_the_owner() {
 }
 
 #[test]
-fn a_hand_over_message_chappe_refuses_keeps_neither_the_label_nor_the_record_back() {
+fn a_hand_over_does_not_send_a_per_pull_owner_notice() {
     let mut bus = Bus::with(Ok(None), Sent::Owner);
     bus.refuse = Some("chappe: HTTP 503".into());
     let writer = Fake::default();
     let out = run_told(&writer, &bus, true, vec![conflict()]);
     assert_eq!(writer.done.borrow().len(), 2, "{}", out.report);
-    assert_eq!(out.failures, 1);
-    assert!(out.report.contains("failed to tell"), "{}", out.report);
-    assert!(out.report.contains("chappe: HTTP 503"), "{}", out.report);
+    assert_eq!(out.failures, 0, "{}", out.report);
+    assert!(bus.sent.borrow().is_empty(), "{}", out.report);
 }
 
 fn run_red(bus: Option<&Bus>, apply: bool) -> Outcome {
@@ -902,17 +883,12 @@ fn a_hand_over_message_nobody_takes_does_not_keep_the_label_off() {
 }
 
 #[test]
-fn a_failed_hand_over_message_says_whom_it_was_for() {
+fn a_hand_over_does_not_call_the_notifier_per_pull() {
     let mut bus = Bus::with(Ok(None), Sent::Owner);
     bus.refuse = Some("chappe: HTTP 503".into());
     let out = run_told(&Fake::default(), &bus, true, vec![conflict()]);
-    assert!(
-        out.report.contains(
-            "failed to tell whoever works on fix/something (or the owner): chappe: HTTP 503"
-        ),
-        "{}",
-        out.report
-    );
+    assert_eq!(out.failures, 0, "{}", out.report);
+    assert!(bus.sent.borrow().is_empty(), "{}", out.report);
 }
 
 #[test]
@@ -1004,21 +980,22 @@ fn red_handed(why: HandReason) -> Vec<Write> {
 }
 
 #[test]
-fn a_red_hand_over_is_not_labelled_green_but_not_merging() {
+fn a_red_hand_over_records_its_owner_digest_reason() {
     let writes = red_handed(HandReason::LogUnreadable);
-    let notices: Vec<_> = writes
+    let entries: Vec<_> = writes
         .iter()
         .filter_map(|w| match w {
-            Write::Notice { notice, .. } => Some(notice),
+            Write::OwnerDigest(entry) => Some(entry),
             _ => None,
         })
         .collect();
-    assert_eq!(notices.len(), 1, "{writes:?}");
-    assert_eq!(notices[0].reason, Reason::HandedOver);
+    assert_eq!(entries.len(), 1, "{writes:?}");
+    assert_eq!(entries[0].class, "red");
+    assert!(entries[0].repair.contains("could not read"));
 }
 
 #[test]
-fn a_red_check_the_model_could_not_take_says_why_in_the_comment_and_the_notice() {
+fn a_red_check_the_model_could_not_take_says_why_in_the_comment_and_digest() {
     for (why, says) in [
         (
             HandReason::LogUnreadable,
@@ -1037,14 +1014,14 @@ fn a_red_check_the_model_could_not_take_says_why_in_the_comment_and_the_notice()
         let body = comment_of(&writes);
         assert!(body.contains(says), "{body}");
         assert!(!body.contains("needs a model"), "{body}");
-        let notice = writes
+        let entry = writes
             .iter()
             .find_map(|w| match w {
-                Write::Notice { notice, .. } => Some(notice),
+                Write::OwnerDigest(entry) => Some(entry),
                 _ => None,
             })
-            .expect("a notice");
-        assert!(notice.what.contains(says), "{}", notice.what);
+            .expect("an owner digest entry");
+        assert!(entry.repair.contains(says), "{}", entry.repair);
     }
 }
 

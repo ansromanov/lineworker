@@ -12,7 +12,7 @@ use crate::forge::Snapshot;
 use crate::mainline::MainInput;
 use crate::model::tests::pull;
 use crate::model::{Mergeable, Repair};
-use crate::notify::{Notice, Notifier, Reason, Sent, To};
+use crate::notify::{Notice, Notifier, Sent, To};
 use crate::repair::{Report, Task};
 use crate::repair_decide::{RepairConfig, RepairSection};
 use crate::store::MemoryStore;
@@ -218,7 +218,7 @@ fn a_branch_session_gets_the_notice_then_model_repair_waits_for_its_window() {
 }
 
 #[test]
-fn spent_model_attempts_keep_the_legacy_notice_until_digest_batching() {
+fn spent_model_attempts_add_an_owner_digest_entry_without_a_per_pull_notice() {
     let repair = model_repair_config(1);
     let mut pr = conflict(5);
     pr.history.notified_author_at = Some(LATER - 600);
@@ -240,10 +240,11 @@ fn spent_model_attempts_keep_the_legacy_notice_until_digest_batching() {
         w,
         Write::Comment { body, .. } if body.contains("did not fix it")
     )));
-    assert!(writes[0].iter().any(|w| matches!(
-        w,
-        Write::Notice { notice, .. } if notice.reason == Reason::HandedOver
-    )));
+    assert!(
+        !writes[0]
+            .iter()
+            .any(|w| matches!(w, Write::Notice { .. } | Write::OwnerDigest(_)))
+    );
 }
 
 #[test]
