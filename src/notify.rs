@@ -9,7 +9,7 @@
 
 use crate::classify::Class;
 use crate::decide::NotifyTo;
-use crate::mainline::{MainInput, MainState, RedReason};
+use crate::mainline::{MainInput, MainState, RedReason, likely_cause};
 use crate::time::clock;
 
 /// Why lineworker writes about a pull request: the closed list of chappe's steward reasons.
@@ -198,66 +198,69 @@ impl Notifier for Counted<'_> {
     }
 }
 
-/// The notice about a red default branch: about the merge it went red after (the commit the
-/// branch was at when it turned red, and the pull request its subject names, `(#N)`), to
-/// whoever works on the default branch, which is normally nobody, so the owner. chappe takes
-/// it once per pull request, commit and reason, which makes it once per red period however
-/// often lineworker runs. An error says why there is no notice to send.
+/// The notice about a red default branch goes to the branch session of the merged pull request
+/// most likely to have caused it. Missing forge facts fail closed, so this cannot fall through
+/// to the owner through the default branch.
 pub fn main_red(
     input: &MainInput,
     main: &MainState,
     default_branch: &str,
     to: &NotifyTo,
 ) -> Result<Notice, String> {
-    let red = main.red.as_ref().ok_or("the default branch is not red")?;
-    // A failed scheduled run names the first commit after the last passing run: the history read
-    // anchors the red period, so it is the same commit (and one notice) on every red night.
-    let commit = if red.reason == RedReason::ScheduledRunFailed {
-        let green = input.scheduled_green_sha.as_deref().ok_or(
-            "a failed scheduled run does not say after which merge the default branch turned red: \
-             no passing scheduled run is in the history read",
-        )?;
-        let at = input.commits.iter().position(|c| c.sha == green).ok_or(
-            "the commit of the last passing scheduled run is not among the recent commits",
-        )?;
-        input
-            .commits
-            .get(at + 1)
-            .ok_or("no commit of the default branch came after the last passing scheduled run")?
-    } else {
-        input
-            .commits
-            .iter()
-            .filter(|c| c.at <= red.since)
-            .max_by_key(|c| c.at)
-            .ok_or("no commit of the default branch is known from before it turned red")?
-    };
-    let short = &commit.sha[..commit.sha.len().min(7)];
-    let number = pull_number(&commit.subject).ok_or(format!(
-        "commit {short}, after which it turned red, names no pull request"
-    ))?;
-    let why = match red.reason {
-        RedReason::SameFailureAcrossBatches => "different batches of the queue failed the same way",
-        RedReason::ScheduledRunFailed => "the scheduled run failed",
+    let red = main.red.as_ref();
+    let head = input
+        .commits
+        .last()
+        .ok_or("no default-branch head is known")?;
+    if !input
+        .latest_ci
+        .as_ref()
+        .is_some_and(|run| run.head_sha == head.sha && run.conclusion == "failure")
+    {
+        return Err(
+            "the latest completed default-branch CI run is not red on its current head".into(),
+        );
+    }
+    let green_anchor = (red.is_some_and(|r| r.reason == RedReason::ScheduledRunFailed))
+        .then_some(input.scheduled_green_sha.as_deref())
+        .flatten();
+    let red_since = red
+        .map(|r| r.since)
+        .or(main.head_red_since)
+        .unwrap_or(head.at);
+    let pull = likely_cause(
+        &head.sha,
+        red_since,
+        green_anchor,
+        &input.commits,
+        &input.merged_pulls,
+    )
+    .ok_or("no merged pull request can be matched to the red default branch")?;
+    let why = match red.map(|r| r.reason) {
+        Some(RedReason::SameFailureAcrossBatches) => {
+            "different batches of the queue failed the same way"
+        }
+        Some(RedReason::ScheduledRunFailed) => "the scheduled run failed",
+        None => "the latest completed CI run failed on the default-branch head",
     };
     let failure = red
-        .failure
-        .as_ref()
+        .and_then(|r| r.failure.as_ref())
         .map_or(String::new(), |f| format!(": {}, {}", f.job, f.first_error));
     Ok(Notice {
         project: to.project.clone(),
-        to: To::Branch(default_branch.to_string()),
-        pull: format!("{}#{number}", to.repo, number = number),
-        head: commit.sha.clone(),
+        to: To::Branch(pull.head_branch.clone()),
+        pull: format!("{}#{}", to.repo, pull.number),
+        head: head.sha.clone(),
         reason: Reason::MainRed,
         what: format!(
             "the default branch `{default_branch}` of {} is red since {} ({why}{failure})",
             to.repo,
-            clock(red.since)
+            clock(red_since)
         ),
         why: format!(
-            "it turned red after commit {short} of #{number}; lineworker leaves the pull requests \
-             alone until it is green again"
+            "it turned red after the merge of #{}; lineworker leaves the pull requests alone \
+             until it is green again",
+            pull.number
         ),
         link: None,
     })
@@ -317,6 +320,21 @@ mod tests {
             failure: failed.then(|| failure("build", "boom")),
         };
         // Two batches failing the same way: red since the first of them, at T.
+        let merged_pulls = commits
+            .iter()
+            .filter_map(|commit| {
+                Some(crate::mainline::MergedPull {
+                    number: pull_number(&commit.subject)?,
+                    merge_commit: commit.sha.clone(),
+                    head_branch: format!("fix/{}", pull_number(&commit.subject)?),
+                    merged_at: commit.at,
+                })
+            })
+            .collect();
+        let head_sha = commits
+            .last()
+            .map(|commit| commit.sha.clone())
+            .unwrap_or_default();
         let input = MainInput {
             runs: vec![
                 run(&[1], T - 300, false),
@@ -324,6 +342,13 @@ mod tests {
                 run(&[3], T + 100, true),
             ],
             commits,
+            latest_ci: Some(crate::mainline::CompletedRun {
+                head_sha,
+                conclusion: "failure".into(),
+                completed_at: T + 100,
+                attempt: 1,
+            }),
+            merged_pulls,
             ..MainInput::default()
         };
         let main = assess(&input, &DirectPushRules::default());
@@ -346,21 +371,46 @@ mod tests {
             commit(&"3".repeat(40), T + 50, "docs: c (#42)"),
         ])
         .unwrap();
-        assert_eq!(notice.pull, "acme/shop#41");
-        assert_eq!(notice.head, SHA);
-        assert_eq!(notice.to, To::Branch("main".into()));
+        assert_eq!(notice.pull, "acme/shop#42");
+        assert_eq!(notice.head, "3".repeat(40));
+        assert_eq!(notice.to, To::Branch("fix/42".into()));
         assert_eq!(notice.reason, Reason::MainRed);
         assert!(
             notice.what.contains("`main`") && notice.what.contains("boom"),
             "{}",
             notice.what
         );
-        assert!(
-            notice.why.contains("2222222") && notice.why.contains("#41"),
-            "{}",
-            notice.why
-        );
+        assert!(notice.why.contains("#42"), "{}", notice.why);
         assert_eq!(notice.link, None);
+    }
+
+    #[test]
+    fn main_red_requires_a_failed_completed_run_on_the_current_head() {
+        let mut input = MainInput {
+            commits: vec![commit(SHA, T, "fix: b (#41)")],
+            merged_pulls: vec![crate::mainline::MergedPull {
+                number: 41,
+                merge_commit: SHA.into(),
+                head_branch: "fix/b".into(),
+                merged_at: T,
+            }],
+            latest_ci: Some(crate::mainline::CompletedRun {
+                head_sha: "old-head".into(),
+                conclusion: "failure".into(),
+                completed_at: T,
+                attempt: 1,
+            }),
+            ..MainInput::default()
+        };
+        let main = assess(&input, &DirectPushRules::default());
+        let to = crate::decide::NotifyTo {
+            project: "shop".into(),
+            repo: "acme/shop".into(),
+        };
+        assert!(main_red(&input, &main, "main", &to).is_err());
+        input.latest_ci.as_mut().unwrap().head_sha = SHA.into();
+        input.latest_ci.as_mut().unwrap().conclusion = "success".into();
+        assert!(main_red(&input, &main, "main", &to).is_err());
     }
 
     #[test]
@@ -370,6 +420,12 @@ mod tests {
         let input = MainInput {
             scheduled: Some((T, Some(failure("build", "boom")))),
             commits: vec![commit(SHA, T - 100, "fix: b (#41)")],
+            latest_ci: Some(crate::mainline::CompletedRun {
+                head_sha: SHA.into(),
+                conclusion: "failure".into(),
+                completed_at: T,
+                attempt: 1,
+            }),
             ..MainInput::default()
         };
         let main = assess(&input, &DirectPushRules::default());
@@ -378,7 +434,7 @@ mod tests {
             repo: "acme/shop".into(),
         };
         let error = main_red(&input, &main, "main", &to).unwrap_err();
-        assert!(error.contains("scheduled run"), "{error}");
+        assert!(error.contains("no merged pull request"), "{error}");
     }
 
     #[test]
@@ -393,6 +449,18 @@ mod tests {
                 commit(SHA, T - 100, "fix: b (#41)"),
                 commit(&"3".repeat(40), T + 50, "docs: c (#42)"),
             ],
+            merged_pulls: vec![crate::mainline::MergedPull {
+                number: 41,
+                merge_commit: SHA.into(),
+                head_branch: "fix/b".into(),
+                merged_at: T - 100,
+            }],
+            latest_ci: Some(crate::mainline::CompletedRun {
+                head_sha: "3".repeat(40),
+                conclusion: "failure".into(),
+                completed_at: T + 900,
+                attempt: 1,
+            }),
             ..MainInput::default()
         };
         let main = assess(&input, &DirectPushRules::default());
@@ -404,15 +472,15 @@ mod tests {
         };
         let notice = main_red(&input, &main, "main", &to).unwrap();
         assert_eq!(notice.pull, "acme/shop#41");
-        assert_eq!(notice.head, SHA);
+        assert_eq!(notice.head, "3".repeat(40));
     }
 
     #[test]
-    fn without_a_merge_to_name_there_is_no_notice() {
-        let error = notice_for(vec![commit(&"3".repeat(40), T + 50, "docs (#42)")]).unwrap_err();
-        assert!(error.contains("no commit"), "{error}");
+    fn an_exact_head_merge_is_used_but_a_direct_push_has_no_notice() {
+        let notice = notice_for(vec![commit(&"3".repeat(40), T + 50, "docs (#42)")]).unwrap();
+        assert_eq!(notice.pull, "acme/shop#42");
         let error = notice_for(vec![commit(SHA, T - 100, "fix: pushed straight")]).unwrap_err();
-        assert!(error.contains("2222222"), "{error}");
+        assert!(error.contains("no merged pull request"), "{error}");
         assert_eq!(pull_number("chore: x (#12) and (#13)"), Some(13));
         assert_eq!(pull_number("chore: (#) (#x1)"), None);
     }

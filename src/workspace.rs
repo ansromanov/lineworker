@@ -149,6 +149,16 @@ pub trait Workspace {
         head: &str,
         base: &str,
     ) -> Result<(), String>;
+    /// Checks out a new proposal branch at `head`, which must be reachable from `base`.
+    fn checkout_proposal(
+        &mut self,
+        remote: &Remote,
+        branch: &str,
+        head: &str,
+        base: &str,
+    ) -> Result<(), String> {
+        self.checkout(remote, branch, head, base)
+    }
     /// Merges `base` into the branch without committing (a merge, never a rebase); the paths
     /// that conflict.
     fn merge(&mut self, base: &str) -> Result<Vec<String>, String>;
@@ -468,6 +478,30 @@ impl Workspace for LocalGit {
             ));
         }
         Ok(())
+    }
+
+    fn checkout_proposal(
+        &mut self,
+        remote: &Remote,
+        branch: &str,
+        head: &str,
+        base: &str,
+    ) -> Result<(), String> {
+        self.remote = Some(remote.clone());
+        self.git_ok(&["init", "--quiet"], false)?;
+        self.git_ok(&["remote", "add", "origin", &remote.url], false)?;
+        self.git_ok(
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "origin",
+                &format!("refs/heads/{base}:refs/remotes/origin/{base}"),
+            ],
+            true,
+        )?;
+        self.git_ok(&["checkout", "--quiet", "-b", branch, head], false)
+            .map(|_| ())
     }
 
     fn merge(&mut self, base: &str) -> Result<Vec<String>, String> {

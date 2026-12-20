@@ -254,6 +254,7 @@ pub(crate) fn task(head: &str, fast_check: &str) -> Task {
         logs: vec![],
         threads: vec![],
         claim_first: false,
+        proposal: false,
     }
 }
 

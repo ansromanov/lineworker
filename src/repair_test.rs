@@ -152,6 +152,7 @@ fn task() -> Task {
         logs: vec![],
         threads: vec![],
         claim_first: false,
+        proposal: false,
     }
 }
 
@@ -391,6 +392,43 @@ fn a_branch_that_became_the_default_branch_is_never_pushed() {
     let (report, log) = attempt_with(|_| {}, &t);
     assert_eq!(report.pushed, None);
     assert_eq!(log.len(), 1, "{log:?}");
+}
+
+struct MovedProposalHead(Log);
+
+impl Writer for MovedProposalHead {
+    fn write(&self, repo: &str, write: &Write) -> Result<(), String> {
+        Forge(self.0.clone()).write(repo, write)
+    }
+    fn can_rerun(&self) -> bool {
+        false
+    }
+    fn default_branch(&self, _repo: &str) -> Option<Result<String, String>> {
+        Some(Ok("main".into()))
+    }
+    fn branch_head(&self, _repo: &str, _branch: &str) -> Option<Result<String, String>> {
+        Some(Ok("new-head".into()))
+    }
+}
+
+#[test]
+fn a_proposal_is_not_pushed_when_default_branch_head_moved() {
+    let log: Log = Rc::default();
+    let remote = Remote::new("https://forge.example.com/acme/shop.git", None);
+    let mut proposal = task();
+    proposal.proposal = true;
+    let report = run(
+        &Open(Fake::new(&log)),
+        &MovedProposalHead(log.clone()),
+        None,
+        &remote,
+        &proposal,
+        "lineworker@test",
+        T,
+    )
+    .unwrap();
+    assert_eq!(report.pushed, None, "{report:?}");
+    assert!(!log.borrow().iter().any(|line| line.starts_with("push")));
 }
 
 #[test]

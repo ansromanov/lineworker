@@ -475,6 +475,7 @@ fn notifying() -> Config {
             repo: "acme/shop".into(),
         }),
         owner_digest: true,
+        main_red_enabled: true,
         ..Config::default()
     }
 }
@@ -781,6 +782,18 @@ fn red_main() -> MainInput {
             commit(C2, T - 100, "fix: b (#41)"),
             commit(&"3".repeat(40), T + 50, "docs: c (#42)"),
         ],
+        merged_pulls: vec![crate::mainline::MergedPull {
+            number: 42,
+            merge_commit: "3333333333333333333333333333333333333333".into(),
+            head_branch: "fix/c".into(),
+            merged_at: T + 50,
+        }],
+        latest_ci: Some(crate::mainline::CompletedRun {
+            head_sha: "3333333333333333333333333333333333333333".into(),
+            conclusion: "failure".into(),
+            completed_at: T + 100,
+            attempt: 1,
+        }),
         ..MainInput::default()
     }
 }
@@ -863,11 +876,11 @@ fn run_red(bus: Option<&Bus>, apply: bool) -> Outcome {
 
 #[test]
 fn a_red_default_branch_is_told_through_chappe_about_the_merge_it_followed() {
-    let bus = Bus::with(Ok(None), Sent::Owner);
+    let bus = Bus::with(Ok(None), Sent::Developers);
     let out = run_red(Some(&bus), false);
     assert!(
         out.report
-            .contains("main: would tell whoever works on main (or the owner) that it is red"),
+            .contains("fix/c: would tell the branch session for fix/c that main is red"),
         "{}",
         out.report
     );
@@ -875,14 +888,18 @@ fn a_red_default_branch_is_told_through_chappe_about_the_merge_it_followed() {
 
     let out = run_red(Some(&bus), true);
     assert_eq!(out.failures, 0, "{}", out.report);
-    assert!(out.report.contains("the owner got it"), "{}", out.report);
+    assert!(
+        out.report.contains("offered to the project's developers"),
+        "{}",
+        out.report
+    );
     let sent = bus.sent.borrow();
     let notice = &sent[0];
-    assert_eq!(notice.to, To::Branch("main".into()));
+    assert_eq!(notice.to, To::Branch("fix/c".into()));
     assert_eq!(notice.reason, Reason::MainRed);
     assert_eq!(
         (notice.pull.as_str(), notice.head.as_str()),
-        ("acme/shop#41", C2)
+        ("acme/shop#42", "3333333333333333333333333333333333333333")
     );
     // Every run sends the same key; chappe says it was told before, once per red period.
     drop(sent);

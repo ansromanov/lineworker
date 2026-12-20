@@ -5,6 +5,30 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn latest_completed_ci_ignores_running_runs_and_includes_scheduled_runs() {
+    let run = latest_completed_run(serde_json::json!({"workflow_runs": [
+        {"status":"in_progress", "event":"push", "head_sha":"running"},
+        {"status":"completed", "event":"schedule", "head_sha":"nightly", "conclusion":"failure", "updated_at":"2026-12-20T00:00:00Z"},
+        {"status":"completed", "event":"push", "head_sha":"red", "conclusion":"failure", "updated_at":"2026-12-21T00:00:00Z"},
+        {"status":"completed", "event":"schedule", "head_sha":"scheduled-latest", "conclusion":"failure", "run_attempt":2, "updated_at":"2026-12-22T00:00:00Z"},
+        {"status":"completed", "event":"push", "head_sha":"older", "conclusion":"success", "updated_at":"2026-12-19T00:00:00Z"}
+    ]}));
+    let run = run.unwrap();
+    assert_eq!(run.head_sha, "scheduled-latest");
+    assert_eq!(run.conclusion, "failure");
+    assert_eq!(run.attempt, 2);
+}
+
+#[test]
+fn latest_running_retry_is_available_as_a_durable_rerun_marker() {
+    let run = latest_in_progress_run(&json!({"workflow_runs": [
+        {"status":"in_progress", "head_sha":"head", "run_attempt":2, "updated_at":"2026-12-21T00:00:00Z"},
+        {"status":"completed", "head_sha":"head", "run_attempt":1, "updated_at":"2026-12-20T00:00:00Z"}
+    ]}));
+    assert_eq!(run, Some(("head".into(), 2)));
+}
+
+#[test]
 fn required_checks_come_from_the_rules_of_the_branch() {
     let rules = json!([
         {"type": "deletion"},

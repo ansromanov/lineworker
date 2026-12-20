@@ -48,6 +48,8 @@ pub struct Task {
     /// The branch is claimed before the repair starts and released after it (a model repair
     /// under `repair_coordination`), not only around the push.
     pub claim_first: bool,
+    /// This repair starts at the default branch and creates a proposal pull request.
+    pub proposal: bool,
 }
 
 /// How an attempt ended.
@@ -473,13 +475,29 @@ pub(crate) fn push_with_claim(
     // Only a notifier that holds branches registers a session for the claim. A repair that
     // claimed the branch before it started holds it already.
     let holder = notifier.filter(|n| n.can_hold());
-    let held = if task.claim_first {
+    let held = if task.proposal || task.claim_first {
         None
     } else {
         Some(claim(writer, holder, target, now).map_err(|why| ("claim", why))?)
     };
-    // Right before the push: the head the repair started from must still be the pull request's.
-    let pushed = match head_unmoved(writer, task) {
+    // Right before the push: a proposal starts from the default branch, otherwise from its PR.
+    let unmoved = if task.proposal {
+        match writer.branch_head(&task.repo, &task.default_branch) {
+            Some(Ok(head)) if head == task.head => Ok(()),
+            Some(Ok(_)) => Err(("superseded", "the default branch head moved".into())),
+            Some(Err(e)) => Err((
+                "superseded",
+                format!("cannot read the default branch head: {e}"),
+            )),
+            None => Err((
+                "superseded",
+                "this forge cannot re-read the default branch head".into(),
+            )),
+        }
+    } else {
+        head_unmoved(writer, task)
+    };
+    let pushed = match unmoved {
         Ok(()) => ws.push(&task.branch).map_err(|why| ("push", why)),
         Err(e) => Err(e),
     };
@@ -491,7 +509,22 @@ pub(crate) fn push_with_claim(
     if let Some(held) = held {
         *unreleased = release(writer, holder, held, &outcome, now).err();
     }
-    pushed.map(|()| commit)
+    pushed?;
+    if task.proposal {
+        writer
+            .create_proposal(
+                &task.repo,
+                &task.branch,
+                &task.default_branch,
+                &format!("fix: repair red default branch at {}", short(&task.head)),
+                &format!(
+                    "Proposed repair for red default branch head `{}`.\n",
+                    task.head
+                ),
+            )
+            .map_err(|why| ("proposal", why))?;
+    }
+    Ok(commit)
 }
 
 /// Claims the branch before a repair that asks for it (`claim_first`) starts, so that nobody

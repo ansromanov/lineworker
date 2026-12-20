@@ -108,6 +108,7 @@ pub(crate) fn task_of(
         logs,
         threads,
         claim_first: false,
+        proposal: false,
     })
 }
 

@@ -95,7 +95,7 @@ fn model_of(task: &Task) -> Result<&ModelRepairConfig, String> {
 /// What a dry run says it would do: the model, its tools and limits, the size of the prompt
 /// (never its text) and an estimate of the cost.
 pub fn describe(task: &Task) -> String {
-    let what = what(task);
+    let what = crate::model_repair_proposal::what(task);
     let Ok(m) = model_of(task) else {
         return format!("{what} (not configured)");
     };
@@ -125,7 +125,10 @@ pub fn describe(task: &Task) -> String {
     let (data, commit) = match task.case {
         Case::Conflict => ("the conflict diff".to_string(), "one merge commit"),
         Case::RedChecks => (
-            format!("the end of the logs of {}", checks(task)),
+            format!(
+                "the end of the logs of {}",
+                crate::model_repair_proposal::checks(task)
+            ),
             "one commit on the head",
         ),
         Case::Threads => (
@@ -149,26 +152,6 @@ pub fn describe(task: &Task) -> String {
     )
 }
 
-/// What the repair of `task` is, for people.
-fn what(task: &Task) -> &'static str {
-    task.case.repair_label()
-}
-
-/// The failed checks of `task`, quoted.
-fn checks(task: &Task) -> String {
-    // A check's name comes from the pull request's workflow: it cannot break out of its quote.
-    let names: Vec<String> = task
-        .logs
-        .iter()
-        .map(|l| format!("`{}`", l.check.replace('`', "'")))
-        .collect();
-    if names.is_empty() {
-        "the failed checks".into()
-    } else {
-        names.join(", ")
-    }
-}
-
 fn failed(stage: &'static str, why: impl Into<String>) -> ModelOutcome {
     ModelOutcome::Failed {
         stage,
@@ -184,8 +167,12 @@ fn prepare(
     remote: &Remote,
     task: &Task,
 ) -> Result<(Vec<String>, String, crate::workspace::Seal), ModelOutcome> {
-    ws.checkout(remote, &task.branch, &task.head, &task.base)
-        .map_err(|e| failed("checkout", e))?;
+    if task.proposal {
+        ws.checkout_proposal(remote, &task.branch, &task.head, &task.base)
+    } else {
+        ws.checkout(remote, &task.branch, &task.head, &task.base)
+    }
+    .map_err(|e| failed("checkout", e))?;
     if task.case != Case::Conflict {
         let seal = ws.seal().map_err(|e| failed("checkout", e))?;
         return Ok((vec![], String::new(), seal));
@@ -237,19 +224,23 @@ pub fn run(
     if let Some(left_out) = crate::model_share::hold(runner, task.config.model.as_ref()) {
         return Ok(left_out);
     }
-    let held = match claim_before(writer, notifier, task, agent, now) {
-        Ok(held) => held,
-        Err(why) => {
-            return Ok(Report {
-                pushed: None,
-                line: format!(
-                    "left out the repair with a model: the claim was refused ({}); nothing was \
-                     changed",
-                    scrub(&last_lines(&why, 1))
-                ),
-                spent: false,
-                record: None,
-            });
+    let held = if task.proposal {
+        None
+    } else {
+        match claim_before(writer, notifier, task, agent, now) {
+            Ok(held) => held,
+            Err(why) => {
+                return Ok(Report {
+                    pushed: None,
+                    line: format!(
+                        "left out the repair with a model: the claim was refused ({}); nothing was \
+                         changed",
+                        scrub(&last_lines(&why, 1))
+                    ),
+                    spent: false,
+                    record: None,
+                });
+            }
         }
     };
     let mut unreleased = None;
@@ -303,18 +294,20 @@ pub(crate) fn record(
             "the model cannot run: {why}"
         )));
     }
-    writer.write(
-        &task.repo,
-        &Write::Comment {
-            number: task.number,
-            body: comment(task, a),
-        },
-    )?;
+    if !task.proposal {
+        writer.write(
+            &task.repo,
+            &Write::Comment {
+                number: task.number,
+                body: comment(task, a),
+            },
+        )?;
+    }
     let pushed = match &a.outcome {
         ModelOutcome::Pushed { commit } => Some(commit.clone()),
         _ => None,
     };
-    let what = what(task);
+    let what = crate::model_repair_proposal::what(task);
     let resolved = resolve_threads(writer, task, a);
     let line = match &a.outcome {
         ModelOutcome::Pushed { commit } => format!(
@@ -586,7 +579,7 @@ pub(crate) fn commit_message(task: &Task, model: &str, files: &[String]) -> Stri
             "Fix the failed checks of {branch}\n\nlineworker fixed what {checks} reported \
              with a model ({model}); `{check}` passed.\n\nFiles: {files}",
             branch = task.branch,
-            checks = checks(task).replace('`', ""),
+            checks = crate::model_repair_proposal::checks(task).replace('`', ""),
         ),
         Case::Threads => format!(
             "Address the review comments of {branch}\n\nlineworker fixed what the review bot's \
@@ -708,7 +701,10 @@ pub fn comment(task: &Task, a: &ModelAttempt) -> String {
     let check = shown(&task.config.fast_check);
     let subject = match task.case {
         Case::Conflict => "the conflict".to_string(),
-        Case::RedChecks => format!("the failed checks {}", checks(task)),
+        Case::RedChecks => format!(
+            "the failed checks {}",
+            crate::model_repair_proposal::checks(task)
+        ),
         Case::Threads => "the review threads".to_string(),
     };
     let mut what = match &a.outcome {

@@ -228,6 +228,7 @@ fn task(case: Case) -> Task {
         },
         threads: vec![],
         claim_first: false,
+        proposal: false,
     }
 }
 

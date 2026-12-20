@@ -205,6 +205,7 @@ fn task() -> Task {
         logs: vec![],
         threads: vec![],
         claim_first: false,
+        proposal: false,
     }
 }
 

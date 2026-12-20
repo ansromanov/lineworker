@@ -24,7 +24,7 @@ use crate::pass_coord::{
 };
 pub use crate::pass_report::action_of;
 use crate::pass_report::{count_batch, key, outcome_of, stopped};
-use crate::repair::{Report, Task};
+use crate::repair::Task;
 use crate::repair_decide::{RepairConfig, RepairDecision, RepoFacts, Skip, repair_decision};
 use crate::scan;
 use crate::store::Store;
@@ -35,7 +35,11 @@ pub enum Item {
     /// The default branch is red: one notice about the merge it followed (or why there is none).
     MainRed {
         branch: String,
-        notice: Result<Notice, String>,
+        notice: Result<Box<Notice>, String>,
+        rerun: Vec<crate::act::Rerun>,
+        infrastructure: bool,
+        rerun_head: String,
+        infra_rerun_done: bool,
     },
     /// Writes for one pull request.
     Pull {
@@ -88,24 +92,7 @@ pub fn plan(
 /// The store's key of a model run on any repository: the limit across repositories counts it.
 pub const PORTFOLIO_KEY: &str = "model_repair";
 
-/// Logs the model repair attempt of `report` (which began at `began` and returned at `end`),
-/// counts it and keeps it for the page; what to add to the report line when the store could not
-/// log it.
-fn log_repair(store: &dyn Store, report: &Report, url: &str, began: Time, end: Time) -> String {
-    let Some(r) = &report.record else {
-        return String::new();
-    };
-    let r = crate::repair_log::RepairRecord {
-        at: end,
-        seconds: end.saturating_sub(began).max(0) as u64,
-        url: url.to_string(),
-        ..r.clone()
-    };
-    match crate::repair_log::note(store, &r) {
-        Ok(()) => String::new(),
-        Err(e) => format!("; the repair log could not keep it: {e}"),
-    }
-}
+use crate::pass_log::log_repair;
 
 /// Whether a decision is about a conflict that a repair may take over: one to repair, or one
 /// handed over for a repair budget that a repository's own limits may still allow.
@@ -147,7 +134,6 @@ pub fn plan_with(
     let owners = crate::pass_owner::rows(&snapshot, config, notifier);
     let mut repairs_today = crate::repair_decide::repairs_today(&snapshot.pulls, now);
     let mut model_runs = crate::model_repair_decide::runs_today(&snapshot.pulls, now);
-    // A usage limit is the account's: one recorded on any pull request, or seen by this process in another repository, holds every model run.
     let blocked = [
         crate::model_repair_decide::blocked_until(&snapshot.pulls),
         crate::model_repair_decide::gate().until(),
@@ -155,12 +141,9 @@ pub fn plan_with(
     .into_iter()
     .flatten()
     .max();
-    if let (Some(_), Some(to), Some(_)) = (notifier, &config.notify, &main.red) {
-        items.push(Item::MainRed {
-            branch: snapshot.default_branch.clone(),
-            notice: crate::notify::main_red(&snapshot.main, &main, &snapshot.default_branch, to),
-        });
-    }
+    crate::pass_main_red::append(
+        forge, notifier, &snapshot, &main, config, repair, now, &mut items,
+    );
     items.extend(crate::pass_report::owner_label_items(
         &snapshot.pulls,
         &main,
@@ -545,28 +528,31 @@ pub fn run_with_pending(
     for item in &planned.items {
         let failures_before = failures;
         match item {
-            Item::MainRed { branch, notice } => {
-                if notice.is_ok() {
-                    crate::metrics::action("notify_main_red", "planned", 1);
+            Item::MainRed {
+                branch,
+                notice,
+                rerun,
+                infrastructure,
+                rerun_head,
+                infra_rerun_done,
+            } => {
+                let what = format!("tell the branch session for {branch} that main is red");
+                let (line, failed, reason) = crate::pass_main_red::execute(
+                    branch,
+                    notice,
+                    rerun,
+                    *infrastructure,
+                    rerun_head,
+                    *infra_rerun_done,
+                    &planned.repo,
+                    now,
+                    apply,
+                    executor,
+                    store,
+                );
+                if failed {
+                    failures += 1;
                 }
-                let what = format!("tell whoever works on {branch} (or the owner) that it is red");
-                let mut reason = None;
-                let line = match notice {
-                    Err(e) => format!("not told: {e}"),
-                    Ok(_) if !apply => format!("would {what}"),
-                    Ok(notice) => match executor.notice(notice) {
-                        Ok(sent) => {
-                            crate::metrics::action("notify_main_red", "done", 1);
-                            format!("did {what} ({})", sent.describe())
-                        }
-                        Err(e) => {
-                            crate::metrics::action("notify_main_red", "failed", 1);
-                            reason = Some(e.clone());
-                            failures += 1;
-                            format!("tried to {what} and failed: {e}")
-                        }
-                    },
-                };
                 crate::stats::global().action(crate::stats::ActionRecord {
                     at: now,
                     repo: planned.repo.clone(),
@@ -593,8 +579,17 @@ pub fn run_with_pending(
                     crate::repair::describe(task)
                 };
                 let mut reason = None;
+                let proposal_key = crate::pass_proposal::key(task, &planned.repo);
+                let proposal_usage =
+                    crate::pass_proposal::already_attempted(proposal_key.as_deref(), now, store);
                 let line = if !apply {
                     format!("would {what}")
+                } else if let Err(e) = &proposal_usage {
+                    failures += 1;
+                    reason = Some(format!("cannot read proposal deduplication state: {e}"));
+                    format!("left out the proposal: cannot read deduplication state: {e}")
+                } else if proposal_usage.as_ref().is_ok_and(|attempted| *attempted) {
+                    "left out the proposal: this red head already had a proposal attempt".into()
                 } else if model && limited && unkept {
                     crate::metrics::action(action, "skipped", 1);
                     "left out the repair with a model: the state store could not record an \
@@ -602,6 +597,16 @@ pub fn run_with_pending(
                         .into()
                 } else {
                     let began = executor.clock();
+                    let proposal_record =
+                        crate::pass_proposal::record(proposal_key.as_deref(), began, store);
+                    if let Err(e) = proposal_record {
+                        failures += 1;
+                        lines.push_str(&format!(
+                            "#{}: did not start proposal: cannot record it: {e}\n",
+                            pr.number
+                        ));
+                        continue;
+                    }
                     let result = if model {
                         executor.model_repair(&planned.repo, task, now)
                     } else {

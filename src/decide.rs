@@ -57,6 +57,10 @@ pub struct Config {
     /// Who may be working on a pull request before a model repair starts it, and how long each
     /// step waits (`repair_coordination` and its durations).
     pub coordination: crate::repair_coord::Coordination,
+    /// Whether main-red hand-over and proposal work is enabled for this repository.
+    pub main_red_enabled: bool,
+    /// How long main-red waits before considering a repair proposal.
+    pub main_red_wait_secs: Time,
 }
 
 impl Default for Config {
@@ -78,6 +82,8 @@ impl Default for Config {
             offer_secs: None,
             handover_after_secs: None,
             coordination: crate::repair_coord::Coordination::default(),
+            main_red_enabled: false,
+            main_red_wait_secs: 10 * 60,
         }
     }
 }
