@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.17.0 (2026-12-20)
+
+### Bug fixes
+- Wait for running checks, rerun known runner failures, group stats problems (#212)
+
+### Features
+- Not_queued_secs wait; skip a forge after HTTP 401 (#214)
+- **stats:** Summary cards at the top of the stats page (#216)
+- **chappe:** Understand route dormant (#217)
+- **repair:** Fix or answer unresolved review-bot threads with a model (#218)
+- Name the merge after a red scheduled run (#219)
+- **stats:** /digest plain-text summary (#220)
+- **repair:** Daily token and cost limit, and a circuit breaker for model repair (#221)
+- **webhook:** POST the digest every digest_secs (#222)
+- **model:** Keep a share of the subscription's five-hour and weekly limits free (#223)
+- **review:** One advisory comment review per head (#224)
+- **chappe:** Send the digest to the owner as a chappe digest notice (#225)
+- Post a review as a GitHub pull request review with inline comments (#226)
+- **review:** Run the review in a read-only Kubernetes Job (#227)
+
 ## v0.16.0 (2026-12-18)
 
 ### Features
