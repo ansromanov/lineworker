@@ -137,4 +137,28 @@ mod tests {
         let b = json!({"commit": {"timestamp": "2026-12-20T20:00:00Z"}});
         assert_eq!(commit_time(&b), parse_rfc3339("2026-12-20T20:00:00Z"));
     }
+
+    #[test]
+    fn a_404_of_the_real_client_reads_as_http_404() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                s.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                )
+                .unwrap();
+            }
+        });
+        let gitea = Gitea::new(&url, None);
+        let del = gitea.delete("/repos/a/b/issues/1/labels/2").unwrap_err();
+        let get = gitea.get("/repos/a/b/branches/x").unwrap_err();
+        server.join().unwrap();
+        assert!(del.contains("HTTP 404"), "{del}");
+        assert!(get.contains("HTTP 404"), "{get}");
+    }
 }
