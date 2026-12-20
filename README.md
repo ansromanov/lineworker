@@ -47,8 +47,6 @@ Model repair has limits beyond the per-repository budgets: `[model] repairs_per_
 
 Review (opt-in, `review = true` on a `[[repository]]`, which needs `[model]` and `[repository.repair.model]` for its model and limits): once per head of an open, ready pull request (not Dependabot's, not a release), Claude Code headless reads the branch with read-only tools and the diff as data, and lineworker posts one advisory comment, at most ten findings with file, line and confidence, marked with the head so it is not repeated. It never approves, requests changes or blocks, and repair does not act on it; its runs count in `repairs_per_day`, `tokens_per_day` and `cost_usd_per_day`.
 
-Model repair has limits beyond the per-repository budgets: `[model] repairs_per_day`, `tokens_per_day` and `cost_usd_per_day` cap the whole installation (one run can overshoot a token or cost limit, since its spend is known only when it returns), and `[repository.repair.model] disable_after_failures` (default 3) switches model repair off for a repository after that many attempts in a row that pushed nothing. See [docs/design.md](docs/design.md).
-
 A pull request is acted on only after it has stayed in one class for a while (`quiet_secs`, 10 minutes by default) with no new commit and no comment from its author. lineworker checks the default branch first, so that one broken `main` is not mistaken for many broken pull
 requests, and it reports commits that reached the default branch without going through the queue.
 

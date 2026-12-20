@@ -98,6 +98,8 @@ use crate::classify::{OWN, Rules};
 use crate::decide::{Config, NotifyTo};
 use crate::mainline::DirectPushRules;
 
+use crate::config_sections::{project_of, valid_project};
+
 pub use crate::config_sections::{
     AppSection, ChappeSection, GiteaSection, GithubSection, WebhookSection,
 };
@@ -292,27 +294,6 @@ pub struct Repository {
     pub repair_ask_secs: Option<i64>,
     pub repair_offer_secs: Option<i64>,
     pub repair_idle_secs: Option<i64>,
-}
-
-/// Whether chappe would take `name` as a project: lowercase letters, digits and `-`, at most
-/// 32 characters.
-fn valid_project(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-/// The chappe project of `repo`: the one configured, or the repository's name in lowercase.
-fn project_of(repo: &str, configured: Option<&str>) -> String {
-    configured.map(str::to_string).unwrap_or_else(|| {
-        repo.trim()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_lowercase()
-    })
 }
 
 impl File {

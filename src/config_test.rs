@@ -741,7 +741,9 @@ fn the_webhook_digest_period_is_an_hour_to_a_week() {
         );
         assert_eq!(File::parse(&text).is_ok(), ok, "{v}");
     }
+}
 
+#[test]
 fn review_is_off_by_default_and_needs_the_model_repair_section_and_the_model() {
     let base = r#"
         [model]

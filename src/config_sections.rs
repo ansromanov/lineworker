@@ -60,3 +60,24 @@ pub struct WebhookSection {
     /// a week; the first one a period after the start). Unset: no digest.
     pub digest_secs: Option<i64>,
 }
+
+/// Whether chappe would take `name` as a project: lowercase letters, digits and `-`, at most
+/// 32 characters.
+pub(crate) fn valid_project(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The chappe project of `repo`: the one configured, or the repository's name in lowercase.
+pub(crate) fn project_of(repo: &str, configured: Option<&str>) -> String {
+    configured.map(str::to_string).unwrap_or_else(|| {
+        repo.trim()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_lowercase()
+    })
+}
