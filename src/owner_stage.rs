@@ -21,13 +21,13 @@ pub fn owner_stage(pr: &PullRequest, config: &Config) -> Option<OwnerStage> {
         return None;
     }
     let session = if pr.author_session.is_some() && pr.history.notified_author_at.is_some() {
-        "branch session was notified and still appears active"
-    } else if pr.history.notified_author_at.is_some() {
-        "previously notified branch session ended"
+        "branch session reported for this pass after prior notification"
     } else if pr.author_session.is_some() {
-        "branch session was found, but its wait did not resolve the issue"
+        "branch session reported for this pass"
+    } else if pr.history.notified_author_at.is_some() {
+        "branch session was previously notified; current status unknown"
     } else {
-        "no branch session was found"
+        "branch-session status not recorded"
     };
     Some(OwnerStage {
         class,
@@ -45,42 +45,53 @@ pub(crate) fn handed_in(pr: &PullRequest, class: Class) -> bool {
 }
 
 fn current_head_repair(pr: &PullRequest) -> String {
-    if let Some(repair) = pr
+    let repair = pr
         .history
         .repairs
         .iter()
-        .rev()
-        .find(|r| r.from_head == pr.head)
-    {
-        return match &repair.why {
-            Some(why) => format!("repair from this head ended: {why}"),
-            None => "repair from this head did not resolve it".into(),
-        };
-    }
-    if let Some(repair) = pr
+        .filter(|r| r.from_head == pr.head)
+        .map(|r| {
+            (
+                r.at,
+                r.why.as_ref().map_or_else(
+                    || "repair from this head did not resolve it".into(),
+                    |why| format!("repair from this head ended: {why}"),
+                ),
+            )
+        })
+        .max_by_key(|(at, _)| *at);
+    let model = pr
         .history
         .model_repairs
         .iter()
-        .rev()
-        .find(|r| r.from_head == pr.head)
-    {
-        return match &repair.why {
-            Some(why) => format!("model repair from this head ended: {why}"),
-            None if repair.pushed_head.is_some() => {
-                "model repair pushed a head, but this head still needs attention".into()
-            }
-            None => "model repair from this head did not resolve it".into(),
-        };
-    }
-    "no repair failure is recorded for this head; repair may not have been configured or needed"
-        .into()
+        .filter(|r| r.from_head == pr.head)
+        .map(|r| {
+            let detail = match &r.why {
+                Some(why) => format!("model repair from this head ended: {why}"),
+                None if r.pushed_head.is_some() => {
+                    "model repair pushed a head, but this head still needs attention".into()
+                }
+                None => "model repair from this head did not resolve it".into(),
+            };
+            (r.at, detail)
+        })
+        .max_by_key(|(at, _)| *at);
+    repair
+        .into_iter()
+        .chain(model)
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, detail)| detail)
+        .unwrap_or_else(|| {
+            "no repair failure is recorded for this head; repair may not have been configured or needed"
+                .into()
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::owner_stage;
     use crate::decide::Config;
-    use crate::model::{Handed, Mergeable, Repair};
+    use crate::model::{Handed, Mergeable, ModelRepairRecord, Repair};
 
     #[test]
     fn owner_reason_uses_current_head_repair_and_session_facts() {
@@ -101,7 +112,53 @@ mod tests {
 
         let reason = owner_stage(&pr, &Config::default()).unwrap().reason;
         assert!(reason.contains("conflict"));
-        assert!(reason.contains("branch session was notified and still appears active"));
+        assert!(reason.contains("branch session reported for this pass"));
         assert!(reason.contains("repair from this head ended: unfit"));
+    }
+
+    #[test]
+    fn missing_session_lookup_is_reported_as_unknown() {
+        let mut pr = crate::model::tests::pull(1_800_000_000);
+        pr.mergeable = Mergeable::Conflict;
+        pr.history.handed.push(Handed {
+            head: pr.head.clone(),
+            class: Some("conflict".into()),
+        });
+
+        let reason = owner_stage(&pr, &Config::default()).unwrap().reason;
+        assert!(reason.contains("branch-session status not recorded"));
+        assert!(!reason.contains("no branch session was found"));
+    }
+
+    #[test]
+    fn owner_reason_uses_latest_current_head_repair_across_both_histories() {
+        let mut pr = crate::model::tests::pull(1_800_000_000);
+        pr.mergeable = Mergeable::Conflict;
+        pr.history.handed.push(Handed {
+            head: pr.head.clone(),
+            class: Some("conflict".into()),
+        });
+        pr.history.repairs.push(Repair {
+            at: 1_800_000_200,
+            from_head: pr.head.clone(),
+            pushed_head: None,
+            why: Some("older repair".into()),
+        });
+        pr.history.model_repairs.push(ModelRepairRecord {
+            at: 1_800_000_300,
+            from_head: pr.head.clone(),
+            pushed_head: None,
+            why: Some("newer model repair".into()),
+            until: None,
+        });
+
+        let reason = owner_stage(&pr, &Config::default()).unwrap().reason;
+        assert!(reason.contains("model repair from this head ended: newer model repair"));
+        assert!(!reason.contains("older repair"));
+
+        pr.history.repairs[0].at = 1_800_000_400;
+        let reason = owner_stage(&pr, &Config::default()).unwrap().reason;
+        assert!(reason.contains("repair from this head ended: older repair"));
+        assert!(!reason.contains("newer model repair"));
     }
 }
