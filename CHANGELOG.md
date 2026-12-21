@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.18.0 (2026-12-21)
+
+### Bug fixes
+- Gate live-session handover after notice (#236)
+- Show current owner-stage reasons (#242)
+
+### Features
+- Shorten quiet window for cheap actions (#234)
+- Release stale agent claims (#232)
+- Order handovers before model repair (#235)
+- Batch owner handovers into interval digests (#237)
+- Show owner-stage pull requests on dashboard (#241)
+- Awaiting-review class with a branch notice, never to the owner (#238) (#245)
+- Hand over red main failures (#246)
+
 ## v0.17.0 (2026-12-20)
 
 ### Bug fixes
