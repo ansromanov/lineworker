@@ -151,7 +151,7 @@ jobs:
           pattern: lineworker-*
           path: assets
           merge-multiple: true
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: git-cliff
       - name: Checksums and notes
