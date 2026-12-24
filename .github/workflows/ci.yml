@@ -135,7 +135,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: TruffleHog
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
           extra_args: --results=verified,unknown
 
@@ -230,7 +230,7 @@ jobs:
     needs: [changes, rust, msrv, docker, secrets, tests-changed, issue-linked, deny, deploy]
     runs-on: ubuntu-latest
     steps:
-      - uses: ansromanov/ci-workflows/check-needs@b73c2da14f45d9f8aa6fb18c5ef54699f60da262 # v1.0.1
+      - uses: ansromanov/ci-workflows/check-needs@d3da2f2cf86a39d101430328e4c9c56af7afe101 # v1.2.0
         with:
           needs: ${{ toJSON(needs) }}
           # Run only for pull requests, so skipped on a push; and docker/deploy, which are
